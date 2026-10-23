@@ -11,3 +11,8 @@ docs
 build
 dependencies
 backups
+
+# Independent design tooling and release copies are not runtime build inputs.
+design
+releases
+output

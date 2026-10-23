@@ -1,0 +1,21 @@
+test_concurrent_session_capacity_is_atomic (tests.test_v2_identity.AccountSecurity.test_concurrent_session_capacity_is_atomic) ... ok
+test_csrf_cannot_be_reused_between_users (tests.test_v2_identity.AccountSecurity.test_csrf_cannot_be_reused_between_users) ... ok
+test_identity_and_no_plain_credentials_at_rest (tests.test_v2_identity.AccountSecurity.test_identity_and_no_plain_credentials_at_rest) ... ok
+test_invalid_password_and_forged_session_rejected (tests.test_v2_identity.AccountSecurity.test_invalid_password_and_forged_session_rejected) ... ok
+test_login_failures_persist_and_valid_other_user_does_not_reset_source (tests.test_v2_identity.AccountSecurity.test_login_failures_persist_and_valid_other_user_does_not_reset_source) ... ok
+test_logout_expiry_disable_are_checked_on_every_request (tests.test_v2_identity.AccountSecurity.test_logout_expiry_disable_are_checked_on_every_request) ... ok
+test_owner_client_no_default_identity_or_path_escape (tests.test_v2_identity.AccountSecurity.test_owner_client_no_default_identity_or_path_escape) ... ok
+test_owner_client_uses_exact_owner_even_for_console_admin (tests.test_v2_identity.AccountSecurity.test_owner_client_uses_exact_owner_even_for_console_admin) ... ok
+test_unique_owner_and_legacy_not_implicitly_adopted (tests.test_v2_identity.AccountSecurity.test_unique_owner_and_legacy_not_implicitly_adopted) ... ok
+test_username_limit_also_applies_across_sources (tests.test_v2_identity.AccountSecurity.test_username_limit_also_applies_across_sources) ... ok
+test_disabled_account_invalidates_existing_cookie (tests.test_v2_identity.IdentityHTTP.test_disabled_account_invalidates_existing_cookie) ... /Users/sonelu/Documents/ChatGPT/sandbox学习/build/v02-python312/lib/python3.12/site-packages/starlette/testclient.py:51: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+  _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+ok
+test_host_origin_extra_fields_and_body_size (tests.test_v2_identity.IdentityHTTP.test_host_origin_extra_fields_and_body_size) ... ok
+test_login_me_logout_and_secure_cookies (tests.test_v2_identity.IdentityHTTP.test_login_me_logout_and_secure_cookies) ... ok
+test_unknown_and_wrong_credentials_have_same_public_error (tests.test_v2_identity.IdentityHTTP.test_unknown_and_wrong_credentials_have_same_public_error) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 3.318s
+
+OK

@@ -1,0 +1,29 @@
+{
+  "passed": true,
+  "scope": "Prototype interactions only, not real model/backend acceptance",
+  "prototype_url": "http://127.0.0.1:18280/",
+  "config_creation_debug_publish": true,
+  "three_mock_conversation_turns": true,
+  "unknown_submission_confirmed_once": true,
+  "running_cancel_no_new_file": true,
+  "failure_explicit_new_turn": true,
+  "offline_existing_conversation_cannot_submit": true,
+  "byo_prompt_code_managed": true,
+  "byo_local_file_read_not_executed": true,
+  "desktop_viewport": [
+    1487,
+    1058
+  ],
+  "desktop_followup_bottom": 1051.09,
+  "mobile_viewport": [
+    390,
+    844
+  ],
+  "mobile_scroll_width": 390,
+  "mobile_scroll_height": 844,
+  "console_errors": 0,
+  "console_warnings": 0,
+  "file_chooser_tool_wait_anomaly": true,
+  "real_model_calls": 0,
+  "server_operations": 0
+}

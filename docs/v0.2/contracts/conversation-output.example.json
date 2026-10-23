@@ -1,0 +1,15 @@
+{
+  "protocol": "agentone-conversation-v2",
+  "assistant_message": "金额仍为450，和上次相同。",
+  "result": {
+    "comparison": "unchanged"
+  },
+  "workspace_commit": {
+    "files": [
+      "report.md"
+    ]
+  },
+  "checkpoint": {
+    "last_total": "450"
+  }
+}

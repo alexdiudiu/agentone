@@ -1,0 +1,39 @@
+{
+  "protocol": "agentone-conversation-v2",
+  "conversation_id": "conv-example",
+  "turn_id": "turn-example",
+  "publication_id": "pub-example",
+  "snapshot": {
+    "agent_version": "sha256:example",
+    "prompt_mode": "external",
+    "system": "你是严谨的数据分析助手。",
+    "loop": "byo",
+    "runtime_kind": "vm"
+  },
+  "input": {
+    "text": "与刚才的结果比较。"
+  },
+  "history": [
+    {
+      "role": "user",
+      "content": "统计 data.csv 的金额。"
+    },
+    {
+      "role": "assistant",
+      "content": "金额合计450。",
+      "artifacts": [
+        {
+          "name": "report.md",
+          "sha256": "example"
+        }
+      ]
+    }
+  ],
+  "attachments": [
+    {
+      "name": "data.csv",
+      "workspace_revision": 1
+    }
+  ],
+  "checkpoint": null
+}

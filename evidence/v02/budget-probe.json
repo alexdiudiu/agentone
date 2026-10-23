@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "scope": "Local compact JSON envelope serialization; no guest/model/runtime-memory proof",
+  "history_messages": 24,
+  "history_bytes": 29557,
+  "model_request_bytes": 54315,
+  "model_limit_bytes": 65536,
+  "guest_context_bytes": 45592,
+  "guest_limit_bytes": 131072,
+  "probe_iterations": 100,
+  "serialization_peak_allocated_bytes": 272999,
+  "unicode_byte_boundary_checked": true,
+  "provider_source_changed": false
+}
