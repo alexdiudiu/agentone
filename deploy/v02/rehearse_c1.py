@@ -62,6 +62,10 @@ def main():
         public={'run_id':run_id,'candidate_image_id':image,'services_restored':False,'production_data_modified':False}
         stopped=False;candidate_started=False;clean=True
         try:
+            smoke="import ast;from pathlib import Path;from provider.conversation_api import make_router;from provider.worker import Worker;[ast.parse(Path(p).read_text()) for p in ['/app/examples/conversation_csv/agent.py','/app/provider/conversation_runner.py','/app/provider/conversation_protocol.py']]"
+            with (directory/'image-smoke.log').open('w') as log:
+                run(['docker','run','--rm','--network','none','--read-only','--user','10001:10001',image,'python','-c',smoke],stdout=log,stderr=subprocess.STDOUT,timeout=30)
+            public['nonroot_image_smoke_passed']=True
             stopped=True
             for unit in UNITS:
                 if previous[unit]:run(['systemctl','stop',unit])
@@ -94,6 +98,7 @@ def main():
             if stopped and clean:
                 for unit in reversed(UNITS):
                     if previous[unit]:run(['systemctl','start',unit])
+            if clean:
                 public['services_restored']=all(subprocess.run(['systemctl','is-active','--quiet',u]).returncode==0 for u in UNITS if previous[u])
             (directory/'public-result.json').write_text(json.dumps(public,ensure_ascii=False,indent=2)+'\n')
             print(json.dumps({'public_result':str(directory/'public-result.json'),'services_restored':public['services_restored'],'candidate_cleaned':clean}))

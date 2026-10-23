@@ -55,13 +55,6 @@ class Adapter:
     def destroy(self,lease):self.instances[-1].destroyed=True
 
 
-
-
-
-
-
-
-
 def large_context():
     root=Path(__file__).resolve().parents[1]
     value=json.loads((root/'docs/v0.2/contracts/conversation-input.example.json').read_text())
