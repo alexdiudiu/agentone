@@ -1,0 +1,57 @@
+{
+  "run_id": "20261023-081723-9e11c7",
+  "candidate_image_id": "sha256:3559e9b0898f0c35a5d8e671ec24c67bb2459e7294b0f51f9474046050aef87a",
+  "services_restored": true,
+  "production_data_modified": false,
+  "nonroot_image_smoke_passed": true,
+  "consistent_backup_created": true,
+  "passed": true,
+  "scope": "real VM + v2 guest Runner + isolated Store; deterministic reference Agent, no model/BFF/UI",
+  "checks": [
+    {
+      "turn": 1,
+      "execution_id": "exe-4905fea28b2d4960a42c2a28a1fd5476",
+      "history_messages": 0,
+      "total": 450,
+      "report_sha256": "d26fec8a0decfd88d152a7599d2454aa551146a65fcdead68dfcbb97eafd0afd",
+      "runtime": "vm",
+      "cpu": 1,
+      "memory_mb": 768
+    },
+    {
+      "turn": 2,
+      "execution_id": "exe-e15c3f723e854105bffc71518befddec",
+      "history_messages": 2,
+      "total": 600,
+      "report_sha256": "d403f2b17af55876129e7fe4014b6ff230ed301c75d2c3cb453dbe317f3f1b30",
+      "runtime": "vm",
+      "cpu": 1,
+      "memory_mb": 768
+    },
+    {
+      "turn": 3,
+      "execution_id": "exe-676eff64f7e04873b9e1c74b92586aa1",
+      "history_messages": 4,
+      "total": 500,
+      "report_sha256": "480154b99e79c7a15141c1a292ac6b587be6a8db7eaa5c9a97c700918bd042ed",
+      "runtime": "vm",
+      "cpu": 1,
+      "memory_mb": 768
+    },
+    {
+      "turn": 4,
+      "execution_id": "exe-61e5d99f7e644d11930ed96769f62c53",
+      "history_messages": 0,
+      "total": 900,
+      "report_sha256": "cb5bb8b36e238896be33b0b9b311658e646e3b10b29231290d60b4bceaf98709",
+      "runtime": "vm",
+      "cpu": 1,
+      "memory_mb": 768
+    }
+  ],
+  "elapsed_seconds": 50.04,
+  "schema": 7,
+  "real_model_calls": 0,
+  "managed_vms_after": 0,
+  "candidate_cleaned": true
+}
