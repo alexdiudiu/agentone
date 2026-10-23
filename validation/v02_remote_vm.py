@@ -66,9 +66,26 @@ def main():
         other=domain.create(owner,publication['id'],'independent')
         assert other['workspace_id']!=conversation['workspace_id']
         run(other,4,900,'独立会话首次统计',None,0)
+        # Exercise the >40KB path with actual prior guest results, not injected history.
+        large_source = b"import sys,json;raw=sys.stdin.buffer.read();context=json.loads(raw);print(json.dumps({'protocol':'agentone-conversation-v2','assistant_message':'a'*8192,'result':{'guest_context_bytes':len(raw)},'checkpoint':{'padding':'c'*7500}}))"
+        large_agent=domain.register(owner,{'name':'Large context wire check','source_b64':base64.b64encode(large_source).decode(),
+            'sha256':hashlib.sha256(large_source).hexdigest(),'dependency_profile':'stdlib-v1','input_mode':'text','prompt_mode':'external'},'large-register')
+        large_pub=domain.publish(owner,large_agent['id'],{'runtime_kind':'vm','timeout_seconds':180,'memory_operations':[],'mcp_tools':[],'model':False},'s'*4096,'large-publish')
+        large_conv=domain.create(owner,large_pub['id'],'large-conversation');large_checks=[]
+        for index in range(3):
+            view=domain.get(owner,large_conv['id'])
+            turn=domain.submit(owner,large_conv['id'],{'expected_version':view['version'],'expected_workspace_revision':0,'input':{'text':'u'*4096}},'large-'+str(index))
+            frozen=json.loads(store.query('SELECT context_json FROM conversation_turns WHERE id=?',(turn['id'],))[0]['context_json'])
+            expected_bytes=len(json.dumps(frozen,ensure_ascii=False,separators=(',',':')).encode())
+            worker.tick()
+            assert domain.get(owner,large_conv['id'])['turns'][-1]['state']=='SUCCEEDED'
+            result=json.loads(store.query('SELECT output_json FROM conversation_results WHERE execution_id=?',(turn['execution_id'],))[0]['output_json'])
+            assert result['result']['guest_context_bytes']==expected_bytes
+            large_checks.append({'execution_id':turn['execution_id'],'guest_context_bytes':expected_bytes})
+        assert large_checks[-1]['guest_context_bytes']>40000
         assert adapter.list_managed()==[]
         report={'passed':True,'scope':'real VM + v2 guest Runner + isolated Store; deterministic reference Agent, no model/BFF/UI',
-                'checks':checks,'elapsed_seconds':round(time.monotonic()-started,2),'schema':7,
+                'checks':checks,'large_context_checks':large_checks,'elapsed_seconds':round(time.monotonic()-started,2),'schema':7,
                 'real_model_calls':0,'production_data_modified':False,'managed_vms_after':0}
         (store.root/'v22c1-vm.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     finally:
