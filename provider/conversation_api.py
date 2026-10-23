@@ -1,0 +1,203 @@
+"""V2 owner-scoped BYO conversation resources; no implicit admin content access."""
+import base64
+import functools
+import hashlib
+import json
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from pydantic import Field
+from .agent_api import Strict, Version
+from .product_api import Publish as Policy
+from .agent_domain import AgentDomain, Missing, Quota, filename
+from .conversation_protocol import PROTOCOL
+from .conversations import Conversations
+from .db import Conflict
+from .products import Denied
+
+
+class Register(Version):
+    protocol: Literal['agentone-conversation-v2'] = PROTOCOL
+    name: str = Field(min_length=1, max_length=80, pattern=r'.*\S.*')
+    input_mode: Literal['text', 'json'] = 'text'
+    prompt_mode: Literal['code', 'external'] = 'code'
+
+
+class Publish(Policy):
+    system: str = Field(default='', max_length=4096)
+
+
+class Turn(Strict):
+    expected_version: int = Field(ge=0, strict=True)
+    expected_workspace_revision: int = Field(ge=0, strict=True)
+    input: dict = Field(max_length=1)
+
+
+class CSV(Strict):
+    expected_version: int = Field(ge=0, strict=True)
+    expected_workspace_revision: int = Field(ge=0, strict=True)
+    csv_text: str = Field(min_length=1, max_length=12000)
+
+
+class Status(Strict):
+    expected_revision: int = Field(ge=0, strict=True)
+    online: bool = Field(strict=True)
+
+
+class Empty(Strict):
+    pass
+
+
+def make_router(store, authenticate):
+    router = APIRouter(prefix='/agentone/v2', tags=['Private conversations v2'])
+    domain = Conversations(store)
+    def guarded(fn):
+        @functools.wraps(fn)
+        def call(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Denied:
+                raise HTTPException(403, 'Permission not granted')
+            except Missing:
+                raise HTTPException(404, 'Resource not found')
+            except Conflict as error:
+                raise HTTPException(409, str(error))
+            except (ValueError, Quota, UnicodeError) as error:
+                raise HTTPException(422, str(error))
+        return call
+
+    def checked(owner, ref, tid):
+        with store.tx() as con:
+            conversation = AgentDomain.owned(con, 'conversations', ref, owner)
+            domain._reconcile(con, conversation)
+            turn = domain.turn(con, owner, tid)
+            if turn['conversation_id'] != ref:
+                raise Missing('Turn not found')
+            return turn
+
+    def turn_detail(owner, ref, tid):
+        turn = checked(owner, ref, tid)
+        eid = turn['execution_id']
+        execution = store.query('SELECT state,cancel_requested FROM infra_executions WHERE id=? AND user_id=?', (eid, owner))[0]
+        events = []
+        for item in store.query('SELECT seq,kind,created_at,detail FROM events WHERE execution_id=? ORDER BY seq', (eid,)):
+            entry = {k: item[k] for k in ('seq', 'kind', 'created_at')}
+            if item['kind'] == 'CAPABILITY_CALL':
+                try:
+                    data = json.loads(item['detail'])
+                    entry['call'] = {k: str(data[k])[:80] for k in ('op', 'status', 'tool') if k in data}
+                except (TypeError, ValueError):
+                    pass
+            events.append(entry)
+        return turn | {'execution': execution, 'leases': store.query('SELECT state FROM runtime_leases WHERE execution_id=?', (eid,)),
+                       'events': events, 'artifacts': store.query('SELECT id,name,size,sha256 FROM artifacts WHERE execution_id=?', (eid,))}
+
+    @router.get('/capabilities')
+    def capabilities(who=Depends(authenticate)):
+        return {'protocol': PROTOCOL, 'conversation_supported': True, 'loop': 'byo',
+                'guest_context_bytes': 131072, 'guest_output_bytes': 32768,
+                'model_transport': 'legacy-bounded-pending-v2-channel', 'capability_request_bytes': 4096,
+                'successful_turns': 12, 'turn_attempts': 64}
+
+    @router.post('/products', status_code=201)
+    @guarded
+    def register(payload: Register, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
+        return domain.register(who['id'], payload.model_dump(exclude={'protocol'}), key)
+
+    @router.get('/products')
+    def products(who=Depends(authenticate)):
+        return domain.products(who['id'])
+
+    @router.post('/products/{ref}/publications', status_code=201)
+    @guarded
+    def publish(ref: str, payload: Publish, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
+        policy = payload.model_dump(); system = policy.pop('system')
+        return domain.publish(who['id'], ref, policy, system, key)
+
+    @router.get('/publications')
+    def publications(who=Depends(authenticate)):
+        return domain.publications(who['id'])
+
+    @router.get('/publications/{ref}')
+    @guarded
+    def publication(ref: str, who=Depends(authenticate)):
+        with store.tx() as con:
+            return domain.publication(con, who['id'], ref)
+
+    @router.post('/publications/{ref}/status')
+    @guarded
+    def status(ref: str, payload: Status, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
+        return domain.status(who['id'], ref, payload.model_dump(), key)
+
+    @router.post('/publications/{ref}/conversations', status_code=201)
+    @guarded
+    def create(ref: str, payload: Empty, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
+        return domain.create(who['id'], ref, key)
+
+    @router.get('/conversations')
+    def conversations(who=Depends(authenticate)):
+        return domain.listing(who['id'])
+
+    @router.get('/conversations/{ref}')
+    @guarded
+    def conversation(ref: str, after_seq: int = Query(default=0, ge=0), who=Depends(authenticate)):
+        return domain.get(who['id'], ref, after_seq=after_seq)
+
+    @router.post('/conversations/{ref}/turns', status_code=202)
+    @guarded
+    def submit(ref: str, payload: Turn, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
+        return domain.submit(who['id'], ref, payload.model_dump(), key)
+
+    @router.get('/conversations/{ref}/turns/{tid}')
+    @guarded
+    def turn(ref: str, tid: str, who=Depends(authenticate)):
+        return turn_detail(who['id'], ref, tid)
+
+    @router.post('/conversations/{ref}/turns/{tid}/cancel')
+    @guarded
+    def cancel(ref: str, tid: str, payload: Empty, who=Depends(authenticate)):
+        domain.cancel(who['id'], ref, tid)
+        return turn_detail(who['id'], ref, tid)
+
+    @router.post('/conversations/{ref}/csv')
+    @guarded
+    def csv(ref: str, payload: CSV, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
+        return domain.upload_csv(who['id'], ref, payload.model_dump(), key)
+
+    @router.get('/conversations/{ref}/workspace')
+    @guarded
+    def workspace(ref: str, who=Depends(authenticate)):
+        with store.tx() as con:
+            conversation = AgentDomain.owned(con, 'conversations', ref, who['id'])
+        value = AgentDomain(store).get_workspace(who['id'], conversation['workspace_id'])
+        return {k: value[k] for k in ('id', 'revision', 'size', 'busy')} | {'files': [{'name': name, 'bytes': len(base64.b64decode(raw, validate=True))} for name, raw in value['files'].items()]}
+
+    @router.get('/conversations/{ref}/files/{name}')
+    @guarded
+    def file(ref: str, name: str, who=Depends(authenticate)):
+        filename(name)
+        with store.tx() as con:
+            conversation = AgentDomain.owned(con, 'conversations', ref, who['id'])
+        workspace = AgentDomain(store).get_workspace(who['id'], conversation['workspace_id'])
+        if name not in workspace['files']:
+            raise Missing('File not found')
+        return Response(base64.b64decode(workspace['files'][name], validate=True), media_type='text/plain', headers={'Content-Disposition': 'attachment; filename="' + name + '"'})
+
+    @router.get('/conversations/{ref}/turns/{tid}/artifacts/{aid}')
+    @guarded
+    def artifact(ref: str, tid: str, aid: str, who=Depends(authenticate)):
+        turn = checked(who['id'], ref, tid)
+        rows = store.query('SELECT * FROM artifacts WHERE id=? AND execution_id=?', (aid, turn['execution_id']))
+        if not rows:
+            raise Missing('Artifact not found')
+        record = rows[0]
+        path = store.root / record['path']; root = (store.root / 'artifacts').resolve()
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file() or path.stat().st_size > 131072:
+            raise Missing('Artifact unavailable')
+        raw = path.read_bytes()
+        if len(raw) != record['size'] or hashlib.sha256(raw).hexdigest() != record['sha256']:
+            raise Conflict('Artifact integrity mismatch')
+        return Response(raw, media_type='text/plain', headers={'Content-Disposition': 'attachment; filename="' + filename(record['name']) + '"'})
+
+    return router

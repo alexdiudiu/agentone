@@ -170,3 +170,6 @@ app.include_router(make_router(store, user, detail))
 
 from .product_api import make_router as product_router
 app.include_router(product_router(store, user, detail))
+
+from .conversation_api import make_router as conversation_router
+app.include_router(conversation_router(store, user))

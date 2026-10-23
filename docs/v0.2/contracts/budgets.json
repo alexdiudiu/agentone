@@ -1,6 +1,6 @@
 {
   "protocol": "agentone-conversation-v2",
-  "status": "implementation-budget-r1",
+  "status": "implementation-budget-r2",
   "unit": "UTF-8 bytes of compact JSON unless specified",
   "system_text_bytes": 4096,
   "user_message_bytes": 4096,
@@ -33,5 +33,6 @@
   "overflow_policy": "reject with explicit reason, never silently truncate history",
   "legacy_v1_policy": "unchanged",
   "measurement_scope": "local JSON serialization probe only; guest/model/runtime end-to-end validation remains V2-2/V2-3",
-  "model_messages": 48
+  "model_messages": 48,
+  "turn_attempts_per_conversation": 64
 }

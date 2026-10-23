@@ -60,7 +60,14 @@ class Worker:
 
     def agent_prepare(self, execution, lease, instance, adapter):
         from .agent_domain import AgentDomain, packed
-        source, context, files = AgentDomain(self.store).prepare(execution)
+        from .conversation_protocol import PROTOCOL as V2_PROTOCOL
+        protocol = json.loads(execution['request_json'])['_agent'].get('protocol')
+        conversation = protocol == V2_PROTOCOL
+        if conversation:
+            from .conversations import Conversations
+            source, context, files = Conversations(self.store).prepare(execution)
+        else:
+            source, context, files = AgentDomain(self.store).prepare(execution)
         if context.get('dependencies'):
             from .dependencies import Dependencies, ProvisionAbort
             checked_chunks=0
@@ -89,14 +96,44 @@ class Worker:
         if context.get('capabilities'):
             adapter.put_file(instance, 'capability_client.py', Path(__file__).with_name('capability_client.py').read_bytes())
         adapter.put_file(instance, 'agent.py', source)
-        adapter.put_file(instance, 'agent-input.json', packed(context,20000).encode())
-        adapter.put_file(instance, 'analyze.py', Path(__file__).with_name('agent_runner.py').read_bytes())
+        if conversation:
+            from .conversation_protocol import encode, CONTEXT_BYTES
+            from .conversation_transport import put_context
+            from .dependencies import ProvisionAbort
+            def check_transfer():
+                if self.store.query('SELECT cancel_requested FROM infra_executions WHERE id=?', (execution['id'],))[0]['cancel_requested']:
+                    raise ProvisionAbort('USER_CANCELED')
+                if time.time() >= lease['expires_at']:
+                    raise ProvisionAbort('LEASE_EXPIRED')
+                if self.stopping:
+                    raise ProvisionAbort('WORKER_STOPPED')
+            put_context(instance, adapter, encode(context, CONTEXT_BYTES), check_transfer)
+            adapter.put_file(instance, 'conversation_protocol.py', Path(__file__).with_name('conversation_protocol.py').read_bytes())
+        else:
+            adapter.put_file(instance, 'agent-input.json', packed(context,20000).encode())
+        runner = 'conversation_runner.py' if conversation else 'agent_runner.py'
+        adapter.put_file(instance, 'analyze.py', Path(__file__).with_name(runner).read_bytes())
         for name, encoded in files.items():
             adapter.put_file(instance, 'data/' + name, base64.b64decode(encoded,validate=True))
 
     def agent_complete(self, execution, instance, adapter, log):
         from .agent_domain import AgentDomain, PROTOCOL, filename, packed
         raw = adapter.get_file(instance, 'agent-result.json')
+        from .conversation_protocol import PROTOCOL as V2_PROTOCOL
+        if json.loads(execution['request_json'])['_agent'].get('protocol') == V2_PROTOCOL:
+            from .conversation_protocol import decode, validate_output, OUTPUT_BYTES
+            from .conversations import Conversations
+            payload = validate_output(decode(raw, OUTPUT_BYTES))
+            names = payload.get('workspace_commit', {}).get('files', [])
+            if len(names) > 8:
+                raise ValueError('Workspace supports at most 8 committed files')
+            files = {}
+            for name in names:
+                data = adapter.get_file(instance, 'data/' + name)
+                if len(data) > 32000:
+                    raise ValueError('Workspace file exceeds quota')
+                files[name] = base64.b64encode(data).decode()
+            return Conversations(self.store).complete(execution, payload, files, log)
         if len(raw) > 20000:
             raise ValueError('Agent result exceeds size')
         payload = json.loads(raw)

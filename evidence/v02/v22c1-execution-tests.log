@@ -1,0 +1,23 @@
+test_guest_runner_syntax_and_contract_metadata_are_strict (tests.test_conversation_execution.ConversationExecution.test_guest_runner_syntax_and_contract_metadata_are_strict) ... ok
+test_large_context_chunks_and_checksum_rejection (tests.test_conversation_execution.ConversationExecution.test_large_context_chunks_and_checksum_rejection) ... ok
+test_prepare_checks_source_snapshot_and_owner_before_transfer (tests.test_conversation_execution.ConversationExecution.test_prepare_checks_source_snapshot_and_owner_before_transfer) ... ok
+test_worker_three_turn_dispatch_and_source_transfer (tests.test_conversation_execution.ConversationExecution.test_worker_three_turn_dispatch_and_source_transfer) ... ok
+test_wrong_output_protocol_fails_and_releases_without_assistant (tests.test_conversation_execution.ConversationExecution.test_wrong_output_protocol_fails_and_releases_without_assistant) ... Execution failed: exe-16159708a7234fa9a7a336d17b24f513
+Traceback (most recent call last):
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/worker.py", line 236, in run_one
+    if not self.agent_complete(execution, container, adapter, output):
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/worker.py", line 126, in agent_complete
+    payload = validate_output(decode(raw, OUTPUT_BYTES))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/conversation_protocol.py", line 197, in validate_output
+    fail('Unsupported conversation protocol')
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/conversation_protocol.py", line 17, in fail
+    raise ContractError(reason)
+provider.conversation_protocol.ContractError: Unsupported conversation protocol
+ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.174s
+
+OK

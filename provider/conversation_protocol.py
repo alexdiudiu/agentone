@@ -120,7 +120,7 @@ def validate_context(value):
     """Validate a trusted server-built context and return a detached JSON copy."""
     raw = encode(value, CONTEXT_BYTES)
     fields(value, ('protocol', 'conversation_id', 'turn_id', 'execution_id', 'publication_id',
-                   'snapshot', 'workspace', 'input', 'history', 'attachments', 'checkpoint'))
+                   'snapshot', 'workspace', 'input', 'history', 'attachments', 'checkpoint'), ('capabilities', 'dependencies'))
     if value['protocol'] != PROTOCOL:
         fail('Unsupported conversation protocol')
     for key in ('conversation_id', 'turn_id', 'execution_id', 'publication_id'):
@@ -169,6 +169,25 @@ def validate_context(value):
         if type(checkpoint) is not dict:
             fail('Checkpoint must be an object')
         encode(checkpoint, CHECKPOINT_BYTES)
+    if 'capabilities' in value:
+        capabilities = value['capabilities']
+        fields(capabilities, (), ('memory', 'mcp', 'model'))
+        for kind, description in capabilities.items():
+            fields(description, ('client_path', 'operations', 'max_calls') if kind == 'memory' else ('client_path',))
+            if description['client_path'] != '/workspace/capability_client.py':
+                fail('Invalid guest capability client path')
+            if kind == 'memory':
+                operations = description['operations']
+                if type(operations) is not list or not operations or any(type(op) is not str for op in operations) or len(operations) != len(set(operations)) or not set(operations) <= {'get', 'put', 'delete'}:
+                    fail('Invalid memory operations')
+                if type(description['max_calls']) is not int or description['max_calls'] not in (16, 24):
+                    fail('Invalid capability call budget')
+    if 'dependencies' in value:
+        dependency = value['dependencies']
+        fields(dependency, ('dependency_profile', 'dependency_sha256', 'model_mode'))
+        if dependency['dependency_profile'] != 'langgraph-v1' or dependency['model_mode'] not in ('deterministic_stub', 'real_model'):
+            fail('Invalid dependency declaration')
+        digest(dependency['dependency_sha256'])
     return json.loads(raw)
 
 def validate_output(value):

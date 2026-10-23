@@ -174,14 +174,19 @@ class Conversations:
             con.execute('UPDATE conversation_turns SET state=?,updated_at=? WHERE id=?', (state, time.time(), turn['id']))
             con.execute('UPDATE conversations SET version=version+1 WHERE id=?', (conversation['id'],))
 
-    def get(self, owner, ref):
+    def get(self, owner, ref, *, after_seq=0, limit=10):
+        if type(after_seq) is not int or after_seq < 0 or type(limit) is not int or not 1 <= limit <= 10:
+            raise ValueError("Invalid message cursor")
         with self.store.tx() as con:
             conversation = AgentDomain.owned(con, 'conversations', ref, owner)
             self._reconcile(con, conversation)
             conversation = AgentDomain.owned(con, 'conversations', ref, owner)
             conversation['publication'] = self.publication(con, owner, conversation['publication_id'])
             conversation['turns'] = [self.turn(con, owner, row[0]) for row in con.execute("SELECT t.id FROM conversation_turns t JOIN conversation_messages m ON m.turn_id=t.id AND m.role='user' WHERE t.conversation_id=? ORDER BY m.seq", (ref,)).fetchall()]
-            conversation['messages'] = [{'seq': m['seq'], 'turn_id': m['turn_id'], 'role': m['role'], 'content': json.loads(m['content_json'])} for m in con.execute('SELECT * FROM conversation_messages WHERE conversation_id=? ORDER BY seq', (ref,)).fetchall()]
+            rows = con.execute('SELECT * FROM conversation_messages WHERE conversation_id=? AND seq>? ORDER BY seq LIMIT ?', (ref, after_seq, limit + 1)).fetchall()
+            conversation['messages'] = [{'seq': m['seq'], 'turn_id': m['turn_id'], 'role': m['role'], 'content': json.loads(m['content_json'])} for m in rows[:limit]]
+            conversation['has_more'] = len(rows) > limit
+            conversation['next_cursor'] = rows[min(len(rows), limit) - 1]['seq'] if rows else after_seq
             return conversation
 
     def _bindings(self, con, owner, revision):
@@ -237,6 +242,8 @@ class Conversations:
             AgentDomain.owned(con, 'agent_sessions', conversation['session_id'], owner, live=True)
             if workspace['revision'] != payload['expected_workspace_revision'] or AgentDomain.busy(con, workspace['id']):
                 raise Conflict('Workspace changed or is busy')
+            if con.execute('SELECT count(*) FROM conversation_turns WHERE conversation_id=?', (ref,)).fetchone()[0] >= 64:
+                raise Quota('Turn attempt limit reached; start a new conversation')
             input_value(payload['input'], pub['snapshot']['input_mode'])
             previous = []
             for row in con.execute("SELECT t.state,t.input_json,r.output_json,r.artifacts_json FROM conversation_turns t JOIN conversation_messages m ON m.turn_id=t.id AND m.role='user' LEFT JOIN conversation_results r ON r.execution_id=t.execution_id WHERE t.conversation_id=? ORDER BY m.seq", (ref,)).fetchall():
@@ -372,3 +379,105 @@ class Conversations:
             conversation = AgentDomain.owned(con, 'conversations', conversation_id, owner)
             self._reconcile(con, conversation)
             return self.turn(con, owner, turn_id)
+
+    def prepare(self, execution):
+        """Verify persisted context and snapshot before copying source to guest."""
+        from .container_trust import enforce_execution
+        enforce_execution(execution)
+        request = json.loads(execution['request_json'])
+        marker = request.get('_conversation', {})
+        refs = request.get('_agent', {})
+        if refs.get('protocol') != PROTOCOL:
+            raise ValueError('Unsupported conversation protocol')
+        owner = execution['user_id']
+        with self.store.tx() as con:
+            live = con.execute('SELECT * FROM infra_executions WHERE id=? AND user_id=?', (execution['id'], owner)).fetchone()
+            if live is None or live['request_json'] != execution['request_json'] or live['cancel_requested'] or live['state'] not in ('PROVISIONING', 'RUNNING'):
+                raise Conflict('Execution is not authorized to prepare')
+            require(con, owner, 'invoke')
+            conversation = AgentDomain.owned(con, 'conversations', marker['conversation_id'], owner, live=True)
+            turn = AgentDomain.owned(con, 'conversation_turns', marker['turn_id'], owner)
+            if turn['conversation_id'] != conversation['id'] or turn['execution_id'] != execution['id'] or turn['state'] != 'ACTIVE':
+                raise ValueError('Conversation execution binding mismatch')
+            service = AgentDomain.owned(con, 'agent_service_revisions', conversation['revision_id'], owner)
+            session = AgentDomain.owned(con, 'agent_sessions', conversation['session_id'], owner, live=True)
+            pub = self.publication(con, owner, conversation['publication_id'])
+            version = AgentDomain.owned(con, 'agent_versions', pub['version_id'], owner)
+            expected = {'service_revision_id': service['id'], 'session_id': session['id'], 'workspace_id': conversation['workspace_id'],
+                        'version_id': version['id'], 'sha256': version['sha256']}
+            if any(refs.get(k) != v for k, v in expected.items()) or service['version_id'] != version['id'] or service['workspace_id'] != conversation['workspace_id'] or session['workspace_id'] != conversation['workspace_id'] or version['protocol'] != PROTOCOL:
+                raise ValueError('Conversation resource binding mismatch')
+            dependency = AgentDomain.version_dependency(con, version['id'])
+            if any(refs.get(k) != v for k, v in dependency.items()):
+                raise ValueError('Conversation dependency binding mismatch')
+            bindings = self._bindings(con, owner, service['id'])
+            if any(refs.get(k) != bindings.get(k) for k in ('memory_binding', 'mcp_binding', 'model_binding')):
+                raise ValueError('Conversation capability binding mismatch')
+            workspace = AgentDomain.owned(con, 'agent_workspaces', conversation['workspace_id'], owner, live=True)
+            if workspace['revision'] != refs['workspace_revision']:
+                raise Conflict('Workspace changed after turn admission')
+            row = con.execute('SELECT files_json FROM workspace_snapshots WHERE workspace_id=? AND revision=?', (workspace['id'], refs['workspace_revision'])).fetchone()
+            if row is None:
+                raise Conflict('Conversation file snapshot missing')
+            files = json.loads(row['files_json'])
+            context = validate_context(json.loads(turn['context_json']))
+            for key, value in {'execution_id': execution['id'], 'conversation_id': conversation['id'], 'turn_id': turn['id'], 'publication_id': pub['id']}.items():
+                if context[key] != value:
+                    raise ValueError('Frozen context identity mismatch')
+            if context['workspace'] != {'id': workspace['id'], 'path': '/workspace/data', 'revision': refs['workspace_revision']} or context['snapshot']['agent_version'] != 'sha256:' + version['sha256']:
+                raise ValueError('Frozen context version mismatch')
+            actual = {name: hashlib.sha256(base64.b64decode(value, validate=True)).hexdigest() for name, value in files.items()}
+            if actual != {item['name']: item['sha256'] for item in context['attachments']}:
+                raise ValueError('Conversation file snapshot integrity failure')
+            source = base64.b64decode(version['source_b64'], validate=True)
+            if hashlib.sha256(source).hexdigest() != refs['sha256']:
+                raise ValueError('Conversation source integrity failure')
+            for kind in ('memory', 'mcp', 'model'):
+                if kind + '_binding' in bindings:
+                    description = {'client_path': '/workspace/capability_client.py'}
+                    if kind == 'memory':
+                        description.update(operations=bindings['memory_binding']['operations'], max_calls=16)
+                    context.setdefault('capabilities', {})[kind] = description
+            if dependency['dependency_profile'] != 'stdlib-v1':
+                context['dependencies'] = dependency | {'model_mode': 'real_model' if bindings.get('model_binding') else dependency['model_mode']}
+            return source, validate_context(context), files
+
+    def products(self, owner):
+        with self.store.tx() as con:
+            rows = con.execute('SELECT p.id,v.input_mode,v.prompt_mode FROM agent_products p JOIN conversation_versions v ON v.version_id=p.version_id WHERE p.owner=? ORDER BY p.created_at DESC', (owner,)).fetchall()
+            return [Products.product(con, owner, r['id']) | {'protocol': PROTOCOL, 'input_mode': r['input_mode'], 'prompt_mode': r['prompt_mode']} for r in rows]
+
+    def publications(self, owner):
+        with self.store.tx() as con:
+            return [self.publication(con, owner, row[0]) for row in con.execute('SELECT id FROM conversation_publications WHERE owner=? ORDER BY created_at DESC', (owner,)).fetchall()]
+
+    def listing(self, owner):
+        return self.store.query('SELECT id,publication_id,state,version,created_at FROM conversations WHERE owner=? ORDER BY created_at DESC LIMIT 100', (owner,))
+
+    def upload_csv(self, owner, ref, payload, key):
+        if set(payload) != {'expected_version', 'expected_workspace_revision', 'csv_text'}:
+            raise ValueError('Invalid CSV fields')
+        if any(type(payload[k]) is not int or payload[k] < 0 for k in ('expected_version', 'expected_workspace_revision')):
+            raise ValueError('Invalid expected version')
+        value = payload['csv_text']
+        if type(value) is not str or not 0 < len(value.encode()) <= 12000 or '\0' in value:
+            raise ValueError('CSV must be 1-12000 UTF-8 bytes, no NUL')
+        def action(con):
+            conversation = AgentDomain.owned(con, 'conversations', ref, owner, live=True)
+            self._reconcile(con, conversation)
+            conversation = AgentDomain.owned(con, 'conversations', ref, owner, live=True)
+            if conversation['version'] != payload['expected_version']:
+                raise Conflict('Conversation version changed')
+            domain = AgentDomain(TransactionStore(con))
+            workspace = domain.get_workspace(owner, conversation['workspace_id'])
+            files = workspace['files'] | {'data.csv': base64.b64encode(value.encode()).decode()}
+            result = domain.update_workspace(owner, workspace['id'], payload['expected_workspace_revision'], files)
+            return {'workspace_id': workspace['id'], 'revision': result['revision'], 'csv_sha256': hashlib.sha256(value.encode()).hexdigest()}
+        return Products(self.store).mutation(owner, 'conversation-csv:' + ref, key, payload, 'workspace_write', action)
+
+    def status(self, owner, ref, payload, key):
+        if set(payload) != {'expected_revision', 'online'}:
+            raise ValueError('Invalid lifecycle fields')
+        def action(con):
+            return Conversations(TransactionStore(con)).set_online(owner, ref, payload['expected_revision'], payload['online'])
+        return Products(self.store).mutation(owner, 'conversation-status:' + ref, key, payload, 'publish', action)
