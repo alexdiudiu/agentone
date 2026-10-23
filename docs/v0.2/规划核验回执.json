@@ -1,0 +1,13 @@
+{
+  "date": "2026-10-23",
+  "passed": true,
+  "product_baseline": "agentone-v0.1.0",
+  "baseline_public_files_byte_equal": 479,
+  "source_archive_sha256_match": true,
+  "new_local_document_links_valid": 13,
+  "runtime_source_changes_since_baseline": 0,
+  "planning_only": true,
+  "server_recheck_performed": false,
+  "implementation_tests_rerun": false,
+  "reason": "Only release records, version archive and planning documents were created; existing runtime source is byte-identical to the validated P6 baseline."
+}

@@ -1,0 +1,15 @@
+{
+  "product_version": "0.1.0",
+  "git_tag": "agentone-v0.1.0",
+  "baseline_commit": "5675ac27441c0b2ff20ad3bcf498ed42f4105cc0",
+  "annotated_tag_object": "e851276a52cd0d22adf46696e57dcb581a11a101",
+  "baseline_branch": "main",
+  "planning_branch": "codex/agentone-v0.2-planning",
+  "p6_archive_sha256": "9dcd0fe426732db4ffb53ce7444e42d9780c007b74d038eba22df5a5b6de7696",
+  "p6_files_byte_equal": 479,
+  "baseline_git_files": 486,
+  "remote_push_performed": false,
+  "server_operations_performed": false,
+  "next_product_version": "0.2.0",
+  "next_version_status": "planning-awaiting-review"
+}
