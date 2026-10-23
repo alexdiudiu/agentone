@@ -1,0 +1,21 @@
+{
+  "date": "2026-10-23",
+  "scope": "isolated loopback BFF + real temporary Provider, no Worker",
+  "checks": [
+    "A own resources",
+    "cancel QUEUED -> CANCELED",
+    "save CSV revision 1 -> 2",
+    "register template source",
+    "publish private service",
+    "invoke -> QUEUED -> cancel",
+    "logout DOM/source/CSV empty",
+    "B Console admin sees B resources only",
+    "390x844 no horizontal overflow"
+  ],
+  "browser_errors": 0,
+  "browser_warnings": 0,
+  "real_model_calls": 0,
+  "worker_started": false,
+  "download_verification": "ASGI integration tests, exact bytes and owner checks",
+  "production_modified": false
+}

@@ -1,7 +1,9 @@
 """Independent V2 identity app factory; legacy console/app.py remains untouched."""
 from dataclasses import asdict
 from fastapi import FastAPI,HTTPException,Request,Response
-from fastapi.responses import JSONResponse
+from pathlib import Path
+from urllib.parse import urlsplit
+from fastapi.responses import JSONResponse,FileResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel,ConfigDict,Field,SecretStr
 from .accounts import Accounts,AuthenticationError,RateLimited
@@ -13,8 +15,11 @@ class Login(BaseModel):
     username:str=Field(min_length=3,max_length=64)
     password:SecretStr=Field(min_length=12,max_length=128)
 
-def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True):
-    if not origins or any(not x.startswith(('http://','https://')) or x.endswith('/') for x in origins):raise ValueError('Explicit origins required')
+def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True,*,client=None):
+    if not origins:raise ValueError('Explicit origins required')
+    for origin in origins:
+        u=urlsplit(origin)
+        if u.scheme not in {'http','https'} or not u.netloc or u.path or u.query or u.fragment or u.username or u.password:raise ValueError('Exact origins required')
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
     hosts={x.split('://',1)[1] for x in origins}
     @app.exception_handler(RequestValidationError)
@@ -30,9 +35,10 @@ def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True):
             if request.headers.get('origin') not in origins or request.headers.get('origin')!=request.url.scheme+'://'+request.headers.get('host') or request.headers.get('content-type','').split(';')[0]!='application/json':return JSONResponse({'detail':'Request denied'},403)
             try:length=int(request.headers.get('content-length','0'))
             except ValueError:return JSONResponse({'detail':'Request denied'},413)
-            if length<0 or length>4096 or len(await request.body())>4096:return JSONResponse({'detail':'Request too large'},413)
+            maximum=45000 if request.method=='POST' and request.url.path=='/console/v2/api/products' else 20000 if request.method=='POST' and request.url.path.endswith('/csv') else 4096
+            if length<0 or length>maximum or len(await request.body())>maximum:return JSONResponse({'detail':'Request too large'},413)
         response=await call_next(request)
-        response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
+        response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
         return response
     @app.post('/console/v2/api/login')
     def login(payload:Login,request:Request,response:Response):
@@ -49,4 +55,16 @@ def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True):
         principal(request,True);accounts.logout(request.cookies.get(COOKIE,''))
         response.delete_cookie(COOKIE,path='/console/v2',secure=secure_cookie,httponly=True,samesite='strict');response.delete_cookie(CSRF_COOKIE,path='/console/v2',secure=secure_cookie,samesite='strict')
         return {'ok':True}
+    def authenticated(request:Request):
+        return principal(request,request.method not in {'GET','HEAD'})
+    from .v2_routes import make_router
+    app.include_router(make_router(client,authenticated))
+    static=Path(__file__).parent/'v2_static'
+    @app.get('/console/v2')
+    @app.get('/console/v2/')
+    def index():return FileResponse(static/'index.html')
+    @app.get('/console/v2/static/{name}')
+    def asset(name:str):
+        if name not in {'app.js','style.css'}:raise HTTPException(404)
+        return FileResponse(static/name)
     return app
