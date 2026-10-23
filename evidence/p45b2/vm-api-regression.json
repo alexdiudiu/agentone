@@ -1,0 +1,108 @@
+{
+  "run": "bd292785752f",
+  "checks": [
+    {
+      "name": "small_vm_real_guest_cpu_memory_identity_no_nic",
+      "passed": true,
+      "details": {
+        "kernel": "6.8.0-147-generic",
+        "cpu": 1,
+        "memory_kb": 720680,
+        "uid": 1000,
+        "interfaces": [
+          [
+            1,
+            "lo"
+          ]
+        ],
+        "configured_memory_mb": 768,
+        "boot_ms": 10991.1,
+        "image_sha256": "b3296484e362ba2e713489a5de6225c719d9500962bde25d15f2f21e512c7658"
+      }
+    },
+    {
+      "name": "identical_artifact_bytes_across_all_three_backends",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "vm_tenant_isolation",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "vm_concurrent_idempotency",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "shared_capacity_vm_cancel_unblocks_container",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "queued_vm_cancel_without_allocating_domain",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "vm_timeout_releases_domain_and_disk",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "vm_worker_sigkill_persistent_lease_recovery",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "ten_sequential_real_small_vm_executions",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "all_leases_domains_and_overlay_directories_released",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-80ff44f289514e1eb171316d218483bf",
+    "exe-c3258c74d45946e4b46957087957e799",
+    "exe-bbde2466dcb948d4aee396ad43545840",
+    "exe-b12a76c5bc3d4668a3d5ef374ac9217a",
+    "exe-c0f527e4042a4062955ee29e635daae8",
+    "exe-a6e9293da4394209b790dae08e68e4da",
+    "exe-176cce399ae24fb7a22b0f8154614cb8",
+    "exe-5b5f7c4358ae4f17b22282055383cea1",
+    "exe-2384eae5b5ac4175a1b6a03aee8deadc",
+    "exe-717fd28c45704843a620cd38ea4e82af",
+    "exe-89a0e672fc6d4e6fa6db39c183389a38",
+    "exe-29ded3c2c7e5459b8cfecd4e0a9d711f",
+    "exe-2c7ddd2e654c4adebac7105dff7ec607",
+    "exe-47db30ae13b84c60b29f74bf657ad0fb",
+    "exe-85335352a1e543b58a3418bcb0554931",
+    "exe-1ced2a3a82eb41869d2fa6b333cdf62d",
+    "exe-4df4dd0dadc1439491956fdbf58be0b0",
+    "exe-85caf14a0db14b01b564fb1ad0907db0",
+    "exe-fb30c77be484453c9e2c1c3c8875c835",
+    "exe-684e1089abb440a59e43c6716654e8b7"
+  ],
+  "revision": "d34c656d07e28c85",
+  "guest_evidence": {
+    "kernel": "6.8.0-147-generic",
+    "cpu": 1,
+    "memory_kb": 720680,
+    "uid": 1000,
+    "interfaces": [
+      [
+        1,
+        "lo"
+      ]
+    ],
+    "configured_memory_mb": 768,
+    "boot_ms": 10991.1,
+    "image_sha256": "b3296484e362ba2e713489a5de6225c719d9500962bde25d15f2f21e512c7658"
+  },
+  "passed": true
+}

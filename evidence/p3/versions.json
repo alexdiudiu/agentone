@@ -1,0 +1,8 @@
+{
+  "qemu": "QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.2)",
+  "libvirt": "12.0.0",
+  "provider_image": "agentone-provider-lab:226b93a8914d69b6",
+  "image_id": "sha256:4d8b05c0e2c4c1b53730da2c9f9982088bff9c21b9e0044e80d44a9aa46779f9",
+  "base_image_sha256": "b3296484e362ba2e713489a5de6225c719d9500962bde25d15f2f21e512c7658",
+  "default_network": "Name:           default\nUUID:           3fd95b21-873a-4f58-b723-f02fe6c7a726\nActive:         no\nPersistent:     yes\nAutostart:      no\nBridge:         virbr0\n\n"
+}

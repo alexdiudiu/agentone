@@ -1,0 +1,44 @@
+{
+  "passed": true,
+  "date": "2026-10-22T08:08:37Z",
+  "health": {
+    "status": "ok",
+    "version": "0.9.0",
+    "revision": "be88458f580b7ab7",
+    "worker_heartbeat_age": 0.2
+  },
+  "schema": 5,
+  "provider_image_id": "sha256:29e704037480e1b332a5d7ef22af4dcb8d9254ac3293c9cf4f8b7bac4a616487",
+  "console_image_id": "sha256:3ad7192e03bd06df76ade6de868d9549b17457ab42b0fe00bfe06788f8838764",
+  "running_source_matches": true,
+  "active_leases": 0,
+  "nonterminal_executions": 0,
+  "managed_container_count": 0,
+  "managed_cube_count": 0,
+  "hypervisors": [],
+  "worker_process_table": [
+    "PID                 STAT                COMMAND",
+    "2489030             Ss                  python"
+  ],
+  "model_secret_worker_only": true,
+  "container_policy_api_worker_read_only": true,
+  "container_policy_only_production_version": true,
+  "container_policy_mode": "0o440",
+  "console_has_no_control_or_secret_mounts": true,
+  "static_and_actual_bff_response_credentials_absent": true,
+  "cross_session_execution_denied": true,
+  "existing_access_code_valid": true,
+  "backup": {
+    "path": "/opt/agent-one-lab/backups/provider-pre-p5a11-20261022-074204.sqlite3",
+    "mode": "0o600",
+    "quick_check": true
+  },
+  "user_a_counts": {
+    "agent_assets": 8,
+    "agent_service_revisions": 31
+  },
+  "workspace_revision": 7,
+  "fixture_workspace_state": "DELETED",
+  "fixture_memory_state": "DELETED",
+  "real_model_calls": 6
+}

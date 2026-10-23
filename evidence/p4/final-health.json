@@ -1,0 +1,18 @@
+{
+  "provider": {
+    "status": "ok",
+    "version": "0.4.0",
+    "revision": "86eba7f995dea2f8",
+    "worker_heartbeat_age": 0.1
+  },
+  "active_lease_count": 0,
+  "managed_microvms": [],
+  "vm_domains": [],
+  "vm_instance_directories": [],
+  "task_containers": [],
+  "services": [
+    "active",
+    "active"
+  ],
+  "passed": true
+}

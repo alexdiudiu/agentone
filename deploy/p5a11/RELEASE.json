@@ -1,0 +1,28 @@
+{
+  "stage": "P5A1.1",
+  "date": "2026-10-22",
+  "status": "deployed-and-validated",
+  "scope": "trusted-container-byo-and-three-runtime-reference-agent",
+  "provider_version": "0.9.0",
+  "provider_revision": "be88458f580b7ab7",
+  "provider_image_id": "sha256:29e704037480e1b332a5d7ef22af4dcb8d9254ac3293c9cf4f8b7bac4a616487",
+  "console_image": "agentone-console-lab:p5a11",
+  "console_image_id": "sha256:3ad7192e03bd06df76ade6de868d9549b17457ab42b0fe00bfe06788f8838764",
+  "schema": 5,
+  "source_archive_server": "/opt/agent-one-lab/releases/p5a11-037326a13cd784e9-source.tar.gz",
+  "source_archive_sha256": "037326a13cd784e9c959be0f9235ed8b258606a7deb0781bc53478415f1cda5d",
+  "source_scope": "Provider runtime source hash matches deployed image; operator/validation/docs/evidence also archived. No claim of bit-identical image rebuild for non-runtime test assets.",
+  "checks": {
+    "core": 64,
+    "docker_boundary": 4,
+    "api_groups": 9,
+    "bff": 11,
+    "browser": true,
+    "real_model_calls": 6,
+    "active_leases_at_audit": 0
+  },
+  "console_url": "http://192.168.12.215:18180/console",
+  "original_access_code_retained": true,
+  "workspace_revision_at_audit": 7,
+  "credentials_exported": false
+}

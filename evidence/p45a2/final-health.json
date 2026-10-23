@@ -1,0 +1,52 @@
+{
+  "passed": true,
+  "provider": {
+    "status": "ok",
+    "version": "0.6.0",
+    "revision": "4fe7fb50a6d544c9",
+    "worker_heartbeat_age": 0.1
+  },
+  "schema_version": 3,
+  "checks": {
+    "api-acceptance": {
+      "passed": true,
+      "groups": 5
+    },
+    "a1-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "legacy-idempotency": {
+      "passed": true,
+      "groups": 0
+    },
+    "legacy-agent-idempotency": {
+      "passed": true,
+      "groups": 0
+    },
+    "container-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "microvm-api-regression": {
+      "passed": true,
+      "groups": 11
+    },
+    "vm-api-regression": {
+      "passed": true,
+      "groups": 10
+    },
+    "scheduler-api-regression": {
+      "passed": true,
+      "groups": 5
+    }
+  },
+  "core_tests": 38,
+  "all_runtime_resources_released": true,
+  "bundle_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+  "upstream_commit": "23152b1133e7759381661e93bcdca778101a80bc",
+  "framework_acceptance": true,
+  "model_mode": "deterministic_stub",
+  "real_model_acceptance": false,
+  "customer_production_asset_acceptance": false
+}

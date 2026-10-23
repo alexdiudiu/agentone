@@ -1,0 +1,12 @@
+PASS common_workload_container
+PASS common_workload_microvm
+PASS common_workload_vm
+PASS three_runtime_artifact_bytes_equal
+PASS concurrent_idempotency
+PASS capacity_queue_cancel
+PASS real_job_timeout
+PASS explicit_worker_kill_manual_start_recovery
+PASS actual_worker_process_crash_automatic_restart
+PASS registration_publication_upload_real_model_tool_state_report
+PASS foreign_owner_denied
+INTEGRATION PASSED

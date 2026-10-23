@@ -1,0 +1,21 @@
+{
+  "stage": "P5A1",
+  "date": "2026-10-22",
+  "status": "deployed-and-browser-validated",
+  "console_url": "http://192.168.12.215:18180/console",
+  "console_image": "agentone-console-lab:p5a1",
+  "console_image_id": "sha256:e2a689fa7c74457707a71304464dd74016c5b3e6b11857123e9744152dffcce8",
+  "provider_revision": "4a2271586c73a718",
+  "provider_schema": 5,
+  "worker_cpu_limit": 1.0,
+  "source_archive_server": "/opt/agent-one-lab/releases/p5a1-04e2fa903bcc3e96-source.tar.gz",
+  "source_archive_sha256": "04e2fa903bcc3e962bfd812584698be8c8de683f61811e8cfd829a2f76d13aab",
+  "agent_version_sha256": "3b3f8f9da4cb454f1d173397a5ab73348c1a03f4e35c48c861484e4aeb55fa1b",
+  "tests": {
+    "boundary": 10,
+    "real_model_calls": 4,
+    "real_execution_records": 6,
+    "active_leases_at_delivery": 0
+  },
+  "credentials_exported": false
+}

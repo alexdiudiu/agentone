@@ -1,0 +1,21 @@
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+Sending build context to Docker daemon   4.58MB
+Step 1/7 : FROM agentone-provider-lab:4a2271586c73a718
+ ---> 6bab30a64d91
+Step 2/7 : COPY provider /app/provider
+ ---> b864a3f32330
+Step 3/7 : COPY tests /app/tests
+ ---> adc708b34e6b
+Step 4/7 : COPY validation /app/validation
+ ---> 862da8a7ff38
+Step 5/7 : COPY examples /app/examples
+ ---> ca81b2a22b58
+Step 6/7 : COPY validation/p0/workload /app/provider/workload
+ ---> 70c29137d6ad
+Step 7/7 : COPY vm_broker /app/vm_broker
+ ---> 2c2fdf0c7def
+Successfully built 2c2fdf0c7def
+Successfully tagged agentone-provider-lab:p5b-candidate

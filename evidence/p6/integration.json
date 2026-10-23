@@ -1,0 +1,89 @@
+{
+  "checks": [
+    {
+      "name": "common_workload_container",
+      "passed": true,
+      "execution_id": "exe-2e275644e77040a98d9f6d0774b59e09",
+      "runtime": "container",
+      "resources_released": true
+    },
+    {
+      "name": "common_workload_microvm",
+      "passed": true,
+      "execution_id": "exe-13283465c0ed460bbc730cbc6e67ef9f",
+      "runtime": "microvm",
+      "resources_released": true
+    },
+    {
+      "name": "common_workload_vm",
+      "passed": true,
+      "execution_id": "exe-1b47632d0e814cd8a8df5f90dee466c6",
+      "runtime": "vm",
+      "resources_released": true
+    },
+    {
+      "name": "three_runtime_artifact_bytes_equal",
+      "passed": true,
+      "artifacts": {
+        "report.md": "cd9a986ced1a0bcd66c3aadd7ad94e0b50b9e63786401c63507b4e4dc8043a55",
+        "summary.json": "990736197e3bf7f736f56f886d5efa5436c81b9a593fc8bac5658aadcd02253e"
+      }
+    },
+    {
+      "name": "concurrent_idempotency",
+      "passed": true,
+      "execution_id": "exe-402d06e7b987489a97f627a111a201df",
+      "responses": 4
+    },
+    {
+      "name": "capacity_queue_cancel",
+      "passed": true,
+      "running_execution": "exe-1b66560be3c74261a061c58f439b8d89",
+      "queued_execution": "exe-4b1e335c920341bea1fe871df4fc6c63",
+      "reserved_active": 1,
+      "queued_leases": 0
+    },
+    {
+      "name": "real_job_timeout",
+      "passed": true,
+      "execution_id": "exe-df083f7fe08b4c5b83806e7973dbd2e2",
+      "error": "EXECUTION_TIMEOUT"
+    },
+    {
+      "name": "explicit_worker_kill_manual_start_recovery",
+      "passed": true,
+      "execution_id": "exe-e0cfa6a945464e7e8d275ed4f907ca0f",
+      "state": "FAILED",
+      "error": "WORKER_RESTARTED",
+      "all_leases_released": true,
+      "trigger": "explicit docker kill followed by operator docker start"
+    },
+    {
+      "name": "actual_worker_process_crash_automatic_restart",
+      "passed": true,
+      "execution_id": "exe-c56211c49d1f4ecb9957f9e307b1289e",
+      "error": "WORKER_RESTARTED",
+      "all_leases_released": true,
+      "trigger": "SIGKILL verified host PID; Docker on-failure restart",
+      "restart_count_after": 1
+    },
+    {
+      "name": "registration_publication_upload_real_model_tool_state_report",
+      "passed": true,
+      "execution_id": "exe-a1863a597a164dbcb5e6d3afbeb544e5",
+      "publication_id": "pub-f45596ca6b7941deb737360a73af4545",
+      "workspace_revision": 2,
+      "runs": 1,
+      "amount_sum": "400",
+      "report_sha256": "4014cddafe9257d5db65ada84bd984ac228816c4c191d30cb92829c060141153"
+    },
+    {
+      "name": "foreign_owner_denied",
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "owner": "p6-check",
+  "product_id": "agent-4ee3b65631ff4151abc969a3e42464d4",
+  "publication_id": "pub-f45596ca6b7941deb737360a73af4545"
+}

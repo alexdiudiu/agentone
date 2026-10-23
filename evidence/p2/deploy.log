@@ -1,0 +1,32 @@
+Test identities ready; tokens are not printed
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+Sending build context to Docker daemon  290.8kB
+Step 1/8 : FROM docker.m.daocloud.io/library/python@sha256:646fb0bca3dd3ea1bcc6feb72c17ed16eed6e10cffc732fcc1478bd3e7f02d7b
+ ---> 646fb0bca3dd
+Step 2/8 : WORKDIR /app
+ ---> Using cache
+ ---> 8862c881514b
+Step 3/8 : COPY provider/requirements.txt /app/requirements.txt
+ ---> Using cache
+ ---> 6a628046ec25
+Step 4/8 : RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && pip freeze > /app/installed-versions.txt
+ ---> Using cache
+ ---> feca41d59fe9
+Step 5/8 : COPY provider /app/provider
+ ---> 3fbe12fab216
+Step 6/8 : COPY validation/p0/workload /app/provider/workload
+ ---> b0e0961ffe79
+Step 7/8 : ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PROVIDER_DATA=/data
+ ---> Running in 63fc0f16c870
+ ---> Removed intermediate container 63fc0f16c870
+ ---> 41fa90bfc50d
+Step 8/8 : CMD ["python", "-m", "uvicorn", "provider.api:app", "--host", "127.0.0.1", "--port", "18100", "--no-access-log"]
+ ---> Running in 04c1c6ea7fd8
+ ---> Removed intermediate container 04c1c6ea7fd8
+ ---> 3c6820746571
+Successfully built 3c6820746571
+Successfully tagged agentone-provider-lab:7c3e6867b2232cce
+Deployed artifact: 7c3e6867b2232cce

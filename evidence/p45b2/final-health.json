@@ -1,0 +1,82 @@
+{
+  "passed": true,
+  "provider": {
+    "status": "ok",
+    "version": "0.8.0",
+    "revision": "4a2271586c73a718",
+    "worker_heartbeat_age": 0.2
+  },
+  "schema_version": 5,
+  "provider_image_id": "sha256:6bab30a64d91362af2b60ea0c92c1141d63d32c610f51e7822ebb7f3c6c932ae",
+  "source_matches_running_image": true,
+  "checks": {
+    "api-acceptance": {
+      "passed": true,
+      "groups": 6
+    },
+    "b1-api-regression": {
+      "passed": true,
+      "groups": 6
+    },
+    "a2-api-regression": {
+      "passed": true,
+      "groups": 5
+    },
+    "a1-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "container-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "microvm-api-regression": {
+      "passed": true,
+      "groups": 11
+    },
+    "vm-api-regression": {
+      "passed": true,
+      "groups": 10
+    },
+    "scheduler-api-regression": {
+      "passed": true,
+      "groups": 5
+    },
+    "legacy-idempotency": {
+      "passed": true,
+      "groups": 0
+    },
+    "legacy-agent-idempotency": {
+      "passed": true,
+      "groups": 0
+    }
+  },
+  "core_tests": 55,
+  "validation_scope": {
+    "baseline_revision": "d34c656d07e28c85",
+    "final_revision": "4a2271586c73a718",
+    "patch": "Use bounded UTF-8 JSON across SDK/mailbox/model subprocess; keep model system instructions caller-owned. MCP/Memory/runtime policies unchanged",
+    "baseline_core_tests": 53,
+    "final_core_tests": 55,
+    "full_api_regressions_on_baseline": true,
+    "final_gate": "Full B2/B3/B4 real-model and MCP acceptance plus all core tests"
+  },
+  "all_runtime_resources_released": true,
+  "no_helper_process_residue": true,
+  "model_secret_worker_only": true,
+  "public_artifacts_secret_scan_passed": true,
+  "pre_upgrade_backup_readable": true,
+  "b2_mcp_acceptance": true,
+  "b3_real_model_acceptance": true,
+  "b4_combined_session_acceptance": true,
+  "actual_model": "deepseek-v4-pro[1m]",
+  "combined_real_model_requests": 4,
+  "combined_usage": {
+    "input_tokens": 639,
+    "output_tokens": 126,
+    "cache_read_input_tokens": 896,
+    "cache_creation_input_tokens": 0
+  },
+  "sdk_version": "2.3.0",
+  "protocol_version": "2026-07-28"
+}

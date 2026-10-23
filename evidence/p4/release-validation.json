@@ -1,0 +1,44 @@
+{
+  "passed": true,
+  "final_revision": "86eba7f995dea2f8",
+  "full_matrix_baseline_revision": "7b733dab57ac3998",
+  "final_change": "normalize default isolation field before request hash for pre-P4 idempotency compatibility; no runtime adapter changes",
+  "checks": {
+    "api-acceptance": {
+      "passed": true,
+      "groups": 5,
+      "revision": "86eba7f995dea2f8"
+    },
+    "fault-matrix": {
+      "passed": true,
+      "groups": 12,
+      "revision": null
+    },
+    "container-api-regression": {
+      "passed": true,
+      "groups": 8,
+      "revision": "7b733dab57ac3998"
+    },
+    "microvm-api-regression": {
+      "passed": true,
+      "groups": 11,
+      "revision": "7b733dab57ac3998"
+    },
+    "vm-api-regression": {
+      "passed": true,
+      "groups": 10,
+      "revision": "7b733dab57ac3998"
+    },
+    "container-api-final-regression": {
+      "passed": true,
+      "groups": 8,
+      "revision": "86eba7f995dea2f8"
+    },
+    "legacy-idempotency": {
+      "passed": true,
+      "groups": 0,
+      "revision": null
+    }
+  },
+  "core_tests": 22
+}

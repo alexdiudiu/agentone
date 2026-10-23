@@ -1,0 +1,10 @@
+test_body_limits_auth_owner_and_server_hash (test_console.AuthorBoundary.test_body_limits_auth_owner_and_server_hash) ... ok
+test_dynamic_execution_scope_and_credential_omission (test_console.AuthorBoundary.test_dynamic_execution_scope_and_credential_omission) ... ok
+test_origin_and_registration_bound (test_console.AuthorBoundary.test_origin_and_registration_bound) ... ok
+test_download_is_scoped_attachment_and_plain_text (test_console.CSVBoundary.test_download_is_scoped_attachment_and_plain_text) ... ok
+test_upload_size_identity_key_and_unknown_fields (test_console.CSVBoundary.test_upload_size_identity_key_and_unknown_fields) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 1.234s
+
+OK

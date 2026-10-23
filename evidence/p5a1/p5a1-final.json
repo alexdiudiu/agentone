@@ -1,0 +1,395 @@
+{
+  "date": "2026-10-22T06:54:31Z",
+  "health": {
+    "status": "ok",
+    "version": "0.8.0",
+    "revision": "4a2271586c73a718",
+    "worker_heartbeat_age": 0.2
+  },
+  "schema": 5,
+  "console_image_id": "sha256:e2a689fa7c74457707a71304464dd74016c5b3e6b11857123e9744152dffcce8",
+  "console_user": "10001:10001",
+  "console_read_only": true,
+  "console_mount_destinations": [
+    "/run/secrets/users.json",
+    "/run/secrets/console.json"
+  ],
+  "worker_cpu_limit": 1.0,
+  "active_leases": 0,
+  "user_a_counts": {
+    "agent_assets": 8,
+    "agent_service_revisions": 30
+  },
+  "static_credentials_absent": true,
+  "session_id": "session-759e56a2690247f2bfa9d1fd02b0333f",
+  "source_sha": "3b3f8f9da4cb454f1d173397a5ab73348c1a03f4e35c48c861484e4aeb55fa1b",
+  "workspace": {
+    "revision": 2,
+    "busy": false,
+    "value": {
+      "runs": 2,
+      "last_kind": "microvm"
+    }
+  },
+  "memory": {
+    "document_count": 1,
+    "bytes": 32
+  },
+  "executions": [
+    {
+      "id": "exe-02ab4224b8a4475e8bf9adcb4ef37b4f",
+      "state": "FAILED",
+      "error": "JOB_EXIT_NONZERO",
+      "runtime": "vm",
+      "seconds": 63.72,
+      "leases": [
+        "RELEASED"
+      ],
+      "capability_calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 5024,
+          "op": "mcp.list",
+          "seq": 2,
+          "status": "DOWNSTREAM_TIMEOUT"
+        }
+      ],
+      "result": null
+    },
+    {
+      "id": "exe-dff28509a17c4929b930bbb31c92e772",
+      "state": "FAILED",
+      "error": "JOB_EXIT_NONZERO",
+      "runtime": "vm",
+      "seconds": 62.58,
+      "leases": [
+        "RELEASED"
+      ],
+      "capability_calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 5034,
+          "op": "mcp.list",
+          "seq": 2,
+          "status": "DOWNSTREAM_TIMEOUT"
+        }
+      ],
+      "result": null
+    },
+    {
+      "id": "exe-03f074404bc64bcea0fb099b2415970e",
+      "state": "SUCCEEDED",
+      "error": null,
+      "runtime": "vm",
+      "seconds": 77.49,
+      "leases": [
+        "RELEASED"
+      ],
+      "capability_calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 2501,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1766,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "input_tokens": 373,
+            "output_tokens": 55
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 2521,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1923,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 384,
+            "input_tokens": 92,
+            "output_tokens": 56
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 6,
+          "status": "OK"
+        }
+      ],
+      "result": {
+        "final_content": [
+          {
+            "text": "当前运行环境规格如下：\n\n- **内存规格**：768 MB\n- **网络隔离方式**：无网卡（no_nic），即完全网络隔离，不提供任何网络接口。\n\n其他信息：CPU 1 核，磁盘 4 GiB。",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": null,
+        "previous_workspace_runs": 0,
+        "real_model_call": true,
+        "runs": 1,
+        "session_id": "session-759e56a2690247f2bfa9d1fd02b0333f",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 373,
+              "output_tokens": 55
+            }
+          },
+          {
+            "arguments": {
+              "kind": "vm"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "cpu": 1,
+              "disk_gib": 4,
+              "kind": "vm",
+              "memory_mb": 768,
+              "network": "no_nic"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 384,
+              "input_tokens": 92,
+              "output_tokens": 56
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "exe-1b8146d606624cafbad227d8faa8c396",
+      "state": "SUCCEEDED",
+      "error": null,
+      "runtime": "microvm",
+      "seconds": 60.99,
+      "leases": [
+        "RELEASED"
+      ],
+      "capability_calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 2453,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1822,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 256,
+            "input_tokens": 124,
+            "output_tokens": 53
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 2555,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 2342,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 384,
+            "input_tokens": 91,
+            "output_tokens": 64
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 6,
+          "status": "OK"
+        }
+      ],
+      "result": {
+        "final_content": [
+          {
+            "text": "MicroVM 配置：CPU 2 核，内存 2000 MB（约 2 GB），网络为 deny_out（禁止外连）。隔离方式：CPU 通过 vCPU 资源限制隔离，内存通过 2GB 内存配额隔离，外连通过禁止出站网络策略隔离。",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": {
+          "last_kind": "vm",
+          "runs": 1
+        },
+        "previous_workspace_runs": 1,
+        "real_model_call": true,
+        "runs": 2,
+        "session_id": "session-759e56a2690247f2bfa9d1fd02b0333f",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 256,
+              "input_tokens": 124,
+              "output_tokens": 53
+            }
+          },
+          {
+            "arguments": {
+              "kind": "microvm"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "cpu": 2,
+              "kind": "microvm",
+              "memory_mb": 2000,
+              "network": "deny_out"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 384,
+              "input_tokens": 91,
+              "output_tokens": 64
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "exe-b9d523c04e2140a88d61d65e91952639",
+      "state": "CANCELED",
+      "error": "USER_CANCELED",
+      "runtime": "vm",
+      "seconds": 44.85,
+      "leases": [
+        "RELEASED"
+      ],
+      "capability_calls": [],
+      "result": null
+    },
+    {
+      "id": "exe-ed7ae93bd2164ee69c3730ea9bb68924",
+      "state": "CANCELED",
+      "error": "USER_CANCELED",
+      "runtime": "vm",
+      "seconds": 51.56,
+      "leases": [
+        "RELEASED"
+      ],
+      "capability_calls": [],
+      "result": null
+    }
+  ],
+  "response_credentials_absent": true,
+  "same_owner_outside_preset_denied": true,
+  "managed_cube_sandboxes": 0,
+  "guest_hypervisor_processes": [],
+  "worker_process_table": [
+    "PID                 STAT                COMMAND",
+    "2375007             Ss                  python"
+  ],
+  "provider_image_unchanged": true
+}

@@ -1,0 +1,46 @@
+{
+  "stage": "P5B",
+  "status": "delivered",
+  "delivered_date": "2026-10-23",
+  "provider_version": "0.11.0",
+  "schema": 6,
+  "images": {
+    "api": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "worker": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "console": {
+      "tag": "agentone-console-lab:p5b-1ea2a16fa3246cd1",
+      "id": "sha256:ed6a8614f2f0694966f00785f3f780a6ba6b5a4d0c61b23459a1cd1fb70d0a06"
+    }
+  },
+  "source_archive": {
+    "filename": "p5b-995f51e1aa9f6811-source.tar.gz",
+    "sha256": "995f51e1aa9f68113a823a0e40dc96197f7ba7b1178051a1b870e134c6849e01",
+    "bytes": 1258171,
+    "members": 502,
+    "server_directory": "/opt/agent-one-lab/releases",
+    "manifest_location": "separate sidecar excluded from archive"
+  },
+  "agent_source_sha256": "42da8289ec13e82d6cd9b7590db12bb277e37f5699620ddbeb416984c534da6a",
+  "product_id": "agent-1e1eba0ca3224d3fb78f35fb408d8fd4",
+  "publication_id": "pub-49e088974e6f438b8b120c5eaae9f7c8",
+  "private_backup": "/opt/agent-one-lab/backups/provider-pre-p5b.sqlite3",
+  "validation": {
+    "core_tests": 77,
+    "provider_http_groups": 1,
+    "bff_groups": 5,
+    "api_business_runs": 3,
+    "browser_business_runs": 2,
+    "real_model_calls_ok": 10,
+    "csv_failure_and_cancellation_recovery": true,
+    "prior_workspaces_unchanged": 4,
+    "active_leases": 0
+  },
+  "scope": "user-selected business reference agent; external production customer code not validated",
+  "no_private_database_or_credentials_in_source_archive": true
+}

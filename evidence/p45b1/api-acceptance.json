@@ -1,0 +1,158 @@
+{
+  "run": "519822372f42",
+  "checks": [
+    {
+      "name": "owner_scoping_binding_allowlist_and_no_arbitrary_url",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "real_graph_vm_microvm_memory_handoff_without_workspace_commit",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "readonly_binding_write_denied",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "live_revocation_prevents_second_write",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "cancel_blocks_later_calls_prior_memory_commit_preserved",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "bounded_metadata_audit_delete_scrub_and_future_call_denial",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-5eee1a41060e4f3486813c0390d5cac4",
+    "exe-de0b53aa1846417cbca17e74f4f4088f",
+    "exe-eda1ae9f88a64e259129c64a44cf234e",
+    "exe-e4ab3803438447539936414a34c076c9",
+    "exe-25b1c0346bfc4f6d87e9f5cf96fddb8c",
+    "exe-51c542c41c60466a875f44dfc67aaabe",
+    "exe-82be9d35f0fe4dfe91ea878d01b22faf"
+  ],
+  "model_mode": "deterministic_stub",
+  "real_model_acceptance": false,
+  "mcp_acceptance": false,
+  "revision": "bc5de2943f202036",
+  "version_id": "av-a5a55fcc79e947f290fcf74ffe68252f",
+  "agent_sha256": "ad0ea01e28776bf470e116cba9312b6dd88d9ce4f313ad47904b88a17f96f329",
+  "namespace_id": "mem-284efc2978ef48848e7c25763a59c571",
+  "workspace_id": "ws-f1366333d73e4ccdb0491e8140713bd4",
+  "guest_evidence": [
+    {
+      "runtime": "vm",
+      "result": {
+        "answer": 7,
+        "framework": "langgraph",
+        "memory_read": {
+          "found": false,
+          "ok": true,
+          "seq": 1,
+          "value": null
+        },
+        "memory_writes": [
+          {
+            "ok": true,
+            "seq": 2
+          }
+        ],
+        "model_calls": 2,
+        "model_mode": "deterministic_stub",
+        "module_origin": "/workspace/vendor/langgraph/graph/__init__.py",
+        "packages": {
+          "langchain-core": "1.6.13",
+          "langgraph": "1.2.16",
+          "pydantic": "2.14.1"
+        },
+        "peak_rss_kb": 79980,
+        "previous_result": 3,
+        "python": "3.12.3",
+        "real_model_call": false,
+        "run_count": 1,
+        "trace": [
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          },
+          {
+            "args": {
+              "a": 3,
+              "b": 4
+            },
+            "node": "tool_node",
+            "result": 7,
+            "tool": "add"
+          },
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          }
+        ]
+      }
+    },
+    {
+      "runtime": "microvm",
+      "result": {
+        "answer": 11,
+        "framework": "langgraph",
+        "memory_read": {
+          "found": true,
+          "ok": true,
+          "seq": 1,
+          "value": 7
+        },
+        "memory_writes": [
+          {
+            "ok": true,
+            "seq": 2
+          }
+        ],
+        "model_calls": 2,
+        "model_mode": "deterministic_stub",
+        "module_origin": "/workspace/vendor/langgraph/graph/__init__.py",
+        "packages": {
+          "langchain-core": "1.6.13",
+          "langgraph": "1.2.16",
+          "pydantic": "2.14.1"
+        },
+        "peak_rss_kb": 67088,
+        "previous_result": 7,
+        "python": "3.12.12",
+        "real_model_call": false,
+        "run_count": 1,
+        "trace": [
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          },
+          {
+            "args": {
+              "a": 7,
+              "b": 4
+            },
+            "node": "tool_node",
+            "result": 11,
+            "tool": "add"
+          },
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          }
+        ]
+      }
+    }
+  ],
+  "audit_count": 13,
+  "passed": true
+}

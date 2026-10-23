@@ -1,0 +1,13 @@
+PASS common_workload_container
+PASS common_workload_microvm
+PASS common_workload_vm
+PASS three_runtime_artifact_bytes_equal
+PASS concurrent_idempotency
+PASS capacity_queue_cancel
+PASS real_job_timeout
+Traceback (most recent call last):
+  File "/opt/agent-one-lab/validation/p6_acceptance.py", line 54, in <module>
+    d=wait(eid);assert d['state']=='FAILED' and d['error']=='WORKER_RESTARTED',(eid,d['state'],d.get('error'))
+  File "/opt/agent-one-lab/validation/p6_acceptance.py", line 26, in wait
+    raise AssertionError(('execution deadline',eid))
+AssertionError: ('execution deadline', 'exe-e0cfa6a945464e7e8d275ed4f907ca0f')

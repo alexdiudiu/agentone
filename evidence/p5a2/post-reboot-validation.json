@@ -1,0 +1,12 @@
+{
+  "post_reboot_vm_execution_id": "exe-dffdb47bd1c84ccc94f500a86b175954",
+  "state": "SUCCEEDED",
+  "previous_workspace_runs": 1,
+  "runs": 2,
+  "workspace_revision": 2,
+  "model_calls": 0,
+  "resources_released": true,
+  "all_units_active_enabled": true,
+  "author_products_preserved": 2,
+  "author_publications_preserved": 3
+}

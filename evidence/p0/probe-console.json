@@ -1,0 +1,58 @@
+{
+  "container_name": "agentone-p0-14e1632cb249",
+  "image": "docker.m.daocloud.io/library/python@sha256:646fb0bca3dd3ea1bcc6feb72c17ed16eed6e10cffc732fcc1478bd3e7f02d7b",
+  "state": "PASSED",
+  "instance_id": "eaf32cca190542feb4f3c2e5641fcfdffd5d11c774a77c3a067a367b22d267b5",
+  "create_start_ms": 177.09,
+  "execution": {
+    "command": [
+      "docker",
+      "exec",
+      "agentone-p0-14e1632cb249",
+      "python",
+      "-I",
+      "-B",
+      "/workspace/analyze.py"
+    ],
+    "exit_code": 0,
+    "stdout": "{\"status\": \"ok\", \"summary\": {\"groups\": {\"compute\": \"32.50\", \"network\": \"3.75\", \"storage\": \"10.00\"}, \"row_count\": 5, \"total\": \"46.25\"}}",
+    "stderr": ""
+  },
+  "isolation": {
+    "command": [
+      "docker",
+      "exec",
+      "agentone-p0-14e1632cb249",
+      "python",
+      "-I",
+      "-c",
+      "import os,socket,json; print(json.dumps({'uid':os.getuid(),'interfaces':socket.if_nameindex()}))"
+    ],
+    "exit_code": 0,
+    "stdout": "{\"uid\": 65532, \"interfaces\": [[1, \"lo\"]]}",
+    "stderr": ""
+  },
+  "artifacts": {
+    "report.md": {
+      "size": 91,
+      "sha256": "cd9a986ced1a0bcd66c3aadd7ad94e0b50b9e63786401c63507b4e4dc8043a55"
+    },
+    "summary.json": {
+      "size": 130,
+      "sha256": "990736197e3bf7f736f56f886d5efa5436c81b9a593fc8bac5658aadcd02253e"
+    }
+  },
+  "cleanup": {
+    "command": [
+      "docker",
+      "rm",
+      "-f",
+      "agentone-p0-14e1632cb249"
+    ],
+    "exit_code": 0,
+    "stdout": "agentone-p0-14e1632cb249",
+    "stderr": ""
+  },
+  "cleanup_verified": true,
+  "total_ms": 922.16
+}

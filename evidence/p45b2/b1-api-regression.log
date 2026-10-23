@@ -1,0 +1,6 @@
+PASS: owner_scoping_binding_allowlist_and_no_arbitrary_url
+PASS: real_graph_vm_microvm_memory_handoff_without_workspace_commit
+PASS: readonly_binding_write_denied
+PASS: live_revocation_prevents_second_write
+PASS: cancel_blocks_later_calls_prior_memory_commit_preserved
+PASS: bounded_metadata_audit_delete_scrub_and_future_call_denial

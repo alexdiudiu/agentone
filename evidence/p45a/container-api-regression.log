@@ -1,0 +1,8 @@
+PASS: authentication_admin_boundary_unsupported_runtime
+PASS: concurrent_idempotency_and_payload_conflict
+PASS: tenant_isolation_artifact_hash_and_event_cursor
+PASS: capacity_one_queue_cancel_and_running_cancel
+PASS: real_process_timeout_and_release
+PASS: worker_sigkill_restart_persistent_reconciliation
+PASS: ten_sequential_real_container_executions
+PASS: all_leases_released_and_no_task_container_residue

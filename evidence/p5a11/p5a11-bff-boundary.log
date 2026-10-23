@@ -1,0 +1,16 @@
+test_cancel_is_terminal_without_failure (__main__.Contracts.test_cancel_is_terminal_without_failure) ... ok
+test_container_cannot_bypass_missing_preset_or_claim_trust (__main__.Contracts.test_container_cannot_bypass_missing_preset_or_claim_trust) ... ok
+test_internal_fields_omitted (__main__.Contracts.test_internal_fields_omitted) ... ok
+test_retry_preserves_body_and_key (__main__.Contracts.test_retry_preserves_body_and_key) ... ok
+test_01_unauthenticated (__main__.DeployedBoundary.test_01_unauthenticated) ... ok
+test_02_host_origin_csrf (__main__.DeployedBoundary.test_02_host_origin_csrf) ... ok
+test_03_login (__main__.DeployedBoundary.test_03_login) ... ok
+test_04_scope_and_validation (__main__.DeployedBoundary.test_04_scope_and_validation) ... ok
+test_05_state_no_secrets (__main__.DeployedBoundary.test_05_state_no_secrets) ... ok
+test_06_logout_revokes (__main__.DeployedBoundary.test_06_logout_revokes) ... ok
+test_07_login_rate_limit (__main__.DeployedBoundary.test_07_login_rate_limit) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.620s
+
+OK

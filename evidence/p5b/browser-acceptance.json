@@ -1,0 +1,63 @@
+{
+  "runs": [
+    {
+      "execution_id": "exe-45332da374f24e5ea3a31fa0cd096317",
+      "state": "SUCCEEDED",
+      "runtime": "vm",
+      "runs": 4,
+      "previous_workspace_runs": 3,
+      "previous_memory_runs": 3,
+      "rows": 3,
+      "amount_sum": "400",
+      "comparison": {
+        "dataset_changed": true,
+        "previous_rows": 4,
+        "previous_run": 3,
+        "rows_delta": -1
+      },
+      "report_sha256": "c06501b1fafe3e39a4eb0d2a7b370e2ee51ca4f864bf64df1e6c4d9a5b001e66",
+      "workspace_revision": 9,
+      "resources_released": true,
+      "download_sha_verified": true
+    },
+    {
+      "execution_id": "exe-ba465c45e6b24a318c2a9c566f774d7f",
+      "state": "SUCCEEDED",
+      "runtime": "vm",
+      "runs": 5,
+      "previous_workspace_runs": 4,
+      "previous_memory_runs": 4,
+      "rows": 4,
+      "amount_sum": "450",
+      "comparison": {
+        "dataset_changed": true,
+        "previous_rows": 3,
+        "previous_run": 4,
+        "rows_delta": 1
+      },
+      "report_sha256": "884b26d482138c075679636cd47b7e12318f7d871019a3dd3dd1f2fcbba77455",
+      "workspace_revision": 11,
+      "resources_released": true,
+      "download_sha_verified": true
+    }
+  ],
+  "upload_does_not_auto_run": true,
+  "actual_file_chooser_upload": true,
+  "actual_attachment_download": true,
+  "viewports": [
+    {
+      "width": 1440,
+      "height": 1000,
+      "screenshot": "output/playwright/p5b-desktop.png"
+    },
+    {
+      "width": 390,
+      "height": 844,
+      "document_scroll_width": 375,
+      "screenshot": "output/playwright/p5b-mobile.png"
+    }
+  ],
+  "pending_operation": null,
+  "browser_console_errors": 0,
+  "browser_console_warnings": 0
+}

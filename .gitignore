@@ -1,0 +1,9 @@
+archives/
+.DS_Store
+__pycache__/
+*.pyc
+deploy/p1/.env*
+backups/
+build/
+dependencies/*.zip
+.playwright-cli/

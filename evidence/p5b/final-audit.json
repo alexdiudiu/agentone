@@ -1,0 +1,39 @@
+{
+  "health": {
+    "status": "ok",
+    "version": "0.11.0",
+    "revision": "c784517937ae158b",
+    "worker_heartbeat_age": 0.3
+  },
+  "schema": 6,
+  "images": {
+    "api": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "worker": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "console": {
+      "tag": "agentone-console-lab:p5b-1ea2a16fa3246cd1",
+      "id": "sha256:ed6a8614f2f0694966f00785f3f780a6ba6b5a4d0c61b23459a1cd1fb70d0a06"
+    }
+  },
+  "prior_workspaces_unchanged": 4,
+  "active_leases": 0,
+  "nonterminal_executions": 0,
+  "model_credentials_worker_only": true,
+  "container_policy_read_only": true,
+  "workspace_write_explicit": true,
+  "csv_product_id": "agent-1e1eba0ca3224d3fb78f35fb408d8fd4",
+  "csv_publication_id": "pub-49e088974e6f438b8b120c5eaae9f7c8",
+  "csv_workspace_revision": 11,
+  "csv_successful_runs": 5,
+  "csv_rows": 4,
+  "csv_amount_sum": "450",
+  "model_calls_by_status": {
+    "OK": 10
+  },
+  "sqlite_quick_check": "ok"
+}

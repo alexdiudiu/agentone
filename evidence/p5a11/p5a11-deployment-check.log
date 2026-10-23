@@ -1,0 +1,2 @@
+api policy-read-only-visible 1
+worker policy-read-only-visible 1

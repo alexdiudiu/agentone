@@ -1,0 +1,11 @@
+{
+  "vm_domains": [],
+  "vm_instance_directories": [],
+  "task_containers": [],
+  "services": [
+    "active",
+    "active"
+  ],
+  "managed_microvms": [],
+  "passed": true
+}

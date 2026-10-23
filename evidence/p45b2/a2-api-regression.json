@@ -1,0 +1,169 @@
+{
+  "run": "06949370f3ea",
+  "checks": [
+    {
+      "name": "immutable_dependency_profile_unknown_profile_rejected",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "real_langgraph_on_small_vm_and_microvm_with_same_version_and_workspace",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "cancel_during_verified_chunk_transfer_releases_without_commit",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "real_framework_timeout_does_not_commit",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "framework_workspace_deleted_after_recovery",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-4d7f991784db45eaa945f884e561fd20",
+    "exe-39f1cf5d64aa4a4b9536fbe0b24ab9cb",
+    "exe-af6f63944a4d4abbbd4db42dea35796d",
+    "exe-9d23e76df43d46ac8279cd753d7e45b1"
+  ],
+  "framework": "langgraph",
+  "model_mode": "deterministic_stub",
+  "real_model_acceptance": false,
+  "revision": "d34c656d07e28c85",
+  "version_id": "av-db6c673228284523bf9fe16cfc9398ba",
+  "agent_sha256": "37fe14a28aba1ca0324e90f4f61e1b91ff0e4ec0cdff61971f5a123638124a93",
+  "dependency_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+  "workspace_id": "ws-41840e96757c40e9be3306276435e3a4",
+  "guest_evidence": [
+    {
+      "runtime": "vm",
+      "result": {
+        "answer": 7,
+        "framework": "langgraph",
+        "model_calls": 2,
+        "model_mode": "deterministic_stub",
+        "module_origin": "/workspace/vendor/langgraph/graph/__init__.py",
+        "packages": {
+          "langchain-core": "1.6.13",
+          "langgraph": "1.2.16",
+          "pydantic": "2.14.1"
+        },
+        "peak_rss_kb": 80036,
+        "previous_result": 3,
+        "python": "3.12.3",
+        "real_model_call": false,
+        "run_count": 1,
+        "trace": [
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          },
+          {
+            "args": {
+              "a": 3,
+              "b": 4
+            },
+            "node": "tool_node",
+            "result": 7,
+            "tool": "add"
+          },
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          }
+        ]
+      },
+      "dependency": {
+        "verified_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+        "files": 1557,
+        "unpacked_bytes": 50988569,
+        "profile": "langgraph-v1",
+        "abi": {
+          "python": [
+            3,
+            12
+          ],
+          "implementation": "CPython",
+          "machine": "x86_64",
+          "system": "Linux",
+          "libc": [
+            "glibc",
+            "2.39"
+          ]
+        },
+        "archive_bytes": 13626337,
+        "chunks": 568,
+        "provision_seconds": 38.443
+      }
+    },
+    {
+      "runtime": "microvm",
+      "result": {
+        "answer": 11,
+        "framework": "langgraph",
+        "model_calls": 2,
+        "model_mode": "deterministic_stub",
+        "module_origin": "/workspace/vendor/langgraph/graph/__init__.py",
+        "packages": {
+          "langchain-core": "1.6.13",
+          "langgraph": "1.2.16",
+          "pydantic": "2.14.1"
+        },
+        "peak_rss_kb": 66952,
+        "previous_result": 7,
+        "python": "3.12.12",
+        "real_model_call": false,
+        "run_count": 2,
+        "trace": [
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          },
+          {
+            "args": {
+              "a": 7,
+              "b": 4
+            },
+            "node": "tool_node",
+            "result": 11,
+            "tool": "add"
+          },
+          {
+            "model_mode": "deterministic_stub",
+            "node": "llm_call"
+          }
+        ]
+      },
+      "dependency": {
+        "verified_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+        "files": 1557,
+        "unpacked_bytes": 50988569,
+        "profile": "langgraph-v1",
+        "abi": {
+          "python": [
+            3,
+            12
+          ],
+          "implementation": "CPython",
+          "machine": "x86_64",
+          "system": "Linux",
+          "libc": [
+            "glibc",
+            "2.36"
+          ]
+        },
+        "archive_bytes": 13626337,
+        "chunks": 568,
+        "provision_seconds": 40.859
+      }
+    }
+  ],
+  "passed": true
+}

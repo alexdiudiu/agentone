@@ -1,0 +1,467 @@
+{
+  "checks": [
+    "api_unapproved_version_owner_spoof_and_kernel_policy_denied",
+    "real_container_byo_memory_workspace_and_guest_safety",
+    "agent_failure_timeout_cancel_no_workspace_commit_and_release",
+    "atomic_policy_revocation_running_new_submit_and_old_idempotency",
+    "queue_revalidation_csv_compatibility_and_trusted_agent_recovery",
+    "same_langgraph_real_model_mcp_memory_workspace_session_container",
+    "same_langgraph_real_model_mcp_memory_workspace_session_vm",
+    "same_langgraph_real_model_mcp_memory_workspace_session_microvm",
+    "test_approval_revoked_and_test_contents_deleted_production_state_retained"
+  ],
+  "fixture_executions": [
+    "exe-49af22805bea42d28faa876928aa93b4",
+    "exe-858a525c0bef4f10b0bf66fcdc70bdb9",
+    "exe-90f10823a74f423f8b869097c5a95c2e",
+    "exe-636d43e16c8e43f19ad226b9fc2df828",
+    "exe-50e68abfbe3645ea94595dd2191a1389",
+    "exe-e0596ecb359d48beaab41669de42e52c",
+    "exe-47e03942a6f849f2b91fc6c44c62d9ce"
+  ],
+  "real_agent_executions": [
+    {
+      "id": "exe-815cd3114d834950816028083cc74a4f",
+      "kind": "container",
+      "result": {
+        "final_content": [
+          {
+            "text": "当前环境规格：1 核 CPU、**512 MB 内存**。网络隔离方式为 **none**（无网络），即容器不提供任何网络访问能力。",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": {
+          "last_kind": "microvm",
+          "runs": 4
+        },
+        "previous_workspace_runs": 4,
+        "real_model_call": true,
+        "runs": 5,
+        "session_id": "session-759e56a2690247f2bfa9d1fd02b0333f",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 256,
+              "input_tokens": 117,
+              "output_tokens": 43
+            }
+          },
+          {
+            "arguments": {
+              "kind": "container"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "byo_agent": false,
+              "cpu": 1,
+              "kind": "container",
+              "memory_mb": 512,
+              "network": "none"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 384,
+              "input_tokens": 77,
+              "output_tokens": 36
+            }
+          }
+        ]
+      },
+      "calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 1717,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1925,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 256,
+            "input_tokens": 117,
+            "output_tokens": 43
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 1712,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 2185,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 384,
+            "input_tokens": 77,
+            "output_tokens": 36
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 6,
+          "status": "OK"
+        }
+      ],
+      "seconds": 74.95,
+      "dependency_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+      "source_sha256": "3b3f8f9da4cb454f1d173397a5ab73348c1a03f4e35c48c861484e4aeb55fa1b"
+    },
+    {
+      "id": "exe-0e61a40b5b9a4165b304abadabc19070",
+      "kind": "vm",
+      "result": {
+        "final_content": [
+          {
+            "text": "内存规格：768 MB。网络隔离方式：无网卡（no_nic），即完全无网络访问。",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": {
+          "last_kind": "container",
+          "runs": 5
+        },
+        "previous_workspace_runs": 5,
+        "real_model_call": true,
+        "runs": 6,
+        "session_id": "session-759e56a2690247f2bfa9d1fd02b0333f",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 256,
+              "input_tokens": 117,
+              "output_tokens": 43
+            }
+          },
+          {
+            "arguments": {
+              "kind": "vm"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "cpu": 1,
+              "disk_gib": 4,
+              "kind": "vm",
+              "memory_mb": 768,
+              "network": "no_nic"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 384,
+              "input_tokens": 80,
+              "output_tokens": 24
+            }
+          }
+        ]
+      },
+      "calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 1709,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 2016,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 256,
+            "input_tokens": 117,
+            "output_tokens": 43
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 1707,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1603,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 384,
+            "input_tokens": 80,
+            "output_tokens": 24
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 6,
+          "status": "OK"
+        }
+      ],
+      "seconds": 64.26,
+      "dependency_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+      "source_sha256": "3b3f8f9da4cb454f1d173397a5ab73348c1a03f4e35c48c861484e4aeb55fa1b"
+    },
+    {
+      "id": "exe-67beca8b12f54da6b65f7ece0e5ba145",
+      "kind": "microvm",
+      "result": {
+        "final_content": [
+          {
+            "text": "内存规格：2 GB（2000 MB）。网络隔离方式：deny_out（拒绝出站网络）。",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": {
+          "last_kind": "vm",
+          "runs": 6
+        },
+        "previous_workspace_runs": 6,
+        "real_model_call": true,
+        "runs": 7,
+        "session_id": "session-759e56a2690247f2bfa9d1fd02b0333f",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 256,
+              "input_tokens": 118,
+              "output_tokens": 44
+            }
+          },
+          {
+            "arguments": {
+              "kind": "microvm"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "cpu": 2,
+              "kind": "microvm",
+              "memory_mb": 2000,
+              "network": "deny_out"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 384,
+              "input_tokens": 76,
+              "output_tokens": 23
+            }
+          }
+        ]
+      },
+      "calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 1704,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1813,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 256,
+            "input_tokens": 118,
+            "output_tokens": 44
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 1710,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1868,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 384,
+            "input_tokens": 76,
+            "output_tokens": 23
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "161518b968dcd75b146567806cfac4159b04250facfcf27d7bdc5b0d08f19216",
+          "seq": 6,
+          "status": "OK"
+        }
+      ],
+      "seconds": 53.55,
+      "dependency_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+      "source_sha256": "3b3f8f9da4cb454f1d173397a5ab73348c1a03f4e35c48c861484e4aeb55fa1b"
+    }
+  ],
+  "fixture_base_revision": 2,
+  "container_boundary": {
+    "actual": {
+      "cap_eff": "0000000000000000",
+      "network_denied": true,
+      "no_new_privileges": "1",
+      "previous_memory": {
+        "runs": 2
+      },
+      "runs": 3,
+      "secret_paths_present": {
+        "/run/container-trust/catalog.json": false,
+        "/run/secrets/model.json": false,
+        "/run/secrets/users.json": false,
+        "/var/run/docker.sock": false
+      },
+      "uid": 65532
+    },
+    "inspect": {
+      "runtime": "container",
+      "isolation": "shared_kernel",
+      "image": "sha256:646fb0bca3dd3ea1bcc6feb72c17ed16eed6e10cffc732fcc1478bd3e7f02d7b",
+      "network": "none",
+      "read_only": true,
+      "user": "65532:65532",
+      "cpu": 1.0,
+      "memory_mb": 512,
+      "pids_limit": 64,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "bind_mounts": 0,
+      "tmpfs": {
+        "/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777",
+        "/workspace": "rw,nosuid,nodev,exec,size=128m,mode=1777"
+      }
+    }
+  },
+  "csv_execution": "exe-489a2b0899b3476982d2da9aac88f6a4",
+  "console_base_revision": 4,
+  "console_final_revision": 7,
+  "passed": true
+}

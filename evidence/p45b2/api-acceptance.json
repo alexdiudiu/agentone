@@ -1,0 +1,391 @@
+{
+  "run": "a38e0e932241",
+  "checks": [
+    {
+      "name": "real_stdio_mcp_list_call_schema_allowlist_and_owner",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "live_mcp_revocation",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "real_deepseek_model_usage_live_revocation_and_utf8_boundary",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "same_langgraph_real_model_mcp_memory_workspace_session_vm_microvm",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "cancel_capability_agent_without_later_calls_or_workspace_commit",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "session_closed_legacy_retry_state_and_test_content_cleanup",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-a24e906c9cde4c1bb3f044275c8b8826",
+    "exe-cbbbdfdb01474862844abd320c09a8fa",
+    "exe-a46662b0f83245c183fc491b0b776bd5",
+    "exe-29c9eed86a7142378a2aa6b842160860",
+    "exe-57e837e10ae14efd882ad3581a750e31",
+    "exe-29c9eed86a7142378a2aa6b842160860",
+    "exe-020adf4b0b954ee9b6467eda785d3b53"
+  ],
+  "revision": "4a2271586c73a718",
+  "asset_id": "asset-a3be87be599a43d1873a7d85bf1b2c2a",
+  "version_id": "av-f4fac0f5aa8043868c0766a3b5361903",
+  "workspace_id": "ws-a17b9f0177134558bbfc02f462e3d8d0",
+  "namespace_id": "mem-6a33974f45ff4b7ba45bdd6107bcfdf8",
+  "session_id": "session-01f6b49f0140402ea2e23f4ed707ab15",
+  "mcp_evidence": {
+    "blocked": {
+      "error": "TOOL_NOT_ALLOWED",
+      "ok": false,
+      "seq": 3
+    },
+    "first": {
+      "ok": true,
+      "protocol_version": "2026-07-28",
+      "result": {
+        "cpu": 1,
+        "disk_gib": 4,
+        "kind": "vm",
+        "memory_mb": 768,
+        "network": "no_nic"
+      },
+      "sdk_version": "2.3.0",
+      "seq": 2,
+      "server_name": "agentone-runtime-docs",
+      "transport": "stdio"
+    },
+    "listing": {
+      "ok": true,
+      "protocol_version": "2026-07-28",
+      "sdk_version": "2.3.0",
+      "seq": 1,
+      "server_name": "agentone-runtime-docs",
+      "tools": [
+        {
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "description": "Read public configured sandbox specifications.",
+          "inputSchema": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "vm",
+                  "microvm",
+                  "container"
+                ],
+                "title": "Kind",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "runtime_infoArguments",
+            "type": "object"
+          },
+          "name": "runtime_info"
+        }
+      ],
+      "transport": "stdio"
+    },
+    "second": {
+      "ok": true,
+      "protocol_version": "2026-07-28",
+      "result": {
+        "cpu": 2,
+        "kind": "microvm",
+        "memory_mb": 2000,
+        "network": "deny_out"
+      },
+      "sdk_version": "2.3.0",
+      "seq": 4,
+      "server_name": "agentone-runtime-docs",
+      "transport": "stdio"
+    }
+  },
+  "model_evidence": {
+    "model": "deepseek-v4-pro[1m]",
+    "usage": {
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "input_tokens": 1108,
+      "output_tokens": 1
+    },
+    "real_model_call": true
+  },
+  "combined_evidence": [
+    {
+      "runtime": "vm",
+      "result": {
+        "final_content": [
+          {
+            "text": "The VM runtime has **memory_mb: 768** and **network: no_nic**.",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": null,
+        "previous_workspace_runs": 0,
+        "real_model_call": true,
+        "runs": 1,
+        "session_id": "session-01f6b49f0140402ea2e23f4ed707ab15",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 339,
+              "output_tokens": 43
+            }
+          },
+          {
+            "arguments": {
+              "kind": "vm"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "cpu": 1,
+              "disk_gib": 4,
+              "kind": "vm",
+              "memory_mb": 768,
+              "network": "no_nic"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 256,
+              "input_tokens": 174,
+              "output_tokens": 20
+            }
+          }
+        ]
+      },
+      "calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "fee9c518f77c51caa95dc2fa391174f7e0822bf51d42bba22b56eb9d1af60428",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 3419,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1459,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "input_tokens": 339,
+            "output_tokens": 43
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 3424,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1301,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 256,
+            "input_tokens": 174,
+            "output_tokens": 20
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "fee9c518f77c51caa95dc2fa391174f7e0822bf51d42bba22b56eb9d1af60428",
+          "seq": 6,
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "runtime": "microvm",
+      "result": {
+        "final_content": [
+          {
+            "text": "MicroVM runtime: **memory_mb = 2000**, **network = deny_out**.",
+            "type": "text"
+          }
+        ],
+        "framework": "langgraph",
+        "framework_version": "1.2.16",
+        "model_mode": "real_model",
+        "previous_memory": {
+          "last_kind": "vm",
+          "runs": 1
+        },
+        "previous_workspace_runs": 1,
+        "real_model_call": true,
+        "runs": 2,
+        "session_id": "session-01f6b49f0140402ea2e23f4ed707ab15",
+        "trace": [
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 256,
+              "input_tokens": 84,
+              "output_tokens": 44
+            }
+          },
+          {
+            "arguments": {
+              "kind": "microvm"
+            },
+            "name": "runtime_info",
+            "node": "tool",
+            "protocol_version": "2026-07-28",
+            "result": {
+              "cpu": 2,
+              "kind": "microvm",
+              "memory_mb": 2000,
+              "network": "deny_out"
+            },
+            "sdk_version": "2.3.0"
+          },
+          {
+            "model": "deepseek-v4-pro[1m]",
+            "node": "model",
+            "real_model_call": true,
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 384,
+              "input_tokens": 42,
+              "output_tokens": 19
+            }
+          }
+        ]
+      },
+      "calls": [
+        {
+          "capability": "memory",
+          "op": "get",
+          "policy_sha256": "fee9c518f77c51caa95dc2fa391174f7e0822bf51d42bba22b56eb9d1af60428",
+          "seq": 1,
+          "status": "OK"
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 3487,
+          "op": "mcp.list",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 2,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1956,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 3,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 256,
+            "input_tokens": 84,
+            "output_tokens": 44
+          }
+        },
+        {
+          "capability": "mcp",
+          "duration_ms": 3476,
+          "op": "mcp.call",
+          "protocol_version": "2026-07-28",
+          "sdk_version": "2.3.0",
+          "seq": 4,
+          "server_name": "agentone-runtime-docs",
+          "status": "OK",
+          "tool": "runtime_info",
+          "transport": "stdio"
+        },
+        {
+          "capability": "model",
+          "duration_ms": 1387,
+          "model": "deepseek-v4-pro[1m]",
+          "op": "model.call",
+          "seq": 5,
+          "status": "OK",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 384,
+            "input_tokens": 42,
+            "output_tokens": 19
+          }
+        },
+        {
+          "capability": "memory",
+          "op": "put",
+          "policy_sha256": "fee9c518f77c51caa95dc2fa391174f7e0822bf51d42bba22b56eb9d1af60428",
+          "seq": 6,
+          "status": "OK"
+        }
+      ]
+    }
+  ],
+  "passed": true
+}

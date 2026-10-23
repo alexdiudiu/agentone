@@ -1,0 +1,39 @@
+{
+  "stage": "P5A2",
+  "status": "delivered",
+  "provider_version": "0.10.0",
+  "schema": 6,
+  "images": {
+    "api": {
+      "tag": "agentone-provider-lab:27ba2b853beeab79",
+      "id": "sha256:57e27eab75f34cfc0f7def50133d47ab8931d314d4557265e8f34a2240c8d7b9"
+    },
+    "worker": {
+      "tag": "agentone-provider-lab:27ba2b853beeab79",
+      "id": "sha256:57e27eab75f34cfc0f7def50133d47ab8931d314d4557265e8f34a2240c8d7b9"
+    },
+    "console": {
+      "tag": "agentone-console-lab:p5a2-8446d35ddc751496",
+      "id": "sha256:5760705a93cfa59c2d67b67397bdce34d7931330243c0d3b818a257a460b9a0a"
+    }
+  },
+  "source_archive": {
+    "filename": "p5a2-6229a7689f0c0302-source.tar.gz",
+    "sha256": "6229a7689f0c03028402292cb6657529000111ab7f91f54ffe23995e95fb6b69",
+    "bytes": 918728,
+    "members": 463,
+    "server_directory": "/opt/agent-one-lab/releases",
+    "manifest_location": "separate sidecar; excluded from archive to avoid self-reference"
+  },
+  "private_backup": "/opt/agent-one-lab/backups/provider-pre-p5a2.sqlite3",
+  "validation": {
+    "core": 71,
+    "provider_http_groups": 1,
+    "bff_groups": 3,
+    "preset_contracts": 4,
+    "real_model_runs": 2,
+    "post_reboot_vm_continuity": true,
+    "reboot_auto_start": true
+  },
+  "no_credentials_or_database_in_source_archive": true
+}

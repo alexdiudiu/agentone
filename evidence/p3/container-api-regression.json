@@ -1,0 +1,69 @@
+{
+  "run": "b9dd3acedfc3",
+  "checks": [
+    {
+      "name": "authentication_admin_boundary_unsupported_runtime",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "concurrent_idempotency_and_payload_conflict",
+      "passed": true,
+      "details": {
+        "id": "exe-b47f90c99730471db645309c724f7596",
+        "requests": 12
+      }
+    },
+    {
+      "name": "tenant_isolation_artifact_hash_and_event_cursor",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "capacity_one_queue_cancel_and_running_cancel",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "real_process_timeout_and_release",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "worker_sigkill_restart_persistent_reconciliation",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "ten_sequential_real_container_executions",
+      "passed": true,
+      "details": {
+        "count": 10
+      }
+    },
+    {
+      "name": "all_leases_released_and_no_task_container_residue",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-b47f90c99730471db645309c724f7596",
+    "exe-09230dffce674322b28fceb0f37514da",
+    "exe-ccf7d4429863416bbb7b887a983b9c5e",
+    "exe-6a1e93f1d032471ca6df00ae456f081a",
+    "exe-5e6d8287c9d74a00a07e8060d4e0f441",
+    "exe-c6f5c6d0f11541eca007a11046c761f4",
+    "exe-d0c63ae35dec4535a5ee97fc06e6edbf",
+    "exe-f07f03b2afbb4db6978baf4caddddd16",
+    "exe-6a1c5f90878f47c597c84a4ac4d5ef9c",
+    "exe-2f3bb5ff3f6043f09160f80d8cc1ad68",
+    "exe-431fd2ce682649238379a2ae23dd1af9",
+    "exe-1375b9682142454f97bc9b5b0b56587b",
+    "exe-f02ba58d86b445808cf5dfa61817bbd3",
+    "exe-748f0d516d9b487ab0453c8dd90f7032",
+    "exe-a9f06a6b6e1f474ea20d8601a8d3fb67"
+  ],
+  "revision": "226b93a8914d69b6",
+  "passed": true
+}

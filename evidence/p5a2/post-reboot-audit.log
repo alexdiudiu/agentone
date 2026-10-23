@@ -1,0 +1,37 @@
+{
+  "health": {
+    "status": "ok",
+    "version": "0.10.0",
+    "revision": "27ba2b853beeab79",
+    "worker_heartbeat_age": 0.2
+  },
+  "schema": 6,
+  "images": {
+    "api": {
+      "tag": "agentone-provider-lab:27ba2b853beeab79",
+      "id": "sha256:57e27eab75f34cfc0f7def50133d47ab8931d314d4557265e8f34a2240c8d7b9"
+    },
+    "worker": {
+      "tag": "agentone-provider-lab:27ba2b853beeab79",
+      "id": "sha256:57e27eab75f34cfc0f7def50133d47ab8931d314d4557265e8f34a2240c8d7b9"
+    },
+    "console": {
+      "tag": "agentone-console-lab:p5a2-8446d35ddc751496",
+      "id": "sha256:5760705a93cfa59c2d67b67397bdce34d7931330243c0d3b818a257a460b9a0a"
+    }
+  },
+  "authoring_owner": "lab-builder",
+  "authoring_counts": {
+    "agent_products": 2,
+    "product_publications": 3,
+    "agent_workspaces": 3,
+    "memory_namespaces": 2
+  },
+  "preset_unchanged": true,
+  "preset_workspace_revision": 7,
+  "active_leases": 0,
+  "nonterminal_executions": 0,
+  "model_mounted_worker_only": true,
+  "container_trust_catalog_shared_read_only": true,
+  "sqlite_quick_check": "ok"
+}

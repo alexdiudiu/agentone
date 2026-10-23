@@ -1,0 +1,157 @@
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+Sending build context to Docker daemon  630.8kB
+Step 1/10 : FROM docker.m.daocloud.io/library/python@sha256:646fb0bca3dd3ea1bcc6feb72c17ed16eed6e10cffc732fcc1478bd3e7f02d7b
+ ---> 646fb0bca3dd
+Step 2/10 : WORKDIR /app
+ ---> Using cache
+ ---> 8862c881514b
+Step 3/10 : COPY provider/requirements.txt /app/requirements.txt
+ ---> Using cache
+ ---> 6a628046ec25
+Step 4/10 : RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && pip freeze > /app/installed-versions.txt
+ ---> Using cache
+ ---> feca41d59fe9
+Step 5/10 : COPY provider/mcp-requirements.lock /app/mcp-requirements.lock
+ ---> f12ccf468d4a
+Step 6/10 : RUN python -m venv /opt/mcp-venv && pip download --only-binary=:all: --require-hashes -r /app/mcp-requirements.lock -d /tmp/mcp-wheels --index-url https://pypi.org/simple && /opt/mcp-venv/bin/pip install --no-index --find-links=/tmp/mcp-wheels --require-hashes -r /app/mcp-requirements.lock && rm -rf /tmp/mcp-wheels
+ ---> Running in 1c6d97d692a9
+Collecting annotated-types==0.8.0 (from -r /app/mcp-requirements.lock (line 1))
+  Downloading annotated_types-0.8.0-py3-none-any.whl (13 kB)
+Collecting anyio==4.15.1 (from -r /app/mcp-requirements.lock (line 2))
+  Downloading anyio-4.15.1-py3-none-any.whl (132 kB)
+Collecting attrs==26.1.0 (from -r /app/mcp-requirements.lock (line 3))
+  Downloading attrs-26.1.0-py3-none-any.whl (67 kB)
+Collecting cffi==2.1.1 (from -r /app/mcp-requirements.lock (line 4))
+  Downloading cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (221 kB)
+Collecting click==8.5.0 (from -r /app/mcp-requirements.lock (line 5))
+  Downloading click-8.5.0-py3-none-any.whl (125 kB)
+Collecting cryptography==50.0.2 (from -r /app/mcp-requirements.lock (line 6))
+  Downloading cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl (4.8 MB)
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4.8/4.8 MB 5.1 MB/s eta 0:00:00
+Collecting h11==0.16.0 (from -r /app/mcp-requirements.lock (line 7))
+  Downloading h11-0.16.0-py3-none-any.whl (37 kB)
+Collecting httpcore2==2.16.0 (from -r /app/mcp-requirements.lock (line 8))
+  Downloading httpcore2-2.16.0-py3-none-any.whl (85 kB)
+Collecting httpx2==2.16.0 (from -r /app/mcp-requirements.lock (line 9))
+  Downloading httpx2-2.16.0-py3-none-any.whl (97 kB)
+Collecting idna==3.20 (from -r /app/mcp-requirements.lock (line 10))
+  Downloading idna-3.20-py3-none-any.whl (69 kB)
+Collecting jsonschema==4.26.0 (from -r /app/mcp-requirements.lock (line 11))
+  Downloading jsonschema-4.26.0-py3-none-any.whl (90 kB)
+Collecting jsonschema-specifications==2025.9.1 (from -r /app/mcp-requirements.lock (line 12))
+  Downloading jsonschema_specifications-2025.9.1-py3-none-any.whl (18 kB)
+Collecting mcp==2.3.0 (from -r /app/mcp-requirements.lock (line 13))
+  Downloading mcp-2.3.0-py3-none-any.whl (368 kB)
+Collecting mcp-types==2.3.0 (from -r /app/mcp-requirements.lock (line 14))
+  Downloading mcp_types-2.3.0-py3-none-any.whl (69 kB)
+Collecting opentelemetry-api==1.45.1 (from -r /app/mcp-requirements.lock (line 15))
+  Downloading opentelemetry_api-1.45.1-py3-none-any.whl (60 kB)
+Collecting pycparser==3.11 (from -r /app/mcp-requirements.lock (line 16))
+  Downloading pycparser-3.11-py3-none-any.whl (51 kB)
+Collecting pydantic==2.14.1 (from -r /app/mcp-requirements.lock (line 17))
+  Downloading pydantic-2.14.1-py3-none-any.whl (488 kB)
+Collecting pydantic-core==2.50.1 (from -r /app/mcp-requirements.lock (line 18))
+  Downloading pydantic_core-2.50.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (2.2 MB)
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.2/2.2 MB 26.9 MB/s eta 0:00:00
+Collecting pyjwt==2.15.1 (from -r /app/mcp-requirements.lock (line 19))
+  Downloading pyjwt-2.15.1-py3-none-any.whl (33 kB)
+Collecting python-multipart==0.0.32 (from -r /app/mcp-requirements.lock (line 20))
+  Downloading python_multipart-0.0.32-py3-none-any.whl (30 kB)
+Collecting referencing==0.37.0 (from -r /app/mcp-requirements.lock (line 21))
+  Downloading referencing-0.37.0-py3-none-any.whl (26 kB)
+Collecting rpds-py==2026.9.1 (from -r /app/mcp-requirements.lock (line 22))
+  Downloading rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (371 kB)
+Collecting sse-starlette==3.5.0 (from -r /app/mcp-requirements.lock (line 23))
+  Downloading sse_starlette-3.5.0-py3-none-any.whl (17 kB)
+Collecting starlette==1.9.0 (from -r /app/mcp-requirements.lock (line 24))
+  Downloading starlette-1.9.0-py3-none-any.whl (80 kB)
+Collecting truststore==0.10.5 (from -r /app/mcp-requirements.lock (line 25))
+  Downloading truststore-0.10.5-py3-none-any.whl (19 kB)
+Collecting typing-extensions==4.16.0 (from -r /app/mcp-requirements.lock (line 26))
+  Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+Collecting typing-inspection==0.4.4 (from -r /app/mcp-requirements.lock (line 27))
+  Downloading typing_inspection-0.4.4-py3-none-any.whl (14 kB)
+Collecting uvicorn==0.54.0 (from -r /app/mcp-requirements.lock (line 28))
+  Downloading uvicorn-0.54.0-py3-none-any.whl (87 kB)
+Saved /tmp/mcp-wheels/annotated_types-0.8.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/anyio-4.15.1-py3-none-any.whl
+Saved /tmp/mcp-wheels/attrs-26.1.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+Saved /tmp/mcp-wheels/click-8.5.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl
+Saved /tmp/mcp-wheels/h11-0.16.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/httpcore2-2.16.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/httpx2-2.16.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/idna-3.20-py3-none-any.whl
+Saved /tmp/mcp-wheels/jsonschema-4.26.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/jsonschema_specifications-2025.9.1-py3-none-any.whl
+Saved /tmp/mcp-wheels/mcp-2.3.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/mcp_types-2.3.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/opentelemetry_api-1.45.1-py3-none-any.whl
+Saved /tmp/mcp-wheels/pycparser-3.11-py3-none-any.whl
+Saved /tmp/mcp-wheels/pydantic-2.14.1-py3-none-any.whl
+Saved /tmp/mcp-wheels/pydantic_core-2.50.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+Saved /tmp/mcp-wheels/pyjwt-2.15.1-py3-none-any.whl
+Saved /tmp/mcp-wheels/python_multipart-0.0.32-py3-none-any.whl
+Saved /tmp/mcp-wheels/referencing-0.37.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+Saved /tmp/mcp-wheels/sse_starlette-3.5.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/starlette-1.9.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/truststore-0.10.5-py3-none-any.whl
+Saved /tmp/mcp-wheels/typing_extensions-4.16.0-py3-none-any.whl
+Saved /tmp/mcp-wheels/typing_inspection-0.4.4-py3-none-any.whl
+Saved /tmp/mcp-wheels/uvicorn-0.54.0-py3-none-any.whl
+Successfully downloaded annotated-types anyio attrs cffi click cryptography h11 httpcore2 httpx2 idna jsonschema jsonschema-specifications mcp mcp-types opentelemetry-api pycparser pydantic pydantic-core pyjwt python-multipart referencing rpds-py sse-starlette starlette truststore typing-extensions typing-inspection uvicorn
+[91m
+[notice] A new release of pip is available: 25.0.1 -> 26.2.2
+[notice] To update, run: pip install --upgrade pip
+[0mLooking in links: /tmp/mcp-wheels
+Processing /tmp/mcp-wheels/annotated_types-0.8.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 1))
+Processing /tmp/mcp-wheels/anyio-4.15.1-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 2))
+Processing /tmp/mcp-wheels/attrs-26.1.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 3))
+Processing /tmp/mcp-wheels/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (from -r /app/mcp-requirements.lock (line 4))
+Processing /tmp/mcp-wheels/click-8.5.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 5))
+Processing /tmp/mcp-wheels/cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl (from -r /app/mcp-requirements.lock (line 6))
+Processing /tmp/mcp-wheels/h11-0.16.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 7))
+Processing /tmp/mcp-wheels/httpcore2-2.16.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 8))
+Processing /tmp/mcp-wheels/httpx2-2.16.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 9))
+Processing /tmp/mcp-wheels/idna-3.20-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 10))
+Processing /tmp/mcp-wheels/jsonschema-4.26.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 11))
+Processing /tmp/mcp-wheels/jsonschema_specifications-2025.9.1-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 12))
+Processing /tmp/mcp-wheels/mcp-2.3.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 13))
+Processing /tmp/mcp-wheels/mcp_types-2.3.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 14))
+Processing /tmp/mcp-wheels/opentelemetry_api-1.45.1-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 15))
+Processing /tmp/mcp-wheels/pycparser-3.11-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 16))
+Processing /tmp/mcp-wheels/pydantic-2.14.1-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 17))
+Processing /tmp/mcp-wheels/pydantic_core-2.50.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (from -r /app/mcp-requirements.lock (line 18))
+Processing /tmp/mcp-wheels/pyjwt-2.15.1-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 19))
+Processing /tmp/mcp-wheels/python_multipart-0.0.32-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 20))
+Processing /tmp/mcp-wheels/referencing-0.37.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 21))
+Processing /tmp/mcp-wheels/rpds_py-2026.9.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (from -r /app/mcp-requirements.lock (line 22))
+Processing /tmp/mcp-wheels/sse_starlette-3.5.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 23))
+Processing /tmp/mcp-wheels/starlette-1.9.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 24))
+Processing /tmp/mcp-wheels/truststore-0.10.5-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 25))
+Processing /tmp/mcp-wheels/typing_extensions-4.16.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 26))
+Processing /tmp/mcp-wheels/typing_inspection-0.4.4-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 27))
+Processing /tmp/mcp-wheels/uvicorn-0.54.0-py3-none-any.whl (from -r /app/mcp-requirements.lock (line 28))
+Installing collected packages: typing-extensions, truststore, rpds-py, python-multipart, pyjwt, pycparser, idna, h11, click, attrs, annotated-types, uvicorn, typing-inspection, referencing, pydantic-core, opentelemetry-api, httpcore2, cffi, anyio, starlette, pydantic, jsonschema-specifications, httpx2, cryptography, sse-starlette, mcp-types, jsonschema, mcp
+Successfully installed annotated-types-0.8.0 anyio-4.15.1 attrs-26.1.0 cffi-2.1.1 click-8.5.0 cryptography-50.0.2 h11-0.16.0 httpcore2-2.16.0 httpx2-2.16.0 idna-3.20 jsonschema-4.26.0 jsonschema-specifications-2025.9.1 mcp-2.3.0 mcp-types-2.3.0 opentelemetry-api-1.45.1 pycparser-3.11 pydantic-2.14.1 pydantic-core-2.50.1 pyjwt-2.15.1 python-multipart-0.0.32 referencing-0.37.0 rpds-py-2026.9.1 sse-starlette-3.5.0 starlette-1.9.0 truststore-0.10.5 typing-extensions-4.16.0 typing-inspection-0.4.4 uvicorn-0.54.0
+ ---> Removed intermediate container 1c6d97d692a9
+ ---> bcab8499b582
+Step 7/10 : COPY provider /app/provider
+ ---> e43d09e7c988
+Step 8/10 : COPY validation/p0/workload /app/provider/workload
+ ---> 4a598a2847e8
+Step 9/10 : ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PROVIDER_DATA=/data
+ ---> Running in 9bdc8c989f7c
+ ---> Removed intermediate container 9bdc8c989f7c
+ ---> fd9ebae6e5b0
+Step 10/10 : CMD ["python", "-m", "uvicorn", "provider.api:app", "--host", "127.0.0.1", "--port", "18100", "--no-access-log"]
+ ---> Running in 6e583851c68e
+ ---> Removed intermediate container 6e583851c68e
+ ---> 00079c9a3a29
+Successfully built 00079c9a3a29
+Successfully tagged agentone-provider-lab:b234-candidate

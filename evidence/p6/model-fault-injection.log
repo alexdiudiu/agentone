@@ -1,0 +1,8 @@
+test_failure_timeout_interrupt_audit_omit_payload (tests.test_external_capabilities_core.ExternalTests.test_failure_timeout_interrupt_audit_omit_payload) ... ok
+test_pending_unknown_is_never_reissued (tests.test_external_capabilities_core.ExternalTests.test_pending_unknown_is_never_reissued) ... ok
+test_model_connection_revocation_blocks_dispatch_and_cached_result (tests.test_external_capabilities_core.ExternalTests.test_model_connection_revocation_blocks_dispatch_and_cached_result) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 1.361s
+
+OK

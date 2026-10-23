@@ -1,0 +1,66 @@
+{
+  "run": "b4a67b7461cd",
+  "checks": [
+    {
+      "name": "immutable_agent_references_owner_scope_and_independent_kernel",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "microvm_to_small_vm_cross_execution_workspace_and_artifacts",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "nonzero_protocol_symlink_and_escape_fail_without_committing",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "agent_timeout_does_not_commit",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "busy_lock_idempotency_and_cancel_without_commit",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "worker_sigkill_recovery_keeps_last_committed_snapshot",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "workspace_cas_paths_and_file_quota",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "workspace_delete_removes_content_and_prevents_new_calls",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-fb4f74c1af9d439781f842f04372cf5d",
+    "exe-174f6983efe649d0b40994d8db1d5195",
+    "exe-5c19cef8a17f47d2b1a52f5318baab02",
+    "exe-83a8a73809424832bca18c806ec43ebb",
+    "exe-ec0e51d50dd74d67ba197b9fb9dc73b1",
+    "exe-ce4d4b686986439aa51affec8c1a2f40",
+    "exe-c691ce8f809045fe8c181bcbfc1cd451",
+    "exe-fb2b1063463645f2a70035dc868d909a",
+    "exe-fb2b1063463645f2a70035dc868d909a",
+    "exe-09a68a100a244ac78602aae10632a97b"
+  ],
+  "fixture": "independent standard-library contract example; not external framework/model acceptance",
+  "revision": "51dd3fc789f6d09e",
+  "workspace_id": "ws-71d26a41db4a42ac991b62b0bc9b5448",
+  "service_revisions": [
+    "srvrev-da7bc2b719fd497f97fe1ac6005767c1",
+    "srvrev-42769798e8ea465d8f7e74ab75aa2c52"
+  ],
+  "uncommitted_guest_change_observed": true,
+  "passed": true
+}

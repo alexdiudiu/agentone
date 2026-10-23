@@ -1,0 +1,32 @@
+### Result
+{
+  "reads": [
+    {
+      "path": "/state",
+      "status": 200,
+      "ms": 81
+    },
+    {
+      "path": "/products",
+      "status": 200,
+      "ms": 20
+    },
+    {
+      "path": "/publications/pub-8a37c3f3b16e4818a4b55ccc4078bbfa",
+      "status": 200,
+      "ms": 15
+    },
+    {
+      "path": "/publications/pub-8a37c3f3b16e4818a4b55ccc4078bbfa/executions/exe-dffdb47bd1c84ccc94f500a86b175954",
+      "status": 200,
+      "ms": 40
+    }
+  ],
+  "status": "已完成",
+  "result": "{\n  \"message\": \"服务器重启后的接续验证\",\n  \"previous_runs\": 1,\n  \"runs\": 2\n}",
+  "release": "已结束，环境资源已回收。"
+}
+### Ran Playwright code
+```js
+await page.evaluate('async () => { const paths=["/state","/products","/publications/pub-8a37c3f3b16e4818a4b55ccc4078bbfa","/publications/pub-8a37c3f3b16e4818a4b55ccc4078bbfa/executions/exe-dffdb47bd1c84ccc94f500a86b175954"];const reads=[];for(const path of paths){const start=performance.now();const r=await fetch("/console/api"+path);reads.push({path,status:r.status,ms:Math.round(performance.now()-start)});}return {reads,status:document.getElementById("author-status").textContent,result:document.getElementById("author-result").textContent,release:document.getElementById("author-release").textContent}; }');
+```

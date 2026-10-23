@@ -1,0 +1,34 @@
+{
+  "stage": "P6",
+  "date": "2026-10-23",
+  "status": "passed",
+  "observed_before_reboot": {
+    "core_tests_passed": 77,
+    "model_fault_injection_tests_passed": 3,
+    "three_runtime_artifact_equality": true,
+    "queue_cancel_timeout": true,
+    "worker_explicit_kill_manual_recovery": true,
+    "worker_process_crash_automatic_recovery": true,
+    "dedicated_owner_business_flow": true,
+    "private_backup_files_verified": 835,
+    "logical_tables_verified": 25,
+    "offline_docker_load": true,
+    "restored_runs": 2,
+    "restored_previous_workspace_runs": 1,
+    "restored_previous_memory_runs": 1,
+    "production_workspace_revision_unchanged": 2,
+    "restore_execution_resources_released": true,
+    "restore_validation_seconds": 26.7,
+    "runtime_inventory": {
+      "container": 0,
+      "microvm": 0,
+      "vm": 0,
+      "all_cube_sandboxes": 0
+    }
+  },
+  "pending": [],
+  "evidence_origin": "Exact public JSON/log evidence retrieved from server after reconnection.",
+  "reboot_verified": true,
+  "final_audit_passed": true,
+  "connectivity_interruption": "After one controlled OS reboot SSH/HTTP/ICMP were temporarily unreachable; user confirmed recovery before verification."
+}

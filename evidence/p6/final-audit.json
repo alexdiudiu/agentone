@@ -1,0 +1,43 @@
+{
+  "health": {
+    "status": "ok",
+    "version": "0.11.0",
+    "revision": "c784517937ae158b",
+    "worker_heartbeat_age": 0.3
+  },
+  "schema": 6,
+  "images": {
+    "api": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "worker": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "console": {
+      "tag": "agentone-console-lab:p5b-1ea2a16fa3246cd1",
+      "id": "sha256:ed6a8614f2f0694966f00785f3f780a6ba6b5a4d0c61b23459a1cd1fb70d0a06"
+    }
+  },
+  "prior_workspaces_unchanged": 5,
+  "active_leases": 0,
+  "nonterminal_executions": 0,
+  "real_managed_instances": {
+    "container": 0,
+    "microvm": 0,
+    "vm": 0
+  },
+  "vm_instance_directories": 0,
+  "all_units_active_enabled": true,
+  "model_credentials_worker_only": true,
+  "container_policy_read_only": true,
+  "sqlite_quick_check": "ok",
+  "p6_publication_id": "pub-f45596ca6b7941deb737360a73af4545",
+  "p6_workspace_revision": 3,
+  "p6_successful_runs": 2,
+  "private_backup_files_verified": 835,
+  "isolated_restore_passed": true,
+  "actual_os_reboot_verified": true,
+  "recovery_containers_absent": true
+}

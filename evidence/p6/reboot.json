@@ -1,0 +1,26 @@
+{
+  "passed": true,
+  "before_boot_id": "ea93bb7b-1527-48d2-b607-b96e35771fa5",
+  "after_boot_id": "53810249-5775-4354-ba7c-9f63057f63ce",
+  "reboot_requested_utc": "2026-10-23T02:22:18Z",
+  "verified_utc": "2026-10-23T02:37:53Z",
+  "all_units_active_enabled": true,
+  "preflight_inventory": {
+    "container": 0,
+    "microvm": 0,
+    "vm": 0,
+    "all_cube_sandboxes": 0
+  },
+  "post_reboot_inventory": {
+    "container": 0,
+    "microvm": 0,
+    "vm": 0,
+    "all_cube_sandboxes": 0
+  },
+  "post_reboot_execution_id": "exe-38d7f087922e4e3ca37122e290403dfd",
+  "runs": 2,
+  "previous_workspace_runs": 1,
+  "previous_memory_runs": 1,
+  "real_model_calls": 2,
+  "resources_released": true
+}

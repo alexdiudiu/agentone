@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "probes": [
+    {
+      "requested_model": "deepseek-v4-pro[1m]",
+      "http_status": 200,
+      "actual_model": "deepseek-v4-pro[1m]",
+      "usage": {
+        "input_tokens": 8,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 1,
+        "service_tier": "standard"
+      }
+    }
+  ]
+}

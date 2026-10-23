@@ -1,0 +1,44 @@
+{
+  "passed": true,
+  "provider": {
+    "status": "ok",
+    "version": "0.5.0",
+    "revision": "51dd3fc789f6d09e",
+    "worker_heartbeat_age": 0.2
+  },
+  "schema_version": 2,
+  "checks": {
+    "api-acceptance": {
+      "passed": true,
+      "groups": 8
+    },
+    "legacy-idempotency": {
+      "passed": true,
+      "groups": 0
+    },
+    "container-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "microvm-api-regression": {
+      "passed": true,
+      "groups": 11
+    },
+    "vm-api-regression": {
+      "passed": true,
+      "groups": 10
+    },
+    "scheduler-api-regression": {
+      "passed": true,
+      "groups": 5
+    }
+  },
+  "core_tests": 31,
+  "workspace_deleted_content_verified": true,
+  "foreign_key_check": "passed",
+  "all_runtime_resources_released": true,
+  "contract_fixture_sha256": "732f1b544bb521829e2a1aeda1922c77a0f1a9ecb599bc8180d9817c7af99479",
+  "phase": "P4.5A1 platform capability",
+  "external_agent_acceptance": "PENDING: LangGraph dependency profile and actual integration",
+  "real_model_acceptance": "PENDING: P4.5B"
+}

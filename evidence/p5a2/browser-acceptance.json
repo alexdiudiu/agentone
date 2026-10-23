@@ -1,0 +1,69 @@
+{
+  "tool": "Playwright CLI, independent agentone-p5a2 session",
+  "upload_register": {
+    "name": "我的计数 Agent",
+    "profile": "stdlib-v1",
+    "sha256": "c6dfe8af4ea10e96ed37bec040a337f823156f20a3e1f85bde3664070ac155d7",
+    "passed": true
+  },
+  "publish_and_invoke": {
+    "publication_id": "pub-8a37c3f3b16e4818a4b55ccc4078bbfa",
+    "runtime": "vm",
+    "memory_bound": false,
+    "model_bound": false,
+    "passed": true
+  },
+  "lost_response": {
+    "injection": "route.fetch accepted POST, then route.abort failed; remove route and reload",
+    "execution_id": "exe-13a7375fe9fb4a84814d8679cb3c2c20",
+    "original_request_survived_reload": true,
+    "retry_returned_same_execution": true,
+    "database_execution_count_after_retry": 1,
+    "result_runs": 1,
+    "workspace_revision": 1,
+    "pending_cleared": true
+  },
+  "cancel": {
+    "execution_id": "exe-f8b22b4b242d493eb3bafec36a655924",
+    "state": "CANCELED",
+    "resources_released": true,
+    "workspace_revision_remained": 1
+  },
+  "explicit_binding_publication": {
+    "publication_id": "pub-a3bef9b99cc4458b99040524f48b1601",
+    "runtime": "microvm",
+    "memory_operations": [
+      "get",
+      "put"
+    ],
+    "mcp_tools": [
+      "runtime_info"
+    ],
+    "model": true,
+    "workspace_revision": 0,
+    "memory_documents": 0,
+    "executions": 0,
+    "previous_publication_result_cleared": true
+  },
+  "preset_compatibility_read": {
+    "healthy": true,
+    "workspace_revision": 7,
+    "execution_http_status": 200,
+    "latest_execution_state": "CANCELED"
+  },
+  "viewports": [
+    {
+      "width": 1440,
+      "height": 1000,
+      "screenshot": "output/playwright/p5a2-desktop.png"
+    },
+    {
+      "width": 390,
+      "height": 844,
+      "document_scroll_width": 375,
+      "screenshot": "output/playwright/p5a2-mobile.png"
+    }
+  ],
+  "connectivity_after_acceptance": "User rebooted the server; network and enabled services recovered. Follow-up audit and existing stdlib VM execution verify recovery; see post-reboot-validation.json.",
+  "post_reboot_vm_continuity": "passed: workspace1->2, previous_runs1/runs2, SUCCEEDED, no model calls, resources released"
+}

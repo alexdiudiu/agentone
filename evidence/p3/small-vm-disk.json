@@ -1,0 +1,41 @@
+{
+    "children": [
+        {
+            "name": "file",
+            "info": {
+                "children": [
+                ],
+                "virtual-size": 7340032,
+                "filename": "/var/lib/libvirt/images/agentone/instances/lease-d9671ac49cab4012bb16355d830e8f9b/disk.qcow2",
+                "format": "file",
+                "actual-size": 7286784,
+                "format-specific": {
+                    "type": "file",
+                    "data": {
+                    }
+                },
+                "dirty-flag": false
+            }
+        }
+    ],
+    "backing-filename-format": "qcow2",
+    "virtual-size": 4294967296,
+    "filename": "/var/lib/libvirt/images/agentone/instances/lease-d9671ac49cab4012bb16355d830e8f9b/disk.qcow2",
+    "cluster-size": 65536,
+    "format": "qcow2",
+    "actual-size": 7286784,
+    "format-specific": {
+        "type": "qcow2",
+        "data": {
+            "compat": "1.1",
+            "compression-type": "zlib",
+            "lazy-refcounts": false,
+            "refcount-bits": 16,
+            "corrupt": false,
+            "extended-l2": false
+        }
+    },
+    "full-backing-filename": "/var/lib/libvirt/images/agentone/base/ubuntu-24.04-minimal-cloudimg-amd64.img",
+    "backing-filename": "/var/lib/libvirt/images/agentone/base/ubuntu-24.04-minimal-cloudimg-amd64.img",
+    "dirty-flag": false
+}

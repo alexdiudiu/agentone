@@ -1,0 +1,1 @@
+{"result":{"kind":"vm","cpu":1,"memory_mb":768,"disk_gib":4,"network":"no_nic"},"sdk_version":"2.3.0","protocol_version":"2026-07-28","server_name":"agentone-runtime-docs","transport":"stdio"}

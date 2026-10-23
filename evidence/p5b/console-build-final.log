@@ -1,0 +1,23 @@
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+Sending build context to Docker daemon  4.594MB
+Step 1/5 : FROM agentone-provider-lab:4a2271586c73a718
+ ---> 6bab30a64d91
+Step 2/5 : COPY console /app/console
+ ---> 228a6c6e3ada
+Step 3/5 : ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ ---> Running in 3b4ade2aff0b
+ ---> Removed intermediate container 3b4ade2aff0b
+ ---> 47ff42cc96fb
+Step 4/5 : USER 10001:10001
+ ---> Running in 1f24587a2e15
+ ---> Removed intermediate container 1f24587a2e15
+ ---> e686d44b81a7
+Step 5/5 : CMD ["python", "-m", "uvicorn", "console.app:app", "--host", "192.168.12.215", "--port", "18180", "--no-access-log"]
+ ---> Running in 46cbc3cd089b
+ ---> Removed intermediate container 46cbc3cd089b
+ ---> ed6a8614f2f0
+Successfully built ed6a8614f2f0
+Successfully tagged agentone-console-lab:p5b-ui-final

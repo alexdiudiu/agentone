@@ -1,0 +1,14 @@
+[quickcheck] role=control
+[quickcheck] cubemaster=127.0.0.1:8089
+[quickcheck] cubelet-egress-dump=http://127.0.0.1:9998/v1/policies/dump
+[quickcheck] cube-api-health=127.0.0.1:3000
+[quickcheck] cubeops-health=127.0.0.1:3010
+[quickcheck] check systemd units
+[quickcheck] check container runtime state
+[quickcheck] 1/4 check Cubelet embedded network runtime egress dump
+[quickcheck] 2/4 check cubemaster /notify/health
+[quickcheck] check cube-templatecenter /health
+[quickcheck] 3/5 check cube-api /health
+[quickcheck] 4/5 check cubeops /health
+[quickcheck] 5/5 check essential sockets and config
+[quickcheck] OK

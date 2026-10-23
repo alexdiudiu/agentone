@@ -1,0 +1,38 @@
+Test identities ready; tokens are not printed
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+Sending build context to Docker daemon  650.8kB
+Step 1/10 : FROM docker.m.daocloud.io/library/python@sha256:646fb0bca3dd3ea1bcc6feb72c17ed16eed6e10cffc732fcc1478bd3e7f02d7b
+ ---> 646fb0bca3dd
+Step 2/10 : WORKDIR /app
+ ---> Using cache
+ ---> 8862c881514b
+Step 3/10 : COPY provider/requirements.txt /app/requirements.txt
+ ---> Using cache
+ ---> 6a628046ec25
+Step 4/10 : RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt && pip freeze > /app/installed-versions.txt
+ ---> Using cache
+ ---> feca41d59fe9
+Step 5/10 : COPY provider/mcp-requirements.lock /app/mcp-requirements.lock
+ ---> Using cache
+ ---> f12ccf468d4a
+Step 6/10 : RUN python -m venv /opt/mcp-venv && pip download --only-binary=:all: --require-hashes -r /app/mcp-requirements.lock -d /tmp/mcp-wheels --index-url https://pypi.org/simple && /opt/mcp-venv/bin/pip install --no-index --find-links=/tmp/mcp-wheels --require-hashes -r /app/mcp-requirements.lock && rm -rf /tmp/mcp-wheels
+ ---> Using cache
+ ---> bcab8499b582
+Step 7/10 : COPY provider /app/provider
+ ---> 185e58ce09f8
+Step 8/10 : COPY validation/p0/workload /app/provider/workload
+ ---> ad7ae52a3648
+Step 9/10 : ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PROVIDER_DATA=/data
+ ---> Running in 065f4de33a24
+ ---> Removed intermediate container 065f4de33a24
+ ---> df3c7a94b394
+Step 10/10 : CMD ["python", "-m", "uvicorn", "provider.api:app", "--host", "127.0.0.1", "--port", "18100", "--no-access-log"]
+ ---> Running in 5a4efe4f033f
+ ---> Removed intermediate container 5a4efe4f033f
+ ---> 6bab30a64d91
+Successfully built 6bab30a64d91
+Successfully tagged agentone-provider-lab:4a2271586c73a718
+Deployed artifact: 4a2271586c73a718

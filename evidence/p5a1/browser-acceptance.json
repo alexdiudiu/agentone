@@ -1,0 +1,58 @@
+{
+  "date": "2026-10-22",
+  "browser": "Playwright CLI / Chromium",
+  "desktop_viewport": [
+    1440,
+    1100
+  ],
+  "mobile_viewport": [
+    390,
+    844
+  ],
+  "checks": {
+    "login": true,
+    "vm_real_model": true,
+    "microvm_real_model": true,
+    "workspace_0_to_1_to_2": true,
+    "memory_read_previous_vm": true,
+    "history_selection_after_polling": true,
+    "normal_cancel_and_release": true,
+    "unknown_submit_response_aborted_after_acceptance": true,
+    "pending_request_survived_reload": true,
+    "same_id_recovered_with_original_key": true,
+    "unknown_task_cancelled_without_model_call": true,
+    "model_html_text_only": true,
+    "no_horizontal_overflow_mobile": true,
+    "pending_request_cleared": true,
+    "local_storage_empty": true,
+    "mobile_logout_and_reload": true,
+    "normal_final_load_console_errors": 0
+  },
+  "unknown_submit": {
+    "accepted_execution_id": "exe-ed7ae93bd2164ee69c3730ea9bb68924",
+    "recovered_execution_id": "exe-ed7ae93bd2164ee69c3730ea9bb68924",
+    "state": "CANCELED",
+    "preset_execution_count_after_retry": 6
+  },
+  "mcp_cpu_diagnosis": {
+    "original_worker_cpus": 0.5,
+    "original_measured_seconds": 5.025,
+    "current_worker_cpus": 1.0,
+    "three_real_stdio_seconds": [
+      2.457,
+      2.457,
+      2.456
+    ],
+    "existing_deadline_seconds": 5,
+    "timeout_increased": false
+  },
+  "backup": {
+    "mode": "0600",
+    "sqlite_quick_check": "ok"
+  },
+  "screenshots": [
+    "output/playwright/p5a1-desktop.png",
+    "output/playwright/p5a1-mobile.png"
+  ],
+  "limitation": "Only a preset reference Agent; no self-service registration/publish. Real model tasks executed before final static history-focus patch, replayed and boundary-tested on final image."
+}

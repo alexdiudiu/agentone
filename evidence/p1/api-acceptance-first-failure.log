@@ -1,0 +1,9 @@
+PASS: authentication_admin_boundary_unsupported_runtime
+Traceback (most recent call last):
+  File "/opt/agent-one-lab/validation/p1_acceptance.py", line 147, in <module>
+    main()
+    ~~~~^^
+  File "/opt/agent-one-lab/validation/p1_acceptance.py", line 80, in main
+    assert done["state"] == "SUCCEEDED", done
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'id': 'exe-1caa6377b2d24a7186f950eea4fe6358', 'user_id': 'user-a', 'state': 'FAILED', 'cancel_requested': 0, 'error': 'PROVIDER_ERROR:NotFound', 'created_at': 1792570232.5974562, 'updated_at': 1792570233.6929052, 'plan': {'product_execution_ref': '', 'runtime_kind': 'container', 'startup_delay_seconds': 0, 'task_kind': 'csv_summary', 'timeout_seconds': 300}, 'leases': [{'id': 'lease-770d815781c94cae8bf133ef9a7323af', 'execution_id': 'exe-1caa6377b2d24a7186f950eea4fe6358', 'provider': 'container', 'state': 'RELEASED', 'expires_at': 1792570832.6493807, 'cpu': 1, 'memory_mb': 512, 'release_reason': 'PROVIDER_ERROR:NotFound', 'cleanup_error': None}], 'jobs': [{'id': 'job-4f75bf8c55874259971f81b57e5f19c4', 'execution_id': 'exe-1caa6377b2d24a7186f950eea4fe6358', 'state': 'FAILED', 'exit_code': 0, 'log': '', 'started_at': 1792570233.2216828, 'finished_at': 1792570233.6879077}]}

@@ -1,0 +1,21 @@
+{
+  "container_name": "agentone-p0-f4fd482457a7",
+  "image": "docker.m.daocloud.io/library/python@sha256:646fb0bca3dd3ea1bcc6feb72c17ed16eed6e10cffc732fcc1478bd3e7f02d7b",
+  "state": "FAILED",
+  "instance_id": "b2f6bc6464cfa0028f96f6d480ae359341d69bfd694af1cd0425b85764870999",
+  "create_start_ms": 184.27,
+  "error": "{\"command\": [\"docker\", \"cp\", \"/opt/agent-one-lab/validation/p0/workload/analyze.py\", \"agentone-p0-f4fd482457a7:/workspace/analyze.py\"], \"exit_code\": 1, \"stdout\": \"\", \"stderr\": \"Error response from daemon: container rootfs is marked read-only\"}",
+  "cleanup": {
+    "command": [
+      "docker",
+      "rm",
+      "-f",
+      "agentone-p0-f4fd482457a7"
+    ],
+    "exit_code": 0,
+    "stdout": "agentone-p0-f4fd482457a7",
+    "stderr": ""
+  },
+  "cleanup_verified": true,
+  "total_ms": 306.86
+}

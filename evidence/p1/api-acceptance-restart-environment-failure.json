@@ -1,0 +1,49 @@
+{
+  "run": "511f90c6a2d8",
+  "checks": [
+    {
+      "name": "authentication_admin_boundary_unsupported_runtime",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "concurrent_idempotency_and_payload_conflict",
+      "passed": true,
+      "details": {
+        "id": "exe-5bbf83a2295f46c6952044edebe0b8ee",
+        "requests": 12
+      }
+    },
+    {
+      "name": "tenant_isolation_artifact_hash_and_event_cursor",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "capacity_one_queue_cancel_and_running_cancel",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "real_process_timeout_and_release",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "worker_sigkill_restart_persistent_reconciliation",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-5bbf83a2295f46c6952044edebe0b8ee",
+    "exe-f272506f2a2548ef937247c2eed7f6cf",
+    "exe-de1452c688034669963cb553278b45b0",
+    "exe-13f32aecaf894e779d7a277a8fcd01d2",
+    "exe-002798514c3246d39b092c62f2d4205a",
+    "exe-b8cf1e6abcf545b580bba96ef38c6bbc"
+  ],
+  "revision": "ec54778d2e2545cd",
+  "passed": false,
+  "error": "{'id': 'exe-b8cf1e6abcf545b580bba96ef38c6bbc', 'user_id': 'user-a', 'state': 'FAILED', 'cancel_requested': 0, 'error': 'PROVIDER_ERROR:NotFound', 'created_at': 1792570419.7057366, 'updated_at': 1792570420.955781, 'plan': {'product_execution_ref': '', 'runtime_kind': 'container', 'startup_delay_seconds': 0, 'task_kind': 'csv_summary', 'timeout_seconds': 300}, 'leases': [{'id': 'lease-a81b6198725f45c0a97427246f4705fe', 'execution_id': 'exe-b8cf1e6abcf545b580bba96ef38c6bbc', 'provider': 'container', 'state': 'RELEASED', 'expires_at': 1792571019.8912768, 'cpu': 1, 'memory_mb': 512, 'release_reason': 'PROVIDER_ERROR:NotFound', 'cleanup_error': None}], 'jobs': [{'id': 'job-e8077f65575b4548a38a498862356204', 'execution_id': 'exe-b8cf1e6abcf545b580bba96ef38c6bbc', 'state': 'FAILED', 'exit_code': 0, 'log': '', 'started_at': 1792570420.484614, 'finished_at': 1792570420.9517064}]}"
+}

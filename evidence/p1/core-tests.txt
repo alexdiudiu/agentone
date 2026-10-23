@@ -1,0 +1,13 @@
+test_admission_and_cleanup_failure_hold_capacity (test_provider_core.CoreTests.test_admission_and_cleanup_failure_hold_capacity) ... ok
+test_concurrent_idempotency_and_conflict (test_provider_core.CoreTests.test_concurrent_idempotency_and_conflict) ... ok
+test_expired_lease_aborts_job_and_releases_capacity (test_provider_core.CoreTests.test_expired_lease_aborts_job_and_releases_capacity) ... ok
+test_plan_is_pinned_and_cleanup_retry_does_not_overwrite_completed_job (test_provider_core.CoreTests.test_plan_is_pinned_and_cleanup_retry_does_not_overwrite_completed_job) ... ok
+test_queue_cancel_never_allocates_and_terminal_is_immutable (test_provider_core.CoreTests.test_queue_cancel_never_allocates_and_terminal_is_immutable) ... ok
+test_reject_ambiguous_and_escaping_paths (test_provider_core.CoreTests.test_reject_ambiguous_and_escaping_paths) ... ok
+test_restart_reconciliation_preserves_ledger (test_provider_core.CoreTests.test_restart_reconciliation_preserves_ledger) ... ok
+test_running_cancel_wins_over_uncommitted_success (test_provider_core.CoreTests.test_running_cancel_wins_over_uncommitted_success) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.088s
+
+OK

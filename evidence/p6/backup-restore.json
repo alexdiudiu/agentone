@@ -1,0 +1,25 @@
+{
+  "passed": true,
+  "backup_directory": "/opt/agent-one-lab/backups/p6-full",
+  "recovery_directory": "/opt/agent-one-lab/recovery/p6-drill",
+  "files_verified": 835,
+  "logical_tables_equal_before_execution": 25,
+  "sqlite_quick_check": "ok",
+  "offline_docker_load": "passed",
+  "restored_api": {
+    "authenticated_api": true,
+    "historical_result_download": true,
+    "restored_runs": 1,
+    "workspace_revision": 2,
+    "report_sha256": "4014cddafe9257d5db65ada84bd984ac228816c4c191d30cb92829c060141153"
+  },
+  "restored_execution_id": "exe-c656a3626ef7407b998516a1b06a7f9e",
+  "restored_runs": 2,
+  "restored_previous_workspace_runs": 1,
+  "restored_previous_memory_runs": 1,
+  "production_workspace_revision_unchanged": 2,
+  "resources_released": true,
+  "rpo_snapshot_utc": "2026-10-23T02:18:06Z",
+  "elapsed_seconds": 26.7,
+  "scope": "application recovery on existing Docker/KVM/Cube host; not bare-metal or Cube database disaster recovery"
+}

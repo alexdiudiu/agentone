@@ -1,0 +1,14 @@
+PASS: authentication_admin_boundary_unsupported_runtime
+PASS: concurrent_idempotency_and_payload_conflict
+PASS: tenant_isolation_artifact_hash_and_event_cursor
+PASS: capacity_one_queue_cancel_and_running_cancel
+PASS: real_process_timeout_and_release
+PASS: worker_sigkill_restart_persistent_reconciliation
+Traceback (most recent call last):
+  File "/opt/agent-one-lab/validation/p1_acceptance.py", line 147, in <module>
+    main()
+    ~~~~^^
+  File "/opt/agent-one-lab/validation/p1_acceptance.py", line 133, in main
+    assert done["state"] == "SUCCEEDED", done
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'id': 'exe-b8cf1e6abcf545b580bba96ef38c6bbc', 'user_id': 'user-a', 'state': 'FAILED', 'cancel_requested': 0, 'error': 'PROVIDER_ERROR:NotFound', 'created_at': 1792570419.7057366, 'updated_at': 1792570420.955781, 'plan': {'product_execution_ref': '', 'runtime_kind': 'container', 'startup_delay_seconds': 0, 'task_kind': 'csv_summary', 'timeout_seconds': 300}, 'leases': [{'id': 'lease-a81b6198725f45c0a97427246f4705fe', 'execution_id': 'exe-b8cf1e6abcf545b580bba96ef38c6bbc', 'provider': 'container', 'state': 'RELEASED', 'expires_at': 1792571019.8912768, 'cpu': 1, 'memory_mb': 512, 'release_reason': 'PROVIDER_ERROR:NotFound', 'cleanup_error': None}], 'jobs': [{'id': 'job-e8077f65575b4548a38a498862356204', 'execution_id': 'exe-b8cf1e6abcf545b580bba96ef38c6bbc', 'state': 'FAILED', 'exit_code': 0, 'log': '', 'started_at': 1792570420.484614, 'finished_at': 1792570420.9517064}]}

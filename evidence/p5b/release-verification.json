@@ -1,0 +1,9 @@
+{
+  "source_archive": "/opt/agent-one-lab/releases/p5b-995f51e1aa9f6811-source.tar.gz",
+  "sha256": "995f51e1aa9f68113a823a0e40dc96197f7ba7b1178051a1b870e134c6849e01",
+  "files_scanned": 457,
+  "credential_scan": "passed",
+  "path_scan": "passed",
+  "private_database_included": false,
+  "manifest_sidecar": "/opt/agent-one-lab/releases/p5b-995f51e1aa9f6811-source.release.json"
+}

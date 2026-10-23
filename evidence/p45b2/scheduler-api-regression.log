@@ -1,0 +1,5 @@
+PASS: admin_capacity_boundary_and_task_budget
+PASS: three_real_auto_routes_constraints_plans_and_identical_artifacts
+PASS: manual_isolation_conflict_rejected_before_lease
+PASS: auto_cross_backend_queue_explanation_reservation_and_cancel
+PASS: idempotent_auto_plan_is_immutable

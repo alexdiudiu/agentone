@@ -1,0 +1,159 @@
+{
+  "count": 10,
+  "passed": true,
+  "conditions": "fresh VM per execution; downloaded base image already local; concurrency 1",
+  "summary_seconds": {
+    "queue": {
+      "min": 0.152,
+      "median": 0.2284,
+      "max": 0.2647
+    },
+    "provision": {
+      "min": 14.0736,
+      "median": 14.5582,
+      "max": 15.1635
+    },
+    "execution": {
+      "min": 0.1714,
+      "median": 0.1946,
+      "max": 0.2106
+    },
+    "collect": {
+      "min": 0.111,
+      "median": 0.1242,
+      "max": 0.1459
+    },
+    "release": {
+      "min": 0.3828,
+      "median": 0.4027,
+      "max": 0.4255
+    },
+    "total": {
+      "min": 15.173,
+      "median": 15.692,
+      "max": 16.3251
+    }
+  },
+  "executions": [
+    {
+      "execution_id": "exe-dda92366cd5a4b5eb46ece22f01dfcb7",
+      "boot_ms": 14550.0,
+      "seconds": {
+        "queue": 0.2103,
+        "provision": 14.5628,
+        "execution": 0.1953,
+        "collect": 0.1186,
+        "release": 0.4102,
+        "total": 15.6691
+      }
+    },
+    {
+      "execution_id": "exe-e7d9007b94da4163a984b2b64ad95a49",
+      "boot_ms": 14540.4,
+      "seconds": {
+        "queue": 0.2097,
+        "provision": 14.5537,
+        "execution": 0.2106,
+        "collect": 0.1354,
+        "release": 0.4255,
+        "total": 15.7149
+      }
+    },
+    {
+      "execution_id": "exe-49249a293b9c4687b6b4c897afbc285a",
+      "boot_ms": 14314.2,
+      "seconds": {
+        "queue": 0.2593,
+        "provision": 14.3265,
+        "execution": 0.2056,
+        "collect": 0.1312,
+        "release": 0.4144,
+        "total": 15.4982
+      }
+    },
+    {
+      "execution_id": "exe-8cc58ec5602046d29f302fe3c77fb3b5",
+      "boot_ms": 15126.2,
+      "seconds": {
+        "queue": 0.2466,
+        "provision": 15.1338,
+        "execution": 0.1993,
+        "collect": 0.1377,
+        "release": 0.3834,
+        "total": 16.2747
+      }
+    },
+    {
+      "execution_id": "exe-5361804d93f04999a12722652dff1ef3",
+      "boot_ms": 15038.3,
+      "seconds": {
+        "queue": 0.1971,
+        "provision": 15.0505,
+        "execution": 0.194,
+        "collect": 0.1228,
+        "release": 0.3992,
+        "total": 16.1219
+      }
+    },
+    {
+      "execution_id": "exe-e0f03eb715474b89bc4529ba26c81838",
+      "boot_ms": 15151.1,
+      "seconds": {
+        "queue": 0.2572,
+        "provision": 15.1635,
+        "execution": 0.1867,
+        "collect": 0.1459,
+        "release": 0.4144,
+        "total": 16.3251
+      }
+    },
+    {
+      "execution_id": "exe-398d5179c3644f7a92a657b65dfad918",
+      "boot_ms": 14119.7,
+      "seconds": {
+        "queue": 0.2647,
+        "provision": 14.1346,
+        "execution": 0.202,
+        "collect": 0.1201,
+        "release": 0.4014,
+        "total": 15.2919
+      }
+    },
+    {
+      "execution_id": "exe-324acfc5fc884f118cd86d91da795871",
+      "boot_ms": 14060.4,
+      "seconds": {
+        "queue": 0.2466,
+        "provision": 14.0736,
+        "execution": 0.1796,
+        "collect": 0.1124,
+        "release": 0.4037,
+        "total": 15.173
+      }
+    },
+    {
+      "execution_id": "exe-20d7e9a904d343829c2d9bc93683a0d0",
+      "boot_ms": 14391.2,
+      "seconds": {
+        "queue": 0.152,
+        "provision": 14.4037,
+        "execution": 0.1714,
+        "collect": 0.1255,
+        "release": 0.4016,
+        "total": 15.413
+      }
+    },
+    {
+      "execution_id": "exe-dd2d702924804444bb22efe4fe3886a0",
+      "boot_ms": 15012.3,
+      "seconds": {
+        "queue": 0.1792,
+        "provision": 15.0245,
+        "execution": 0.1858,
+        "collect": 0.111,
+        "release": 0.3828,
+        "total": 16.0462
+      }
+    }
+  ]
+}

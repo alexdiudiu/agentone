@@ -1,0 +1,57 @@
+{
+  "passed": true,
+  "provider": {
+    "status": "ok",
+    "version": "0.7.0",
+    "revision": "bc5de2943f202036",
+    "worker_heartbeat_age": 0.2
+  },
+  "schema_version": 4,
+  "checks": {
+    "api-acceptance": {
+      "passed": true,
+      "groups": 6
+    },
+    "a2-api-regression": {
+      "passed": true,
+      "groups": 5
+    },
+    "a1-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "container-api-regression": {
+      "passed": true,
+      "groups": 8
+    },
+    "microvm-api-regression": {
+      "passed": true,
+      "groups": 11
+    },
+    "vm-api-regression": {
+      "passed": true,
+      "groups": 10
+    },
+    "scheduler-api-regression": {
+      "passed": true,
+      "groups": 5
+    },
+    "legacy-idempotency": {
+      "passed": true,
+      "groups": 0
+    },
+    "legacy-agent-idempotency": {
+      "passed": true,
+      "groups": 0
+    }
+  },
+  "core_tests": 46,
+  "all_runtime_resources_released": true,
+  "server_pre_upgrade_backup_readable": true,
+  "deleted_test_memory_content_scrubbed": true,
+  "bundle_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+  "memory_acceptance": true,
+  "model_mode": "deterministic_stub",
+  "real_model_acceptance": false,
+  "mcp_acceptance": false
+}

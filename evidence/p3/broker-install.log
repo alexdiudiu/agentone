@@ -1,0 +1,5 @@
+gpgv: Signature made Sat Oct 17 13:04:35 2026 UTC
+gpgv:                using RSA key D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81
+gpgv: Good signature from "UEC Image Automatic Signing Key <cdimage@ubuntu.com>"
+ubuntu-24.04-minimal-cloudimg-amd64.img: OK
+Created symlink '/etc/systemd/system/multi-user.target.wants/agentone-vm-broker.service' → '/etc/systemd/system/agentone-vm-broker.service'.

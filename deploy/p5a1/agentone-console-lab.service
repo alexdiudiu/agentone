@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent One LAN experience console
+After=docker.service agentone-provider-lab.service
+Requires=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/agent-one-lab
+ExecStart=/usr/bin/docker compose -f deploy/p5a1/compose.yaml up -d --no-build
+ExecStop=/usr/bin/docker compose -f deploy/p5a1/compose.yaml down
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

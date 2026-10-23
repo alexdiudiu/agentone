@@ -1,0 +1,40 @@
+{
+  "stage": "P5A1.1",
+  "date": "2026-10-22",
+  "browser": "Playwright CLI / Chromium",
+  "desktop_viewport": [
+    1440,
+    1100
+  ],
+  "mobile_viewport": [
+    390,
+    844
+  ],
+  "checks": {
+    "original_access_code_login": true,
+    "three_runtime_choices": true,
+    "shared_kernel_and_reviewed_version_copy": true,
+    "container_created_via_web": true,
+    "container_cancelled_and_released": true,
+    "real_container_result_replayed_from_history": true,
+    "answer_contains_512": true,
+    "mobile_no_horizontal_overflow": true,
+    "reload_retains_session_and_revision": true,
+    "pending_request_cleared": true,
+    "final_console_errors": 0,
+    "final_console_warnings": 0
+  },
+  "browser_execution": {
+    "id": "exe-22afeeaf11bc4344aeff6b861208e32c",
+    "runtime": "container",
+    "state": "CANCELED",
+    "model_calls": 0,
+    "workspace_revision_after": 7
+  },
+  "replayed_real_container_execution": "exe-815cd3114d834950816028083cc74a4f",
+  "screenshots": [
+    "output/playwright/p5a11-desktop.png",
+    "output/playwright/p5a11-mobile.png"
+  ],
+  "scope": "Real model success on all three backends via API; web Container create/cancel plus replay of actual Container success. No additional model call for browser entry verification."
+}

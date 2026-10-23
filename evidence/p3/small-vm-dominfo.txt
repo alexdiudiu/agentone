@@ -1,0 +1,17 @@
+Id:             21
+Name:           aone-vm-lease-d9671ac49cab4012bb16355d830e8f9b
+UUID:           299eb364-4675-5390-b5d9-b853ab62eee9
+OS Type:        hvm
+State:          running
+CPU(s):         1
+CPU time:       11.8s
+Max memory:     786432 KiB
+Used memory:    786432 KiB
+Persistent:     yes
+Autostart:      disable
+Autostart Once: disable
+Managed save:   no
+Security model: apparmor
+Security DOI:   0
+Security label: libvirt-299eb364-4675-5390-b5d9-b853ab62eee9 (enforcing)
+

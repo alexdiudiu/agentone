@@ -1,0 +1,24 @@
+### Result
+{
+  "execution_id": "exe-ba465c45e6b24a318c2a9c566f774d7f",
+  "state": "SUCCEEDED",
+  "runtime": "vm",
+  "runs": 5,
+  "previous_workspace_runs": 4,
+  "previous_memory_runs": 4,
+  "rows": 4,
+  "amount_sum": "450",
+  "comparison": {
+    "dataset_changed": true,
+    "previous_rows": 3,
+    "previous_run": 4,
+    "rows_delta": 1
+  },
+  "report_sha256": "884b26d482138c075679636cd47b7e12318f7d871019a3dd3dd1f2fcbba77455",
+  "workspace_revision": 11,
+  "resources_released": true
+}
+### Ran Playwright code
+```js
+await page.evaluate('async () => {const ref="pub-49e088974e6f438b8b120c5eaae9f7c8";const p=await(await fetch("/console/api/publications/"+ref)).json();const eid=document.getElementById("author-eid").textContent.split(" ")[0];const d=await(await fetch("/console/api/publications/"+ref+"/executions/"+eid)).json();return {execution_id:eid,state:d.state,runtime:d.runtime_kind,runs:d.result.runs,previous_workspace_runs:d.result.previous_workspace_runs,previous_memory_runs:d.result.previous_memory.runs,rows:d.result.statistics.rows,amount_sum:d.result.statistics.numeric.amount.sum,comparison:d.result.comparison,report_sha256:d.result.report_sha256,workspace_revision:p.workspace.revision,resources_released:d.resources_released};}');
+```

@@ -1,0 +1,10 @@
+PASS: small_vm_real_guest_cpu_memory_identity_no_nic
+PASS: identical_artifact_bytes_across_all_three_backends
+PASS: vm_tenant_isolation
+PASS: vm_concurrent_idempotency
+PASS: shared_capacity_vm_cancel_unblocks_container
+PASS: queued_vm_cancel_without_allocating_domain
+PASS: vm_timeout_releases_domain_and_disk
+PASS: vm_worker_sigkill_persistent_lease_recovery
+PASS: ten_sequential_real_small_vm_executions
+PASS: all_leases_domains_and_overlay_directories_released

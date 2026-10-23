@@ -1,0 +1,50 @@
+name: agentone-provider-lab
+services:
+  api:
+    image: ${PROVIDER_IMAGE:?Set immutable deployment image tag}
+    restart: on-failure
+    user: "10001:10001"
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+    environment:
+      PROVIDER_REVISION: ${PROVIDER_REVISION}
+      PROVIDER_CPU_BUDGET: ${PROVIDER_CPU_BUDGET:-3}
+      PROVIDER_MEMORY_BUDGET_MB: ${PROVIDER_MEMORY_BUDGET_MB:-3072}
+      PROVIDER_DISABLED_BACKENDS: ${PROVIDER_DISABLED_BACKENDS:-}
+    volumes:
+      - /var/lib/agent-one-lab:/data
+      - /opt/agent-one-lab/dependencies:/opt/agent-one-dependencies:ro
+      - /etc/agent-one-lab/users.json:/run/secrets/users.json:ro
+      - /etc/agent-one-lab/container-trust:/run/container-trust:ro
+    tmpfs: [/tmp:size=16m]
+  worker:
+    image: ${PROVIDER_IMAGE:?Set immutable deployment image tag}
+    restart: on-failure
+    user: "10001:10001"
+    group_add: ["${DOCKER_GID:?Set Docker socket group id}"]
+    command: ["python", "-m", "provider.worker"]
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: ${PROVIDER_WORKER_CPUS:-1.0}
+    environment:
+      PROVIDER_REVISION: ${PROVIDER_REVISION}
+      PROVIDER_CPU_BUDGET: ${PROVIDER_CPU_BUDGET:-3}
+      PROVIDER_MEMORY_BUDGET_MB: ${PROVIDER_MEMORY_BUDGET_MB:-3072}
+      PROVIDER_DISABLED_BACKENDS: ${PROVIDER_DISABLED_BACKENDS:-}
+    volumes:
+      - /var/lib/agent-one-lab:/data
+      - /opt/agent-one-lab/dependencies:/opt/agent-one-dependencies:ro
+      - /etc/agent-one-lab/model.json:/run/secrets/model.json:ro
+      - /etc/agent-one-lab/container-trust:/run/container-trust:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /run/agentone-vm:/run/agentone-vm:ro
+    tmpfs: [/tmp:size=16m]

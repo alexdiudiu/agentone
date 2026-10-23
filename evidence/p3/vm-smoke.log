@@ -1,0 +1,5 @@
+VM_CREATED {"kernel": "6.8.0-147-generic", "cpu": 1, "memory_kb": 720680, "uid": 1000, "interfaces": [[1, "lo"]], "domain": "aone-vm-lease-vm-bootstrap", "image_sha256": "b3296484e362ba2e713489a5de6225c719d9500962bde25d15f2f21e512c7658", "boot_ms": 15577.6}
+VM_EVIDENCE {"kernel": "6.8.0-147-generic", "cpu": 1, "memory_kb": 720680, "uid": 1000, "interfaces": [[1, "lo"]], "configured_memory_mb": 768, "boot_ms": 15577.6, "image_sha256": "b3296484e362ba2e713489a5de6225c719d9500962bde25d15f2f21e512c7658"}
+VM_EXEC 0 5
+
+VM_DESTROYED

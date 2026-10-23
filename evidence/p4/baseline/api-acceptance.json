@@ -1,0 +1,40 @@
+{
+  "run": "a57f05448417",
+  "checks": [
+    {
+      "name": "admin_capacity_boundary_and_task_budget",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "three_real_auto_routes_constraints_plans_and_identical_artifacts",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "manual_isolation_conflict_rejected_before_lease",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "auto_cross_backend_queue_explanation_reservation_and_cancel",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "idempotent_auto_plan_is_immutable",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-c5e8e378cf374295b1ca8889559c2d0b",
+    "exe-a2c9c55278a94a909c0a07fe47e101e9",
+    "exe-8126792f27fa4fefb907771b1a82154a",
+    "exe-3e6ef0cf03884cc1bbb4ba411c94deb3",
+    "exe-53e2aa96e2db47e28319dfb03ef39886",
+    "exe-458190a7e18440678e79048658f69a88"
+  ],
+  "revision": "7b733dab57ac3998",
+  "passed": true
+}

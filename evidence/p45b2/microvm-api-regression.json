@@ -1,0 +1,96 @@
+{
+  "run": "8054760b3f8f",
+  "checks": [
+    {
+      "name": "capabilities_and_unknown_runtime_fail_closed",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "same_workload_and_artifact_bytes_across_backends",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "dedicated_guest_kernel_resources_and_egress_checks",
+      "passed": true,
+      "details": {
+        "kernel": "6.6.1199-0009-03_2.0.1",
+        "network_checks": {
+          "('192.168.12.215', 3000)": "ConnectionRefusedError",
+          "('1.1.1.1', 443)": "ConnectionRefusedError"
+        }
+      }
+    },
+    {
+      "name": "microvm_user_ownership_and_management_details_hidden",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "microvm_concurrent_idempotency",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "shared_capacity_microvm_cancel_unblocks_container",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "queued_microvm_cancel_does_not_create_instance",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "microvm_timeout_terminates_and_releases",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "microvm_sigkill_recovery_via_persistent_lease",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "ten_sequential_real_microvm_executions",
+      "passed": true,
+      "details": true
+    },
+    {
+      "name": "both_backends_released_no_managed_residue",
+      "passed": true,
+      "details": true
+    }
+  ],
+  "executions": [
+    "exe-ac069432847c418a8df0788fec3f3ff4",
+    "exe-655d2a7493ca4deaa4885d2d69d3ee09",
+    "exe-cca2a2b7d01d4903817038e0b781edc4",
+    "exe-0f4fdc4ab60c44edac7098a98c39f8ff",
+    "exe-6fd30b3c78934c2eb3fe8a8fa5c7e8c3",
+    "exe-77e9bed267a54e1297e64425ac591af8",
+    "exe-023f8975770d47e2b7ccce93bf512c01",
+    "exe-69bc2ab090a24a93a7ba34aa58180059",
+    "exe-4c07b650045b4f9e8020cb9dee523959",
+    "exe-4ac4bb6ef8f24f1ea7a7cd2b7e9ab7a3",
+    "exe-b92582ec6a4743a2915ff7f560fb2b42",
+    "exe-fd19bfdf66a2428a852e425c81432abb",
+    "exe-5bdeee5d770e4188869547c58600c797",
+    "exe-b9818e2b0ec24b10b5ed00e3d2feceb2",
+    "exe-97da621f94394b48a6b3cb70bb469968",
+    "exe-7bd5ff6ffc6246d09dfed717a2b3e83b",
+    "exe-e1c11feb4531421980140b443619042c",
+    "exe-842721de8530410dacd298a44fe0cfab",
+    "exe-1661a8aff7274019a6578aa420115423"
+  ],
+  "revision": "d34c656d07e28c85",
+  "guest_evidence": {
+    "kernel": "6.6.1199-0009-03_2.0.1",
+    "network_checks": {
+      "('192.168.12.215', 3000)": "ConnectionRefusedError",
+      "('1.1.1.1', 443)": "ConnectionRefusedError"
+    }
+  },
+  "passed": true
+}

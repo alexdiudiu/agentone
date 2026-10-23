@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "archive": "p6-9dcd0fe426732db4-source.tar.gz",
+  "sha256": "9dcd0fe426732db4ffb53ce7444e42d9780c007b74d038eba22df5a5b6de7696",
+  "files": 479,
+  "all_paths_safe": true,
+  "no_private_database_or_config": true,
+  "actual_provider_model_and_experience_credentials_absent": true,
+  "public_source_and_evidence_synchronized": true,
+  "application_images_unchanged": true
+}

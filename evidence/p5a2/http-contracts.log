@@ -1,0 +1,6 @@
+test_contract_and_publish_permission_boundaries (tests.test_product_api.ProductHTTP.test_contract_and_publish_permission_boundaries) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.496s
+
+OK

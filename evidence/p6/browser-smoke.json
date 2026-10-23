@@ -1,0 +1,26 @@
+{
+  "passed": true,
+  "date": "2026-10-23",
+  "entry": "http://192.168.12.215:18180/console",
+  "login": true,
+  "existing_publication": "pub-49e088974e6f438b8b120c5eaae9f7c8",
+  "workspace_revision": 11,
+  "successful_runs": 5,
+  "report_download_sha256": "884b26d482138c075679636cd47b7e12318f7d871019a3dd3dd1f2fcbba77455",
+  "matches_historical_result": true,
+  "desktop": {
+    "width": 1440,
+    "height": 1000,
+    "scrollWidth": 1425
+  },
+  "mobile": {
+    "width": 390,
+    "height": 844,
+    "scrollWidth": 375
+  },
+  "console_errors": 0,
+  "console_warnings": 0,
+  "screenshots_visually_checked": true,
+  "new_analysis_submitted": false,
+  "scope": "Post-reboot login, existing publication/state/report read and actual download; full new registration/publication/upload/model loop separately verified via dedicated-owner API."
+}

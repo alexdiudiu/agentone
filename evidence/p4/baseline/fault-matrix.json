@@ -1,0 +1,66 @@
+{
+  "checks": [
+    {
+      "runtime": "container",
+      "name": "lost_real_create_response_reconciles_same_instance_and_restart_cleans",
+      "passed": true
+    },
+    {
+      "runtime": "container",
+      "name": "real_job_cleanup_failure_holds_capacity_retry_preserves_success_and_artifacts",
+      "passed": true
+    },
+    {
+      "runtime": "container",
+      "name": "actual_missing_transport_fails_without_fallback_and_recovers",
+      "passed": true
+    },
+    {
+      "runtime": "container",
+      "name": "real_existing_instance_lease_expiry_terminates_and_releases",
+      "passed": true
+    },
+    {
+      "runtime": "microvm",
+      "name": "lost_real_create_response_reconciles_same_instance_and_restart_cleans",
+      "passed": true
+    },
+    {
+      "runtime": "microvm",
+      "name": "real_job_cleanup_failure_holds_capacity_retry_preserves_success_and_artifacts",
+      "passed": true
+    },
+    {
+      "runtime": "microvm",
+      "name": "actual_missing_transport_fails_without_fallback_and_recovers",
+      "passed": true
+    },
+    {
+      "runtime": "microvm",
+      "name": "real_existing_instance_lease_expiry_terminates_and_releases",
+      "passed": true
+    },
+    {
+      "runtime": "vm",
+      "name": "lost_real_create_response_reconciles_same_instance_and_restart_cleans",
+      "passed": true
+    },
+    {
+      "runtime": "vm",
+      "name": "real_job_cleanup_failure_holds_capacity_retry_preserves_success_and_artifacts",
+      "passed": true
+    },
+    {
+      "runtime": "vm",
+      "name": "actual_missing_transport_fails_without_fallback_and_recovers",
+      "passed": true
+    },
+    {
+      "runtime": "vm",
+      "name": "real_existing_instance_lease_expiry_terminates_and_releases",
+      "passed": true
+    }
+  ],
+  "scope": "real runtimes with isolated temporary ledgers; faults at controlled transport/response/cleanup boundaries",
+  "passed": true
+}

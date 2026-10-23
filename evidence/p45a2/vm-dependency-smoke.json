@@ -1,0 +1,25 @@
+{
+  "verified_sha256": "0dec3dacce1c617efa997be824d7e943d0fe27b0f3f26f5273d5362700d07696",
+  "files": 1557,
+  "unpacked_bytes": 50988569,
+  "profile": "langgraph-v1",
+  "abi": {
+    "python": [
+      3,
+      12
+    ],
+    "implementation": "CPython",
+    "machine": "x86_64",
+    "system": "Linux",
+    "libc": [
+      "glibc",
+      "2.39"
+    ]
+  },
+  "archive_bytes": 13626337,
+  "import_evidence": {
+    "langgraph": "1.2.16",
+    "origin": "/workspace/vendor/langgraph/graph/__init__.py"
+  },
+  "total_seconds": 50.63
+}

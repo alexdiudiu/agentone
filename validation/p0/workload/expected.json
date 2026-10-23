@@ -1,0 +1,5 @@
+{
+  "row_count": 5,
+  "total": "46.25",
+  "groups": {"compute": "32.50", "network": "3.75", "storage": "10.00"}
+}

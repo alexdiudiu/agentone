@@ -1,0 +1,7 @@
+................................../usr/local/lib/python3.12/zipfile/__init__.py:1624: UserWarning: Duplicate name: 'dup'
+  return self._open_to_write(zinfo, force_zip64=force_zip64)
+..............................
+----------------------------------------------------------------------
+Ran 64 tests in 1.475s
+
+OK

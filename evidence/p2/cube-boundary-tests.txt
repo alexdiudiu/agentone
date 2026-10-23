@@ -1,0 +1,7 @@
+test_binary_boundary_and_symlink_rejection (test_cube_remote.CubeBoundaryTests.test_binary_boundary_and_symlink_rejection) ... ok
+test_foreign_lease_does_not_delete_and_destroy_is_idempotent (test_cube_remote.CubeBoundaryTests.test_foreign_lease_does_not_delete_and_destroy_is_idempotent) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.075s
+
+OK

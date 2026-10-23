@@ -1,0 +1,9 @@
+{
+  "baseline_revision": "d34c656d07e28c85",
+  "final_revision": "4a2271586c73a718",
+  "patch": "Use bounded UTF-8 JSON across SDK/mailbox/model subprocess; keep model system instructions caller-owned. MCP/Memory/runtime policies unchanged",
+  "baseline_core_tests": 53,
+  "final_core_tests": 55,
+  "full_api_regressions_on_baseline": true,
+  "final_gate": "Full B2/B3/B4 real-model and MCP acceptance plus all core tests"
+}

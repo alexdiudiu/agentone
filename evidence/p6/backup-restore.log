@@ -1,0 +1,73 @@
+BACKUP COMPLETE
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/urllib/request.py", line 1344, in do_open
+    h.request(req.get_method(), req.selector, req.data, headers,
+  File "/usr/local/lib/python3.12/http/client.py", line 1358, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/usr/local/lib/python3.12/http/client.py", line 1404, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/usr/local/lib/python3.12/http/client.py", line 1353, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/usr/local/lib/python3.12/http/client.py", line 1113, in _send_output
+    self.send(msg)
+  File "/usr/local/lib/python3.12/http/client.py", line 1057, in send
+    self.connect()
+  File "/usr/local/lib/python3.12/http/client.py", line 1023, in connect
+    self.sock = self._create_connection(
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/socket.py", line 865, in create_connection
+    raise exceptions[0]
+  File "/usr/local/lib/python3.12/socket.py", line 850, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 111] Connection refused
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<string>", line 6, in <module>
+  File "<string>", line 5, in get
+  File "/usr/local/lib/python3.12/urllib/request.py", line 215, in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/urllib/request.py", line 515, in open
+    response = self._open(req, data)
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/urllib/request.py", line 532, in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/urllib/request.py", line 492, in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/urllib/request.py", line 1373, in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/urllib/request.py", line 1347, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 111] Connection refused>
+RESTORED API VERIFIED
+RESTORED AGENT CONTINUITY VERIFIED
+{
+  "passed": true,
+  "backup_directory": "/opt/agent-one-lab/backups/p6-full",
+  "recovery_directory": "/opt/agent-one-lab/recovery/p6-drill",
+  "files_verified": 835,
+  "logical_tables_equal_before_execution": 25,
+  "sqlite_quick_check": "ok",
+  "offline_docker_load": "passed",
+  "restored_api": {
+    "authenticated_api": true,
+    "historical_result_download": true,
+    "restored_runs": 1,
+    "workspace_revision": 2,
+    "report_sha256": "4014cddafe9257d5db65ada84bd984ac228816c4c191d30cb92829c060141153"
+  },
+  "restored_execution_id": "exe-c656a3626ef7407b998516a1b06a7f9e",
+  "restored_runs": 2,
+  "restored_previous_workspace_runs": 1,
+  "restored_previous_memory_runs": 1,
+  "production_workspace_revision_unchanged": 2,
+  "resources_released": true,
+  "rpo_snapshot_utc": "2026-10-23T02:18:06Z",
+  "elapsed_seconds": 26.7,
+  "scope": "application recovery on existing Docker/KVM/Cube host; not bare-metal or Cube database disaster recovery"
+}

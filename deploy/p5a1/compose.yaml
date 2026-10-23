@@ -1,0 +1,19 @@
+name: agentone-console-lab
+services:
+  console:
+    image: agentone-console-lab:p5b-1ea2a16fa3246cd1
+    build:
+      context: ../..
+      dockerfile: deploy/p5a1/Dockerfile
+    network_mode: host
+    read_only: true
+    user: '10001:10001'
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+    volumes:
+      - /etc/agent-one-lab/console.json:/run/secrets/console.json:ro
+      - /etc/agent-one-lab/users.json:/run/secrets/users.json:ro

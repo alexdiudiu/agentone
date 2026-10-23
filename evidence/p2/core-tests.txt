@@ -1,0 +1,18 @@
+test_lost_response_reconciles_without_second_create (test_cube_core.CubeCoreTests.test_lost_response_reconciles_without_second_create) ... ok
+test_microvm_backend_failure_does_not_fall_back_to_container (test_cube_core.CubeCoreTests.test_microvm_backend_failure_does_not_fall_back_to_container) ... ok
+test_resource_ledger_and_recovery_route_to_microvm (test_cube_core.CubeCoreTests.test_resource_ledger_and_recovery_route_to_microvm) ... ok
+test_template_drift_fails_before_create_and_foreign_not_deleted (test_cube_core.CubeCoreTests.test_template_drift_fails_before_create_and_foreign_not_deleted) ... ok
+test_uncertain_empty_create_holds_until_observed (test_cube_core.CubeCoreTests.test_uncertain_empty_create_holds_until_observed) ... ok
+test_admission_and_cleanup_failure_hold_capacity (test_provider_core.CoreTests.test_admission_and_cleanup_failure_hold_capacity) ... ok
+test_concurrent_idempotency_and_conflict (test_provider_core.CoreTests.test_concurrent_idempotency_and_conflict) ... ok
+test_expired_lease_aborts_job_and_releases_capacity (test_provider_core.CoreTests.test_expired_lease_aborts_job_and_releases_capacity) ... ok
+test_plan_is_pinned_and_cleanup_retry_does_not_overwrite_completed_job (test_provider_core.CoreTests.test_plan_is_pinned_and_cleanup_retry_does_not_overwrite_completed_job) ... ok
+test_queue_cancel_never_allocates_and_terminal_is_immutable (test_provider_core.CoreTests.test_queue_cancel_never_allocates_and_terminal_is_immutable) ... ok
+test_reject_ambiguous_and_escaping_paths (test_provider_core.CoreTests.test_reject_ambiguous_and_escaping_paths) ... ok
+test_restart_reconciliation_preserves_ledger (test_provider_core.CoreTests.test_restart_reconciliation_preserves_ledger) ... ok
+test_running_cancel_wins_over_uncommitted_success (test_provider_core.CoreTests.test_running_cancel_wins_over_uncommitted_success) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.178s
+
+OK

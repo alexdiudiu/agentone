@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/langchain-ai/docs",
+  "commit": "23152b1133e7759381661e93bcdca778101a80bc",
+  "path": "src/oss/langgraph/quickstart.mdx",
+  "url": "https://raw.githubusercontent.com/langchain-ai/docs/23152b1133e7759381661e93bcdca778101a80bc/src/oss/langgraph/quickstart.mdx",
+  "sha256": "506cdd9f7c09ddfed3dc0b01a06fba5c0b626d14e2d100811d47dde308d7616e",
+  "license_path": "LICENSE"
+}

@@ -1,0 +1,52 @@
+{
+  "stage": "P6",
+  "status": "passed",
+  "date": "2026-10-23",
+  "provider_version": "0.11.0",
+  "provider_revision": "c784517937ae158b",
+  "schema": 6,
+  "images": {
+    "api": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "worker": {
+      "tag": "agentone-provider-lab:c784517937ae158b",
+      "id": "sha256:2c2fdf0c7defd769f47b5ed509dba590d5b607d10ffda56cca7a642fbe34f7fa"
+    },
+    "console": {
+      "tag": "agentone-console-lab:p5b-1ea2a16fa3246cd1",
+      "id": "sha256:ed6a8614f2f0694966f00785f3f780a6ba6b5a4d0c61b23459a1cd1fb70d0a06"
+    }
+  },
+  "source_archive": "p6-9dcd0fe426732db4-source.tar.gz",
+  "source_sha256": "9dcd0fe426732db4ffb53ce7444e42d9780c007b74d038eba22df5a5b6de7696",
+  "archive_files": 479,
+  "server_release_directory": "/opt/agent-one-lab/releases",
+  "private_backup": "/opt/agent-one-lab/backups/p6-full",
+  "isolated_recovery": "/opt/agent-one-lab/recovery/p6-drill",
+  "evidence_directory": "evidence/p6",
+  "validation": {
+    "core_tests": 77,
+    "model_fault_injection_tests": 3,
+    "three_runtime_artifact_equality": true,
+    "worker_actual_process_crash_automatic_recovery": true,
+    "backup_files_verified": 835,
+    "restored_business_tables": 25,
+    "restored_real_agent_continuity": true,
+    "actual_os_reboot": true,
+    "post_reboot_real_agent_continuity": true,
+    "original_workspaces_unchanged": 5,
+    "browser_report_download": true,
+    "active_leases": 0,
+    "managed_instances": 0
+  },
+  "limits": [
+    "Single-host trusted-LAN MVP; shared experience identity.",
+    "Temporary post-reboot LAN outage; user confirmed recovery before verification. No unattended network-recovery claim.",
+    "Application restore on existing Docker/KVM/Cube host; no bare-metal, Cube database DR, off-host protection or production SLA.",
+    "User-selected CSV reference agent; external customer production agent requires separate acceptance."
+  ],
+  "sidecar_excluded_from_archive": true,
+  "private_data_excluded": true
+}

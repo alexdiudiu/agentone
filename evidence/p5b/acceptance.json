@@ -1,0 +1,70 @@
+{
+  "successes": [
+    {
+      "execution_id": "exe-e9f0b4945306473daaa0a39fe0e2ee70",
+      "runtime": "vm",
+      "runs": 1,
+      "rows": 3,
+      "amount_sum": "400",
+      "workspace_revision": 2,
+      "previous_memory_runs": null,
+      "local_tool_calls": 1,
+      "real_model_calls": 2,
+      "resources_released": true,
+      "report_sha256": "aed51de62416d9f978618d794e58a0a2795453ce9b9a08bcc7d1dc1816a185b4"
+    },
+    {
+      "execution_id": "exe-2194a01e6bc9415783dd5c4fd1597526",
+      "runtime": "microvm",
+      "runs": 2,
+      "rows": 4,
+      "amount_sum": "450",
+      "workspace_revision": 4,
+      "previous_memory_runs": 1,
+      "local_tool_calls": 1,
+      "real_model_calls": 2,
+      "resources_released": true,
+      "report_sha256": "661491f193cba7d81438fec6ec7be3079a073f7438086eae9d36e08697316c46"
+    },
+    {
+      "execution_id": "exe-13a25596227749cd9dc8a8a33e11d203",
+      "runtime": "vm",
+      "runs": 3,
+      "rows": 4,
+      "amount_sum": "450",
+      "workspace_revision": 7,
+      "previous_memory_runs": 2,
+      "local_tool_calls": 1,
+      "real_model_calls": 2,
+      "resources_released": true,
+      "report_sha256": "77295dbdd1cae8820fa88da4e88083a43e6245df977d755382d3ff2185742081"
+    }
+  ],
+  "checks": [
+    {
+      "invalid_csv": "FAILED",
+      "execution_id": "exe-e454fc9869f848958ca368dc962409b0",
+      "workspace_not_committed": true
+    },
+    {
+      "cancel": "CANCELED",
+      "execution_id": "exe-44ec33b9f6794806bb0548c3019c94af",
+      "workspace_not_committed": true,
+      "resources_released": true
+    },
+    {
+      "foreign_owner_read": "denied",
+      "workspace_write_without_grant": "denied"
+    }
+  ],
+  "product_id": "agent-1e1eba0ca3224d3fb78f35fb408d8fd4",
+  "version_id": "av-cd49170136b64e628b82c88f3924169c",
+  "source_sha256": "42da8289ec13e82d6cd9b7590db12bb277e37f5699620ddbeb416984c534da6a",
+  "publication_id": "pub-49e088974e6f438b8b120c5eaae9f7c8",
+  "microvm_revision_id": "srvrev-a46451da13c04d399f16754c7f94515e",
+  "same_workspace": "ws-644d0746e3ea4c10bc50f6e5c0fe6761",
+  "same_memory": "mem-e652e5968f8d4e57a2c33057e9355b2f",
+  "same_session": "session-fbc2bfd11f3646de99a6c23ea9905733",
+  "published_runtime": "vm",
+  "customer_production_code_tested": false
+}

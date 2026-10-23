@@ -1,0 +1,9 @@
+test_binary_roundtrip_and_path_rejection (test_adapter_remote.DockerBoundaryTests.test_binary_roundtrip_and_path_rejection) ... ok
+test_byo_native_dependency_load_and_mount_boundaries (test_adapter_remote.DockerBoundaryTests.test_byo_native_dependency_load_and_mount_boundaries) ... ok
+test_destroy_is_idempotent_and_ownership_enforced (test_adapter_remote.DockerBoundaryTests.test_destroy_is_idempotent_and_ownership_enforced) ... ok
+test_symlink_parent_and_oversize_rejected (test_adapter_remote.DockerBoundaryTests.test_symlink_parent_and_oversize_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 2.908s
+
+OK

@@ -1,0 +1,143 @@
+{
+  "utc_time": "2026-10-21T07:44:40.525843+00:00",
+  "host": "sonelu",
+  "kernel": "7.0.0-29-generic",
+  "python": "3.14.4",
+  "kvm_present": true,
+  "vm_tools": {
+    "virsh": null,
+    "qemu-system-x86_64": null,
+    "cloud-localds": null
+  },
+  "checks": {
+    "cpu": {
+      "command": [
+        "nproc"
+      ],
+      "exit_code": 0,
+      "stdout": "6",
+      "stderr": ""
+    },
+    "memory": {
+      "command": [
+        "free",
+        "-m"
+      ],
+      "exit_code": 0,
+      "stdout": "total        used        free      shared  buff/cache   available\nMem:           14841        2810        4455          10        7919       12030\nSwap:           4095           0        4095",
+      "stderr": ""
+    },
+    "disk": {
+      "command": [
+        "df",
+        "-h",
+        "/",
+        "/data/cubelet"
+      ],
+      "exit_code": 0,
+      "stdout": "Filesystem                                Size  Used Avail Use% Mounted on\n/dev/mapper/ubuntu--vg-ubuntu--lv          98G   18G   76G  19% /\n/dev/mapper/ubuntu--vg-cubesandbox--data  200G  4.6G  196G   3% /data/cubelet",
+      "stderr": ""
+    },
+    "mount": {
+      "command": [
+        "findmnt",
+        "/data/cubelet"
+      ],
+      "exit_code": 0,
+      "stdout": "TARGET        SOURCE                                   FSTYPE OPTIONS\n/data/cubelet /dev/mapper/ubuntu--vg-cubesandbox--data xfs    rw,relatime,inode64,logbufs=8,logbsize=32k,noquota",
+      "stderr": ""
+    },
+    "routes": {
+      "command": [
+        "ip",
+        "-4",
+        "route"
+      ],
+      "exit_code": 0,
+      "stdout": "default via 192.168.12.1 dev wlp1s0 proto dhcp src 192.168.12.215 metric 600 \n10.240.0.0/18 dev cube-dev proto kernel scope link src 10.240.0.1 \n172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown \n172.18.0.0/16 dev br-c212bb03ffbd proto kernel scope link src 172.18.0.1 \n172.19.0.0/16 dev br-51200af96391 proto kernel scope link src 172.19.0.1 \n192.168.12.0/23 dev wlp1s0 proto kernel scope link src 192.168.12.215 metric 600 \n192.168.12.1 dev wlp1s0 proto dhcp scope link src 192.168.12.215 metric 600",
+      "stderr": ""
+    },
+    "docker": {
+      "command": [
+        "docker",
+        "version",
+        "--format",
+        "{{.Server.Version}}"
+      ],
+      "exit_code": 0,
+      "stdout": "29.1.3",
+      "stderr": ""
+    },
+    "compose": {
+      "command": [
+        "docker",
+        "compose",
+        "version"
+      ],
+      "exit_code": 0,
+      "stdout": "Docker Compose version 2.40.3+ds1-0ubuntu1",
+      "stderr": ""
+    },
+    "cube_version": {
+      "command": [
+        "cubemastercli",
+        "version"
+      ],
+      "exit_code": 0,
+      "stdout": "cubemastercli v0.7.3 (4411c96ba8658a959de34693f54f4918db2a432f) built at 2026-10-12T08:20:32Z",
+      "stderr": ""
+    },
+    "cube_templates": {
+      "command": [
+        "cubemastercli",
+        "tpl",
+        "list"
+      ],
+      "exit_code": 0,
+      "stdout": "TEMPLATE_ID                     ALIAS               STATUS    BACKEND    JOB_ID                                  CREATED_AT              IMAGE_INFO\ntpl-89d2341fdf174a0bb6897b13    code-interpreter    READY                61494145-00bb-42f5-9220-562b45d5dc9b    2026-10-21T07:14:53Z    cube-sandbox-cn.tencentcloudcr.com/cube-sandbox/sandbox-code:latest@sha256:467494c38f3c335e42d590e23d5cbb00dc15c2627c9da4f7e7f3bd9f4ec18c5e",
+      "stderr": ""
+    },
+    "cube_health": {
+      "command": [
+        "/usr/local/services/cubetoolbox/scripts/one-click/quickcheck.sh"
+      ],
+      "exit_code": 0,
+      "stdout": "[quickcheck] role=control\n[quickcheck] cubemaster=127.0.0.1:8089\n[quickcheck] cubelet-egress-dump=http://127.0.0.1:9998/v1/policies/dump\n[quickcheck] cube-api-health=127.0.0.1:3000\n[quickcheck] cubeops-health=127.0.0.1:3010\n[quickcheck] check systemd units\n[quickcheck] check container runtime state\n[quickcheck] 1/4 check Cubelet embedded network runtime egress dump\n[quickcheck] 2/4 check cubemaster /notify/health\n[quickcheck] check cube-templatecenter /health\n[quickcheck] 3/5 check cube-api /health\n[quickcheck] 4/5 check cubeops /health\n[quickcheck] 5/5 check essential sockets and config\n[quickcheck] OK",
+      "stderr": ""
+    },
+    "vm_packages": {
+      "command": [
+        "dpkg-query",
+        "-W",
+        "qemu-system-x86",
+        "libvirt-daemon-system",
+        "cloud-image-utils"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "dpkg-query: no packages found matching qemu-system-x86\ndpkg-query: no packages found matching libvirt-daemon-system\ndpkg-query: no packages found matching cloud-image-utils"
+    },
+    "services": {
+      "command": [
+        "systemctl",
+        "list-units",
+        "cube-sandbox*",
+        "--no-pager",
+        "--plain",
+        "--full"
+      ],
+      "exit_code": 0,
+      "stdout": "UNIT                                        LOAD   ACTIVE SUB     DESCRIPTION\ncube-sandbox-coredns.service                loaded active running Cube Sandbox CoreDNS container\ncube-sandbox-cube-api.service               loaded active running Cube Sandbox Cube API\ncube-sandbox-cube-egress-net.service        loaded active exited  Cube Sandbox cube-egress host network rules (TPROXY + ip rule)\ncube-sandbox-cube-egress.service            loaded active running Cube Sandbox cube-egress (transparent MITM proxy)\ncube-sandbox-cube-lifecycle-manager.service loaded active running Cube Sandbox cube-lifecycle-manager container\ncube-sandbox-cube-proxy.service             loaded active running Cube Sandbox cube-proxy container\ncube-sandbox-cube-templatecenter.service    loaded active running Cube Sandbox CubeTemplateCenter\ncube-sandbox-cubelet.service                loaded active running Cube Sandbox Cubelet\ncube-sandbox-cubemaster.service             loaded active running Cube Sandbox CubeMaster\ncube-sandbox-cubeops.service                loaded active running Cube Sandbox CubeOps (admin/ops API)\ncube-sandbox-dns.service                    loaded active exited  Cube Sandbox host DNS routing\ncube-sandbox-minio.service                  loaded active running Cube Sandbox MinIO container\ncube-sandbox-mysql.service                  loaded active running Cube Sandbox MySQL container\ncube-sandbox-redis.service                  loaded active running Cube Sandbox Redis container\ncube-sandbox-webui.service                  loaded active running Cube Sandbox Web UI container\ncube-sandbox-control.target                 loaded active active  Cube Sandbox control-plane stack\n\nLegend: LOAD   → Reflects whether the unit definition was properly loaded.\n        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.\n        SUB    → The low-level unit activation state, values depend on unit type.\n\n16 loaded units listed. Pass --all to see loaded but inactive units, too.\nTo show all installed unit files use 'systemctl list-unit-files'.",
+      "stderr": ""
+    },
+    "listeners": {
+      "command": [
+        "ss",
+        "-lnt"
+      ],
+      "exit_code": 0,
+      "stdout": "State  Recv-Q Send-Q  Local Address:Port  Peer Address:Port\nLISTEN 0      511        10.240.0.1:8080       0.0.0.0:*   \nLISTEN 0      511        10.240.0.1:8080       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:6379       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:8090       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:7891       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:7890       0.0.0.0:*   \nLISTEN 0      4096   169.254.254.53:53         0.0.0.0:*   \nLISTEN 0      4096   192.168.12.215:9000       0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:443        0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:443        0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:443        0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:443        0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:443        0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:443        0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:80         0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:80         0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:80         0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:80         0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:80         0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:80         0.0.0.0:*   \nLISTEN 0      4096          0.0.0.0:22         0.0.0.0:*   \nLISTEN 0      4096          0.0.0.0:12088      0.0.0.0:*   \nLISTEN 0      4096          0.0.0.0:3000       0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:19090      0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:19090      0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:19090      0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:19090      0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:19090      0.0.0.0:*   \nLISTEN 0      511           0.0.0.0:19090      0.0.0.0:*   \nLISTEN 0      4096    127.0.0.53%lo:53         0.0.0.0:*   \nLISTEN 0      4096       127.0.0.54:53         0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:3306       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:9001       0.0.0.0:*   \nLISTEN 0      511         127.0.0.1:9091       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:9090       0.0.0.0:*   \nLISTEN 0      511    192.168.12.215:8082       0.0.0.0:*   \nLISTEN 0      511        10.240.0.1:8443       0.0.0.0:*   \nLISTEN 0      511        10.240.0.1:8443       0.0.0.0:*   \nLISTEN 0      4096        127.0.0.1:33851      0.0.0.0:*   \nLISTEN 0      4096                *:9998             *:*   \nLISTEN 0      4096                *:9999             *:*   \nLISTEN 0      4096                *:9966             *:*   \nLISTEN 0      4096             [::]:22            [::]:*   \nLISTEN 0      4096             [::]:12088         [::]:*   \nLISTEN 0      4096                *:3010             *:*   \nLISTEN 0      4096                *:5201             *:*   \nLISTEN 0      4096                *:8083             *:*   \nLISTEN 0      4096                *:8089             *:*   \nLISTEN 0      4096                *:6868             *:*",
+      "stderr": ""
+    }
+  }
+}
