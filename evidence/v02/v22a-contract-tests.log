@@ -1,0 +1,18 @@
+test_attachments_require_same_snapshot_and_safe_unique_names (tests.test_conversation_protocol.ConversationProtocol.test_attachments_require_same_snapshot_and_safe_unique_names) ... ok
+test_contract_constants_match_frozen_budget (tests.test_conversation_protocol.ConversationProtocol.test_contract_constants_match_frozen_budget) ... ok
+test_detached_context_and_output_prevent_post_validation_mutation (tests.test_conversation_protocol.ConversationProtocol.test_detached_context_and_output_prevent_post_validation_mutation) ... ok
+test_examples_use_the_live_contract (tests.test_conversation_protocol.ConversationProtocol.test_examples_use_the_live_contract) ... ok
+test_first_and_third_turn_history_and_checkpoint (tests.test_conversation_protocol.ConversationProtocol.test_first_and_third_turn_history_and_checkpoint) ... ok
+test_history_budget_and_turn_cap_never_silently_clip (tests.test_conversation_protocol.ConversationProtocol.test_history_budget_and_turn_cap_never_silently_clip) ... ok
+test_history_cannot_forge_tools_or_incomplete_turns (tests.test_conversation_protocol.ConversationProtocol.test_history_cannot_forge_tools_or_incomplete_turns) ... ok
+test_input_utf8_limit_is_bytes_and_errors_do_not_echo_content (tests.test_conversation_protocol.ConversationProtocol.test_input_utf8_limit_is_bytes_and_errors_do_not_echo_content) ... ok
+test_json_input_is_object_bounded_and_mode_fixed (tests.test_conversation_protocol.ConversationProtocol.test_json_input_is_object_bounded_and_mode_fixed) ... ok
+test_non_json_duplicates_nonfinite_depth_and_wire_budget_rejected (tests.test_conversation_protocol.ConversationProtocol.test_non_json_duplicates_nonfinite_depth_and_wire_budget_rejected) ... ok
+test_output_limits_checkpoint_and_commit_paths (tests.test_conversation_protocol.ConversationProtocol.test_output_limits_checkpoint_and_commit_paths) ... ok
+test_snapshot_and_workspace_references_are_strict (tests.test_conversation_protocol.ConversationProtocol.test_snapshot_and_workspace_references_are_strict) ... ok
+test_unfinished_turn_or_client_history_rejected (tests.test_conversation_protocol.ConversationProtocol.test_unfinished_turn_or_client_history_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.005s
+
+OK

@@ -4,11 +4,12 @@
   "turn_id": "turn-example",
   "publication_id": "pub-example",
   "snapshot": {
-    "agent_version": "sha256:example",
+    "agent_version": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "prompt_mode": "external",
     "system": "你是严谨的数据分析助手。",
     "loop": "byo",
-    "runtime_kind": "vm"
+    "runtime_kind": "vm",
+    "input_mode": "text"
   },
   "input": {
     "text": "与刚才的结果比较。"
@@ -16,7 +17,9 @@
   "history": [
     {
       "role": "user",
-      "content": "统计 data.csv 的金额。"
+      "content": {
+        "text": "统计 data.csv 的金额。"
+      }
     },
     {
       "role": "assistant",
@@ -24,7 +27,7 @@
       "artifacts": [
         {
           "name": "report.md",
-          "sha256": "example"
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         }
       ]
     }
@@ -32,8 +35,15 @@
   "attachments": [
     {
       "name": "data.csv",
-      "workspace_revision": 1
+      "workspace_revision": 1,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     }
   ],
-  "checkpoint": null
+  "checkpoint": null,
+  "execution_id": "exe-example",
+  "workspace": {
+    "id": "ws-example",
+    "path": "/workspace/data",
+    "revision": 1
+  }
 }
