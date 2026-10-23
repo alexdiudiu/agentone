@@ -82,6 +82,9 @@ class Store:
             from .products import SCHEMA as PRODUCT_SCHEMA
             con.executescript(PRODUCT_SCHEMA)
             con.execute('INSERT OR IGNORE INTO schema_version VALUES(6)')
+            from .conversations import SCHEMA as CONVERSATION_SCHEMA
+            con.executescript(CONVERSATION_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(7)')
             con.commit()
 
     def seed_users(self, entries):

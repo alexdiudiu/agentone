@@ -1,21 +1,28 @@
 {
   "date": "2026-10-23",
-  "stage": "V2-0/V2-1 local acceptance complete; V2-2A contract complete, V2-2 execution not wired",
+  "stage": "V2-2B ledger local acceptance complete; V2-2C guest/API/UI and server deployment pending",
   "identity_tests_passed": 14,
   "prototype_build_passed": true,
   "prototype_browser_smoke_passed": true,
   "real_backend_or_model_multi_turn_acceptance": false,
-  "existing_baseline_files_unchanged": 478,
+  "existing_baseline_files_unchanged": 481,
   "baseline_file_changes": [
-    ".dockerignore"
+    ".dockerignore",
+    "README.md",
+    "provider/agent_domain.py",
+    "provider/db.py",
+    "provider/products.py"
   ],
-  "change_reason": "Docker context excludes independent prototype and release copies",
-  "existing_provider_console_and_runtime_files_unchanged": true,
+  "change_reason": "Explicit v2 protocol registration, v1 routing guards, shared publication quota and additive schema7; Docker context exclusions retained",
+  "existing_provider_console_and_runtime_files_unchanged": false,
   "server_operations": 0,
   "new_doc_links_checked": 9,
   "resource_tests_passed": 10,
   "conversation_contract_tests_passed": 13,
-  "targeted_tests_passed": 37,
+  "targeted_tests_passed": 124,
   "v21_browser_smoke_passed": true,
-  "v2_contract_module_added_not_wired": true
+  "v2_contract_module_added_not_wired": true,
+  "conversation_ledger_tests_passed": 23,
+  "local_schema": 7,
+  "server_schema_last_verified": 6
 }

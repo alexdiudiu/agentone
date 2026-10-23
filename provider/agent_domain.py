@@ -100,7 +100,8 @@ class AgentDomain:
     def version(self, owner, asset, source_b64, sha256, protocol, dependency_profile="stdlib-v1"):
         from .dependencies import profile
         dependency = profile(dependency_profile)
-        if protocol != PROTOCOL:
+        from .conversation_protocol import PROTOCOL as CONVERSATION_PROTOCOL
+        if protocol not in (PROTOCOL, CONVERSATION_PROTOCOL):
             raise ValueError('Unsupported Agent protocol')
         if len(source_b64) > 40000:
             raise Quota('Agent source exceeds 30000 bytes')
@@ -219,6 +220,8 @@ class AgentDomain:
         with self.store.tx() as con:
             service = self.owned(con, 'agent_service_revisions', revision, owner)
             version = self.owned(con, 'agent_versions', service['version_id'], owner)
+            if version['protocol'] != PROTOCOL:
+                raise ValueError('Conversation versions require the v2 turn path')
             config = json.loads(service['config_json'])
             request = {**config, 'task_kind': 'byo_agent', 'startup_delay_seconds': 0,
                        'product_execution_ref': '', 'input': input_value,
@@ -256,8 +259,12 @@ class AgentDomain:
         enforce_execution(execution)
         request = json.loads(execution['request_json'])
         refs = request['_agent']
+        if refs.get('protocol') != PROTOCOL:
+            raise ValueError('Conversation execution requires the v2 Runner')
         with self.store.tx() as con:
             version = self.owned(con, 'agent_versions', refs['version_id'], execution['user_id'])
+            if version['protocol'] != PROTOCOL:
+                raise ValueError('Stored version requires the v2 Runner')
             dependency = self.version_dependency(con, version['id'])
             if refs.get('dependency_profile','stdlib-v1') != dependency['dependency_profile'] or refs.get('dependency_sha256') != dependency['dependency_sha256']:
                 raise ValueError('Execution dependency binding mismatch')

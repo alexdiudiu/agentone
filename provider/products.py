@@ -82,12 +82,21 @@ class Products:
 
     def list(self, owner):
         with self.store.tx() as con:
-            return [self.product(con, owner, x[0]) for x in con.execute('SELECT id FROM agent_products WHERE owner=? ORDER BY created_at DESC', (owner,)).fetchall()]
+            return [self.product(con, owner, x[0]) for x in con.execute('SELECT p.id FROM agent_products p JOIN agent_versions v ON v.id=p.version_id WHERE p.owner=? AND v.protocol=? ORDER BY p.created_at DESC', (owner, PROTOCOL)).fetchall()]
+
+    @staticmethod
+    def publication_quota(con, owner):
+        count = con.execute('SELECT (SELECT count(*) FROM product_publications WHERE owner=?) + (SELECT count(*) FROM conversation_publications WHERE owner=?)', (owner, owner)).fetchone()[0]
+        if count >= 8:
+            raise Quota('Owner publication quota exceeded')
 
     def publish(self, owner, ref, payload, key):
         def action(con):
             product = self.product(con, owner, ref)
-            AgentDomain.quota(con, 'product_publications', owner, 8)
+            version = AgentDomain.owned(con, 'agent_versions', product['version_id'], owner)
+            if version['protocol'] != PROTOCOL:
+                raise ValueError('Conversation versions require v2 publishing')
+            self.publication_quota(con, owner)
             view = TransactionStore(con)
             domain = AgentDomain(view)
             workspace = domain.workspace(owner, product['name'])
