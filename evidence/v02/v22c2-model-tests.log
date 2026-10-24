@@ -1,0 +1,18 @@
+test_combined_budget_and_model_quota (tests.test_model_v2.Gateway.test_combined_budget_and_model_quota) ... ok
+test_guest_cannot_select_protocol_or_namespace (tests.test_model_v2.Gateway.test_guest_cannot_select_protocol_or_namespace) ... ok
+test_large_response_and_idempotency (tests.test_model_v2.Gateway.test_large_response_and_idempotency) ... ok
+test_mcp_budget_and_cross_kind_sequence (tests.test_model_v2.Gateway.test_mcp_budget_and_cross_kind_sequence) ... ok
+test_revocation_blocks_cached_private_result (tests.test_model_v2.Gateway.test_revocation_blocks_cached_private_result) ... ok
+test_supplier_invalid_response_is_sanitized (tests.test_model_v2.Gateway.test_supplier_invalid_response_is_sanitized) ... ok
+test_unknown_never_reissued_or_overtaken (tests.test_model_v2.Gateway.test_unknown_never_reissued_or_overtaken) ... ok
+test_catalog_and_hidden_reasoning_rejected (tests.test_model_v2.Protocol.test_catalog_and_hidden_reasoning_rejected) ... ok
+test_duplicate_nonfinite_depth_and_unknown_fields (tests.test_model_v2.Protocol.test_duplicate_nonfinite_depth_and_unknown_fields) ... ok
+test_large_request_and_utf8_boundary (tests.test_model_v2.Protocol.test_large_request_and_utf8_boundary) ... ok
+test_message_count_and_schema (tests.test_model_v2.Protocol.test_message_count_and_schema) ... ok
+test_response_validation_and_no_supplier_metadata (tests.test_model_v2.Protocol.test_response_validation_and_no_supplier_metadata) ... ok
+test_tool_pairing_and_safe_arguments (tests.test_model_v2.Protocol.test_tool_pairing_and_safe_arguments) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.284s
+
+OK

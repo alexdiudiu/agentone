@@ -1,0 +1,64 @@
+test_cancel_during_dispatch_and_expiry (tests.test_external_capabilities_core.ExternalTests.test_cancel_during_dispatch_and_expiry) ... ok
+test_failure_timeout_interrupt_audit_omit_payload (tests.test_external_capabilities_core.ExternalTests.test_failure_timeout_interrupt_audit_omit_payload) ... ok
+test_guest_sdk_utf8_mailbox_roundtrip_near_limit (tests.test_external_capabilities_core.ExternalTests.test_guest_sdk_utf8_mailbox_roundtrip_near_limit) ... ok
+test_model_connection_revocation_blocks_dispatch_and_cached_result (tests.test_external_capabilities_core.ExternalTests.test_model_connection_revocation_blocks_dispatch_and_cached_result) ... ok
+test_model_request_uses_bounded_utf8_without_reescaping (tests.test_external_capabilities_core.ExternalTests.test_model_request_uses_bounded_utf8_without_reescaping) ... ok
+test_pending_unknown_is_never_reissued (tests.test_external_capabilities_core.ExternalTests.test_pending_unknown_is_never_reissued) ... ok
+test_revoke_before_and_during_dispatch_discards_result (tests.test_external_capabilities_core.ExternalTests.test_revoke_before_and_during_dispatch_discards_result) ... ok
+test_scope_allowlist_cache_and_cross_kind_sequence (tests.test_external_capabilities_core.ExternalTests.test_scope_allowlist_cache_and_cross_kind_sequence) ... ok
+test_session_scope_busy_closed_retry_and_workspace_mismatch (tests.test_external_capabilities_core.ExternalTests.test_session_scope_busy_closed_retry_and_workspace_mismatch) ... ok
+test_strict_fields_schema_binding_and_model_quota (tests.test_external_capabilities_core.ExternalTests.test_strict_fields_schema_binding_and_model_quota) ... ok
+test_atomic_put_replay_conflict_and_metadata_only_audit (tests.test_capabilities_core.CapabilityTests.test_atomic_put_replay_conflict_and_metadata_only_audit) ... ok
+test_cancel_expiry_wronglease_terminal_and_prior_write_semantics (tests.test_capabilities_core.CapabilityTests.test_cancel_expiry_wronglease_terminal_and_prior_write_semantics) ... ok
+test_mailbox_fixed_snippets_bounds_links_and_atomic_response (tests.test_capabilities_core.CapabilityTests.test_mailbox_fixed_snippets_bounds_links_and_atomic_response) ... ok
+test_owner_immutable_binding_and_legacy_context (tests.test_capabilities_core.CapabilityTests.test_owner_immutable_binding_and_legacy_context) ... ok
+test_readonly_and_binding_drift (tests.test_capabilities_core.CapabilityTests.test_readonly_and_binding_drift) ... ok
+test_request_and_resource_limits (tests.test_capabilities_core.CapabilityTests.test_request_and_resource_limits) ... ok
+test_revoke_and_delete_reject_cached_read_and_scrub (tests.test_capabilities_core.CapabilityTests.test_revoke_and_delete_reject_cached_read_and_scrub) ... ok
+test_transaction_failure_rolls_back_write_and_ledger (tests.test_capabilities_core.CapabilityTests.test_transaction_failure_rolls_back_write_and_ledger) ... ok
+test_guest_runner_syntax_and_contract_metadata_are_strict (tests.test_conversation_execution.ConversationExecution.test_guest_runner_syntax_and_contract_metadata_are_strict) ... ok
+test_large_context_chunks_and_checksum_rejection (tests.test_conversation_execution.ConversationExecution.test_large_context_chunks_and_checksum_rejection) ... ok
+test_prepare_checks_source_snapshot_and_owner_before_transfer (tests.test_conversation_execution.ConversationExecution.test_prepare_checks_source_snapshot_and_owner_before_transfer) ... ok
+test_worker_three_turn_dispatch_and_source_transfer (tests.test_conversation_execution.ConversationExecution.test_worker_three_turn_dispatch_and_source_transfer) ... ok
+test_wrong_output_protocol_fails_and_releases_without_assistant (tests.test_conversation_execution.ConversationExecution.test_wrong_output_protocol_fails_and_releases_without_assistant) ... Execution failed: exe-da0af5d0cf374f1080fa256320172ecb
+Traceback (most recent call last):
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/worker.py", line 236, in run_one
+    if not self.agent_complete(execution, container, adapter, output):
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/worker.py", line 126, in agent_complete
+    payload = validate_output(decode(raw, OUTPUT_BYTES))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/conversation_protocol.py", line 197, in validate_output
+    fail('Unsupported conversation protocol')
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/conversation_protocol.py", line 17, in fail
+    raise ContractError(reason)
+provider.conversation_protocol.ContractError: Unsupported conversation protocol
+ok
+test_admin_content_scope_and_lists (tests.test_conversation_api.ConversationHTTP.test_admin_content_scope_and_lists) ... ok
+test_attempt_limit_is_explicit_and_retries_remain_confirmable (tests.test_conversation_api.ConversationHTTP.test_attempt_limit_is_explicit_and_retries_remain_confirmable) ... ok
+test_csv_scoped_bytes_replay_and_busy (tests.test_conversation_api.ConversationHTTP.test_csv_scoped_bytes_replay_and_busy) ... ok
+test_messages_paginate_without_dropping_or_duplicating_rows (tests.test_conversation_api.ConversationHTTP.test_messages_paginate_without_dropping_or_duplicating_rows) ... ok
+test_offline_lifecycle_has_cas_and_persistent_receipt (tests.test_conversation_api.ConversationHTTP.test_offline_lifecycle_has_cas_and_persistent_receipt) ... ok
+test_queued_cancel_is_idempotent_and_isolated (tests.test_conversation_api.ConversationHTTP.test_queued_cancel_is_idempotent_and_isolated) ... ok
+test_registration_contract_and_creation_replay (tests.test_conversation_api.ConversationHTTP.test_registration_contract_and_creation_replay) ... ok
+test_runtime_limits_are_truthful (tests.test_conversation_api.ConversationHTTP.test_runtime_limits_are_truthful) ... ok
+test_success_poll_and_artifact_download_without_private_logs (tests.test_conversation_api.ConversationHTTP.test_success_poll_and_artifact_download_without_private_logs) ... ok
+test_turn_idempotency_busy_and_client_history_rejection (tests.test_conversation_api.ConversationHTTP.test_turn_idempotency_busy_and_client_history_rejection) ... ok
+test_attachments_require_same_snapshot_and_safe_unique_names (tests.test_conversation_protocol.ConversationProtocol.test_attachments_require_same_snapshot_and_safe_unique_names) ... ok
+test_contract_constants_match_frozen_budget (tests.test_conversation_protocol.ConversationProtocol.test_contract_constants_match_frozen_budget) ... ok
+test_detached_context_and_output_prevent_post_validation_mutation (tests.test_conversation_protocol.ConversationProtocol.test_detached_context_and_output_prevent_post_validation_mutation) ... ok
+test_examples_use_the_live_contract (tests.test_conversation_protocol.ConversationProtocol.test_examples_use_the_live_contract) ... ok
+test_first_and_third_turn_history_and_checkpoint (tests.test_conversation_protocol.ConversationProtocol.test_first_and_third_turn_history_and_checkpoint) ... ok
+test_history_budget_and_turn_cap_never_silently_clip (tests.test_conversation_protocol.ConversationProtocol.test_history_budget_and_turn_cap_never_silently_clip) ... ok
+test_history_cannot_forge_tools_or_incomplete_turns (tests.test_conversation_protocol.ConversationProtocol.test_history_cannot_forge_tools_or_incomplete_turns) ... ok
+test_input_utf8_limit_is_bytes_and_errors_do_not_echo_content (tests.test_conversation_protocol.ConversationProtocol.test_input_utf8_limit_is_bytes_and_errors_do_not_echo_content) ... ok
+test_json_input_is_object_bounded_and_mode_fixed (tests.test_conversation_protocol.ConversationProtocol.test_json_input_is_object_bounded_and_mode_fixed) ... ok
+test_non_json_duplicates_nonfinite_depth_and_wire_budget_rejected (tests.test_conversation_protocol.ConversationProtocol.test_non_json_duplicates_nonfinite_depth_and_wire_budget_rejected) ... ok
+test_output_limits_checkpoint_and_commit_paths (tests.test_conversation_protocol.ConversationProtocol.test_output_limits_checkpoint_and_commit_paths) ... ok
+test_snapshot_and_workspace_references_are_strict (tests.test_conversation_protocol.ConversationProtocol.test_snapshot_and_workspace_references_are_strict) ... ok
+test_unfinished_turn_or_client_history_rejected (tests.test_conversation_protocol.ConversationProtocol.test_unfinished_turn_or_client_history_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 46 tests in 2.243s
+
+OK

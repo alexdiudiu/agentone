@@ -51,6 +51,10 @@ class ExternalCapabilities:
         from .container_trust import enforce_execution
         enforce_execution(dict(execution))
         refs=json.loads(execution['request_json']).get('_agent',{})
+        if refs.get('protocol')=='agentone-conversation-v2':
+            from .products import require, Denied
+            try:require(con,execution['user_id'],'invoke')
+            except Denied:return 'INVOCATION_REVOKED',None
         binding=self.binding(con,refs.get('service_revision_id'),kind)
         if not binding or binding!=refs.get(kind+'_binding'):raise ValueError('Execution capability binding mismatch')
         service=AgentDomain.owned(con,'agent_service_revisions',refs['service_revision_id'],execution['user_id'])
@@ -64,16 +68,21 @@ class ExternalCapabilities:
         return None,binding
 
     def call(self,eid,lid,request,check=lambda:None):
+        from .capability_limits import limits
+        policy=limits(self.store,eid)
         if not isinstance(request,dict):raise ValueError('Invalid capability request')
         seq,op=request.get('seq'),request.get('op');kind='mcp' if op in ('mcp.list','mcp.call') else 'model' if op=='model.call' else None
-        if kind is None or type(seq) is not int or not 1<=seq<=16:raise ValueError('Invalid capability operation/sequence')
+        if kind is None or type(seq) is not int or not 1<=seq<=policy.calls:raise ValueError('Invalid capability operation/sequence')
         expected={'seq','op'} if op=='mcp.list' else {'seq','op','tool','arguments'} if op=='mcp.call' else {'seq','op','messages','tools'}
         if not expected<=set(request) or set(request)-expected-({'system'} if kind=='model' else set()):raise ValueError('Invalid capability request fields')
         if op=='mcp.call':arguments(request['tool'],request['arguments'])
         if kind=='model':
-            from .model_backend import validate
+            if policy.version==2:
+                from .model_protocol_v2 import validate
+            else:
+                from .model_backend import validate
             validate(request)
-        raw=packed(request,4096);digest=hashlib.sha256(raw.encode()).hexdigest()
+        raw=packed(request,policy.request if kind=='model' else 4096);digest=hashlib.sha256(raw.encode()).hexdigest()
         with self.store.tx() as con:
             denial,binding=self.authorize(con,eid,lid,kind)
             if denial=='EXECUTION_INACTIVE':raise Conflict('Execution no longer authorized')
@@ -84,8 +93,17 @@ class ExternalCapabilities:
                 if denial:return {'seq':seq,'ok':False,'error':denial}
                 return json.loads(old['response_json']) if old['status']!='PENDING' else {'seq':seq,'ok':False,'error':'RESULT_UNKNOWN'}
             if seq!=last_sequence(con,eid)+1:raise Conflict('Capability sequence must be contiguous')
-            if kind=='model' and con.execute("SELECT count(*) FROM external_calls WHERE execution_id=? AND kind='model'",(eid,)).fetchone()[0]>=4:denial=denial or 'MODEL_CALL_QUOTA'
-            if op=='mcp.call' and request['tool'] not in binding['tools']:denial=denial or 'TOOL_NOT_ALLOWED'
+            if policy.version==2 and con.execute("SELECT 1 FROM external_calls WHERE execution_id=? AND status='PENDING'",(eid,)).fetchone():raise Conflict('Previous capability result is unresolved')
+            if kind=='model' and policy.version==2:
+                refs=json.loads(con.execute('SELECT request_json FROM infra_executions WHERE id=?',(eid,)).fetchone()[0])['_agent']
+                for tool in request['tools']:
+                    name=tool['name']
+                    if name=='runtime_info' and 'runtime_info' not in refs.get('mcp_binding',{}).get('tools',[]):raise ValueError('Model tool not allowed by publication')
+                    operation={'memory_get':'get','memory_put':'put'}.get(name)
+                    if operation and operation not in refs.get('memory_binding',{}).get('operations',[]):raise ValueError('Model tool not allowed by publication')
+            if policy.version==2 and kind=='mcp' and con.execute("SELECT count(*) FROM external_calls WHERE execution_id=? AND kind='mcp'",(eid,)).fetchone()[0]>=8:denial=denial or 'TOOL_CALL_QUOTA'
+            if kind=='model' and con.execute("SELECT count(*) FROM external_calls WHERE execution_id=? AND kind='model'",(eid,)).fetchone()[0]>=policy.models:denial=denial or 'MODEL_CALL_QUOTA'
+            if op=='mcp.call' and not denial and request['tool'] not in binding['tools']:denial=denial or 'TOOL_NOT_ALLOWED'
             con.execute("INSERT INTO external_calls VALUES(?,?,?,?,'PENDING','',0,?)",(eid,seq,kind,digest,time.time()))
         started=time.monotonic();response={'seq':seq,'ok':False,'error':denial} if denial else None
         interrupt=None
@@ -93,11 +111,19 @@ class ExternalCapabilities:
             try:
                 check()
                 from .mcp_backend import invoke as mcp_invoke
-                from .model_backend import invoke as model_invoke
+                if policy.version==2:
+                    from .model_backend_v2 import invoke as model_invoke
+                else:
+                    from .model_backend import invoke as model_invoke
                 data=(self.backend or (mcp_invoke if kind=='mcp' else model_invoke))(request,check)
                 if op=='mcp.list':data['tools']=[x for x in data['tools'] if x['name'] in binding['tools']]
-                response={'seq':seq,'ok':True,**data}
-                packed(response,4096)
+                if policy.version==2:
+                    if kind=='model':
+                        from .model_protocol_v2 import validate_result
+                        data=validate_result(data,[tool['name'] for tool in request['tools']])
+                    else:packed(data,2048)
+                response=({**data,'seq':seq,'ok':True} if policy.version==2 else {'seq':seq,'ok':True,**data})
+                packed(response,policy.response)
             except Exception as error:
                 from .dependencies import ProvisionAbort
                 if isinstance(error,ProvisionAbort):interrupt=error
@@ -107,7 +133,7 @@ class ExternalCapabilities:
             if current:response={'seq':seq,'ok':False,'error':current}
             status='OK' if response['ok'] else response['error']
             ms=round((time.monotonic()-started)*1000)
-            con.execute('UPDATE external_calls SET status=?,response_json=?,duration_ms=? WHERE execution_id=? AND seq=?',(status,packed(response,4096),ms,eid,seq))
+            con.execute('UPDATE external_calls SET status=?,response_json=?,duration_ms=? WHERE execution_id=? AND seq=?',(status,packed(response,policy.response),ms,eid,seq))
             metadata={'seq':seq,'capability':kind,'op':op,'status':status,'duration_ms':ms}
             if op=='mcp.call':metadata['tool']=request['tool']
             if response['ok']:

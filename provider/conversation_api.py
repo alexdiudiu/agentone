@@ -97,7 +97,8 @@ def make_router(store, authenticate):
     def capabilities(who=Depends(authenticate)):
         return {'protocol': PROTOCOL, 'conversation_supported': True, 'loop': 'byo',
                 'guest_context_bytes': 131072, 'guest_output_bytes': 32768,
-                'model_transport': 'legacy-bounded-pending-v2-channel', 'capability_request_bytes': 4096,
+                'model_transport': 'conversation-v2', 'capability_request_bytes': 65536,
+                'capability_response_bytes': 16384, 'capability_calls': 24, 'model_calls': 6,
                 'successful_turns': 12, 'turn_attempts': 64}
 
     @router.post('/products', status_code=201)

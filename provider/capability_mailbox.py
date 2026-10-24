@@ -25,18 +25,41 @@ finally: os.close(fd)
 """
 
 
+READ_V2 = """import os,stat,base64
+fd=os.open('/workspace',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+try:
+ try: src=os.open('capability-request.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+ except FileNotFoundError: print('null')
+ else:
+  with os.fdopen(src,'rb') as stream:
+   assert stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+   raw=stream.read(65537); assert len(raw)<=65536
+  print(base64.b64encode(raw).decode())
+finally: os.close(fd)
+"""
+WRITE_V2 = WRITE.replace('4096','16384')
+
+
 class Mailbox:
     def __init__(self, store, execution, lease, instance):
         from .capabilities import Capabilities
+        from .capability_limits import limits
+        self.policy=limits(store,execution['id'])
+        self.read=READ_V2 if self.policy.version==2 else READ
+        self.write=WRITE_V2 if self.policy.version==2 else WRITE
         self.capabilities = Capabilities(store)
         self.execution, self.lease, self.instance = execution, lease, instance
         self.last = None
 
     def poll(self, check=lambda: None):
-        result = self.instance.exec_run(['python3', '-I', '-c', READ])
-        if result.exit_code or len(result.output) > 8192:
+        result = self.instance.exec_run(['python3', '-I', '-c', self.read])
+        if result.exit_code or len(result.output) > (90000 if self.policy.version==2 else 8192):
             raise ValueError('Capability mailbox read rejected')
-        request = json.loads(result.output)
+        if self.policy.version==2:
+            from .model_protocol_v2 import decode
+            request=None if result.output.strip()==b'null' else decode(base64.b64decode(result.output.strip(),validate=True),self.policy.request)
+        else:
+            request = json.loads(result.output)
         if request is None:
             return
         # Same immutable file remains until the client publishes the next request.
@@ -50,7 +73,8 @@ class Mailbox:
         else:
             response = self.capabilities.call(self.execution['id'], self.lease['id'], request)
         data = json.dumps(response, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
-        result = self.instance.exec_run(['python3', '-I', '-c', WRITE, base64.b64encode(data).decode()])
+        if len(data)>self.policy.response:raise ValueError('Capability response exceeds version limit')
+        result = self.instance.exec_run(['python3', '-I', '-c', self.write, base64.b64encode(data).decode()])
         if result.exit_code:
             raise ValueError('Capability mailbox response failed')
         self.last = canonical

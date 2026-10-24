@@ -81,10 +81,12 @@ class Capabilities:
 
     def call(self, execution_id, lease_id, request):
         """Commit operation + replay result atomically. Raise on hostile transport framing."""
+        from .capability_limits import limits
+        policy = limits(self.store, execution_id)
         if not isinstance(request, dict) or set(request) - {'seq', 'op', 'key', 'value'} or not {'seq', 'op', 'key'} <= set(request):
             raise ValueError('Invalid capability fields')
         seq, op, key = request['seq'], request['op'], request['key']
-        if type(seq) is not int or not 1 <= seq <= 16:
+        if type(seq) is not int or not 1 <= seq <= policy.calls:
             raise ValueError('Capability sequence exceeds limit')
         if not isinstance(op, str) or op not in OPERATIONS:
             raise ValueError('Unknown capability operation')
@@ -103,6 +105,9 @@ class Capabilities:
             from .container_trust import enforce_execution
             enforce_execution(dict(execution))
             refs = json.loads(execution['request_json']).get('_agent', {})
+            if policy.version==2:
+                from .products import require
+                require(con,execution['user_id'],'invoke')
             binding = con.execute('SELECT * FROM memory_bindings WHERE revision_id=?', (refs.get('service_revision_id'),)).fetchone()
             pinned = refs.get('memory_binding')
             if not binding or pinned != self.binding(con, refs.get('service_revision_id')):
@@ -120,6 +125,8 @@ class Capabilities:
             if con.execute('SELECT 1 FROM external_calls WHERE execution_id=? AND seq=?',(execution_id,seq)).fetchone():
                 raise Conflict('Capability sequence reused across kinds')
             last = last_sequence(con,execution_id)
+            if policy.version==2 and con.execute("SELECT 1 FROM external_calls WHERE execution_id=? AND status='PENDING'",(execution_id,)).fetchone():
+                raise Conflict('Previous capability result is unresolved')
             if seq != last + 1:
                 raise Conflict('Capability sequence must be contiguous')
             if con.execute('SELECT count(*) FROM capability_calls WHERE namespace_id=?', (namespace['id'],)).fetchone()[0] >= 4096:

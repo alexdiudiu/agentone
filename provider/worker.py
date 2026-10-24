@@ -94,7 +94,7 @@ class Worker:
         if instance.exec_run(['python3', '-I', '-c', code]).exit_code:
             raise ValueError('Agent workspace setup failed')
         if context.get('capabilities'):
-            adapter.put_file(instance, 'capability_client.py', Path(__file__).with_name('capability_client.py').read_bytes())
+            adapter.put_file(instance, 'capability_client.py', Path(__file__).with_name('capability_client_v2.py' if conversation else 'capability_client.py').read_bytes())
         adapter.put_file(instance, 'agent.py', source)
         if conversation:
             from .conversation_protocol import encode, CONTEXT_BYTES

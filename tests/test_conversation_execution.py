@@ -21,8 +21,8 @@ class Instance:
         self.id='test-instance';self.files={};self.fail_chunk=False;self.destroyed=False
     def start(self):pass
     def exec_run(self,args):
-        from provider.capability_mailbox import READ
-        if args[3] == READ:
+        from provider.capability_mailbox import READ, READ_V2
+        if args[3] in (READ, READ_V2):
             return SimpleNamespace(exit_code=0,output=b'null')
         if args[3]==APPEND:
             raw=self.files['conversation-chunk.bin']

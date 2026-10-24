@@ -110,7 +110,7 @@ class ConversationHTTP(unittest.TestCase):
     def test_runtime_limits_are_truthful(self):
         value=self.client.get('/agentone/v2/capabilities').json()
         self.assertTrue(value['conversation_supported']);self.assertEqual(value['guest_context_bytes'],131072)
-        self.assertEqual(value['capability_request_bytes'],4096)
-        self.assertIn('pending',value['model_transport'])
+        self.assertEqual(value['capability_request_bytes'],65536)
+        self.assertEqual(value['model_transport'],'conversation-v2')
 
 if __name__=='__main__':unittest.main(verbosity=2)

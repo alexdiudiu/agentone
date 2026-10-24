@@ -436,7 +436,7 @@ class Conversations:
                 if kind + '_binding' in bindings:
                     description = {'client_path': '/workspace/capability_client.py'}
                     if kind == 'memory':
-                        description.update(operations=bindings['memory_binding']['operations'], max_calls=16)
+                        description.update(operations=bindings['memory_binding']['operations'], max_calls=24)
                     context.setdefault('capabilities', {})[kind] = description
             if dependency['dependency_profile'] != 'stdlib-v1':
                 context['dependencies'] = dependency | {'model_mode': 'real_model' if bindings.get('model_binding') else dependency['model_mode']}

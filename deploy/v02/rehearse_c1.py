@@ -40,7 +40,7 @@ def interrupted(signum,frame):
     raise RuntimeError('Rehearsal interrupted')
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--image',required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--image',required=True);parser.add_argument('--validation',choices=['vm','model'],default='vm');args=parser.parse_args()
     os.umask(0o077)
     for signum in (signal.SIGHUP,signal.SIGTERM,signal.SIGINT):signal.signal(signum,interrupted)
     with open('/run/agentone-v02-rehearsal.lock','w') as lock:
@@ -51,18 +51,24 @@ def main():
         idle();broker_idle()
         previous={unit:subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0 for unit in UNITS}
         run_id=time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)
-        directory=ROOT/'rehearsals'/('v22c1-'+run_id);directory.mkdir(parents=True,exist_ok=False)
+        stage='v22c2' if args.validation=='model' else 'v22c1'
+        directory=ROOT/'rehearsals'/(stage+'-'+run_id);directory.mkdir(parents=True,exist_ok=False)
         backup=directory/'backup';backup.mkdir()
         data=directory/'candidate-data';data.mkdir();os.chown(data,10001,10001)
-        name='agentone-v22c1-'+run_id
-        docker=['docker','run','--rm','--name',name,'--network','none','--read-only','--user','10001:10001',
+        name='agentone-'+stage+'-'+run_id
+        model=args.validation=='model'
+        module='validation.v02_remote_model' if model else 'validation.v02_remote_vm'
+        result_file='v22c2-model.json' if model else 'v22c1-vm.json'
+        docker=['docker','run','--rm','--name',name,'--network','host' if model else 'none','--read-only','--user','10001:10001',
             '--cap-drop','ALL','--security-opt','no-new-privileges','--memory','256m','--cpus','1','--pids-limit','64',
             '--tmpfs','/tmp:size=16m','-e','PROVIDER_DISABLED_BACKENDS=container,microvm',
             '-v',str(data)+':/data','-v','/run/agentone-vm:/run/agentone-vm:ro']
-        public={'run_id':run_id,'candidate_image_id':image,'services_restored':False,'production_data_modified':False}
+        if model:docker+=['-v','/etc/agent-one-lab/model.json:/run/secrets/model.json:ro']
+        public={'run_id':run_id,'validation':args.validation,'candidate_image_id':image,'services_restored':False,'production_data_modified':False}
         stopped=False;candidate_started=False;clean=True
         try:
             smoke="import ast;from pathlib import Path;from provider.conversation_api import make_router;from provider.worker import Worker;[ast.parse(Path(p).read_text()) for p in ['/app/examples/conversation_csv/agent.py','/app/provider/conversation_runner.py','/app/provider/conversation_protocol.py']]"
+            if model:smoke+=";from provider.model_protocol_v2 import validate;[ast.parse(Path(p).read_text()) for p in ['/app/examples/model_csv/agent.py','/app/provider/model_bridge_v2.py','/app/validation/v02_remote_model.py']]"
             with (directory/'image-smoke.log').open('w') as log:
                 run(['docker','run','--rm','--network','none','--read-only','--user','10001:10001',image,'python','-c',smoke],stdout=log,stderr=subprocess.STDOUT,timeout=30)
             public['nonroot_image_smoke_passed']=True
@@ -82,8 +88,8 @@ def main():
             public['consistent_backup_created']=True
             with (directory/'candidate.log').open('w') as log:
                 candidate_started=True
-                run(docker+[image,'python','-m','validation.v02_remote_vm'],stdout=log,stderr=subprocess.STDOUT,timeout=900)
-            public.update(json.loads((data/'v22c1-vm.json').read_text()))
+                run(docker+[image,'python','-m',module],stdout=log,stderr=subprocess.STDOUT,timeout=900)
+            public.update(json.loads((data/result_file).read_text()))
         finally:
             if candidate_started:
                 subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
