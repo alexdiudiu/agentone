@@ -1,0 +1,89 @@
+{
+  "run_id": "20261024-060225-fa372c",
+  "validation": "integration",
+  "candidate_image_id": "sha256:07fb773f666badc2059391caca68aa1f1b872963f0a9de3fdbe15680918b677e",
+  "services_restored": true,
+  "production_data_modified": false,
+  "nonroot_image_smoke_passed": true,
+  "consistent_backup_created": true,
+  "migration": {
+    "passed": true,
+    "from_schema": 6,
+    "to_schema": 9,
+    "legacy_tables": 24,
+    "legacy_logical_sha256": "0a8b0d411018d3877de5c2306b7c776930a1a3970394a3c872e04f8dd9ba881d",
+    "artifact_files_checked": 812,
+    "repeatable": true
+  },
+  "passed": true,
+  "checks": [
+    {
+      "kind": "v1_builtin",
+      "runtime": "container",
+      "execution_id": "exe-a761d82deebe4113861c6465cbe3ea89",
+      "passed": true
+    },
+    {
+      "kind": "v1_builtin",
+      "runtime": "microvm",
+      "execution_id": "exe-4bb683f5e76c48fea00ef32fdd5816bc",
+      "passed": true
+    },
+    {
+      "kind": "v1_builtin",
+      "runtime": "vm",
+      "execution_id": "exe-68f59a21379f45838a289d5f9ea1a9c1",
+      "passed": true
+    },
+    {
+      "kind": "v2_conversation",
+      "runtime": "container",
+      "execution_id": "exe-3e0d508e951048de952643a5539ffce9",
+      "total": 450,
+      "passed": true
+    },
+    {
+      "kind": "v2_conversation",
+      "runtime": "container",
+      "execution_id": "exe-a1dc303e656a4dee824ac7eee51bf337",
+      "total": 600,
+      "passed": true
+    },
+    {
+      "kind": "v2_conversation",
+      "runtime": "microvm",
+      "execution_id": "exe-3b7ef2d485ab4373b6e0c4b630b43b4d",
+      "total": 450,
+      "passed": true
+    },
+    {
+      "kind": "v2_conversation",
+      "runtime": "microvm",
+      "execution_id": "exe-0948dd5c6a5b431282fc4121a8e382ec",
+      "total": 600,
+      "passed": true
+    },
+    {
+      "kind": "v2_conversation",
+      "runtime": "vm",
+      "execution_id": "exe-b5dba718607447a0a3c1063b3ef298f0",
+      "total": 450,
+      "passed": true
+    },
+    {
+      "kind": "v2_conversation",
+      "runtime": "vm",
+      "execution_id": "exe-ab8c3a4845594f4d93f4dcd86325e5da",
+      "total": 600,
+      "passed": true
+    }
+  ],
+  "three_runtime_builtin_artifacts_equal": true,
+  "queued_cancel": true,
+  "real_timeout": true,
+  "real_orphan_recovery": true,
+  "managed_instances_after": 0,
+  "schema": 9,
+  "elapsed_seconds": 66.74,
+  "candidate_cleaned": true
+}

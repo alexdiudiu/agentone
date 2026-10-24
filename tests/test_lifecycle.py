@@ -42,6 +42,15 @@ class LifecycleTests(unittest.TestCase):
   self.store.set_lease(lease['id'],'RELEASED');life.close('alice',self.conv['id'],self.domain.get('alice',self.conv['id'])['version'],'close2')
   AgentDomain(self.store).revision('alice',self.product['version_id'],self.conv['workspace_id'],{'runtime_kind':'vm','required_isolation':'dedicated_kernel','timeout_seconds':180})
   with self.assertRaises(Conflict):life.cleanup('alice',self.conv['id'],'clean')
+ def test_direct_agent_delete_mark_and_orphan_artifact_cleanup(self):
+  life=Lifecycle(self.store);self.success(self.submit(),450)
+  eid=self.store.query('SELECT id FROM infra_executions')[0]['id'];orphan=self.store.root/'artifacts'/eid/'orphan.json';orphan.write_text('private orphan')
+  life.close('alice',self.conv['id'],self.domain.get('alice',self.conv['id'])['version'],'close')
+  self.assertEqual(life.cleanup('alice',self.conv['id'],'cleanup')['state'],'DONE');self.assertFalse(orphan.exists())
+  with self.assertRaises(Conflict):life.product('alice',self.product['id'],'delete','delete')
+  self.domain.set_online('alice',self.pub['id'],0,False);life.product('alice',self.product['id'],'delete','delete2')
+  self.assertEqual(self.domain.products('alice'),[])
+  with self.assertRaises(Conflict):self.domain.set_online('alice',self.pub['id'],1,True)
  def test_foreign_operations_and_agent_tombstone(self):
   life=Lifecycle(self.store)
   with self.assertRaises(Missing):life.close('bob',self.conv['id'],0,'close')

@@ -108,6 +108,7 @@ class Conversations:
         def action(con):
             product = Products.product(con, owner, product_id)
             if con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(product_id,)).fetchone():raise Conflict('Agent draft is archived or deleted')
+            if con.execute('SELECT 1 FROM product_lifecycle WHERE id=?',(product_id,)).fetchone():raise Conflict('Agent is archived or deleted')
             version = AgentDomain.owned(con, 'agent_versions', product['version_id'], owner)
             declaration = con.execute('SELECT * FROM conversation_versions WHERE version_id=?', (version['id'],)).fetchone()
             if version['protocol'] != PROTOCOL or declaration is None:
@@ -302,6 +303,7 @@ class Conversations:
                 raise Conflict('Publication revision changed')
             if pub['state']=='ARCHIVED':raise Conflict('Archived publication cannot change online status')
             if online and con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(pub['product_id'],)).fetchone():raise Conflict('Agent is archived or deleted')
+            if online and con.execute('SELECT 1 FROM product_lifecycle WHERE id=?',(pub['product_id'],)).fetchone():raise Conflict('Agent is archived or deleted')
             state = 'ONLINE' if online else 'OFFLINE'
             con.execute('UPDATE conversation_publications SET state=?,revision=revision+1 WHERE id=?', (state, ref))
             return self.publication(con, owner, ref)
@@ -452,7 +454,7 @@ class Conversations:
 
     def products(self, owner):
         with self.store.tx() as con:
-            rows = con.execute('SELECT p.id,v.input_mode,v.prompt_mode FROM agent_products p JOIN conversation_versions v ON v.version_id=p.version_id WHERE p.owner=? ORDER BY p.created_at DESC', (owner,)).fetchall()
+            rows = con.execute("SELECT p.id,v.input_mode,v.prompt_mode FROM agent_products p JOIN conversation_versions v ON v.version_id=p.version_id WHERE p.owner=? AND NOT EXISTS(SELECT 1 FROM product_lifecycle l WHERE l.id=p.id) AND NOT EXISTS(SELECT 1 FROM agent_drafts d WHERE d.product_id=p.id AND d.state!='ACTIVE') ORDER BY p.created_at DESC", (owner,)).fetchall()
             return [Products.product(con, owner, r['id']) | {'protocol': PROTOCOL, 'input_mode': r['input_mode'], 'prompt_mode': r['prompt_mode']} for r in rows]
 
     def publications(self, owner):

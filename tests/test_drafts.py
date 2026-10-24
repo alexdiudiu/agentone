@@ -45,6 +45,14 @@ class DraftTests(unittest.TestCase):
   d=Drafts(self.store);body=self.body();body['source_b64']=base64.b64encode(b'raise RuntimeError("must never execute on host")').decode()
   ref=d.create('alice',body,'new')['id'];result=d.release('alice',ref,0,'publish','p')
   self.assertEqual(result['publication']['snapshot']['loop'],'byo');self.assertFalse(self.store.query('SELECT * FROM infra_executions'))
+ def test_default_switch_and_prepare_reuses_exact_code_version(self):
+  d=Drafts(self.store);ref=d.create('alice',self.body(),'new')['id']
+  prepared=d.prepare('alice',ref,0,'check');one=d.release('alice',ref,0,'publish','one');two=d.release('alice',ref,0,'publish','two')
+  self.assertEqual(prepared['version_id'],one['publication']['version_id'])
+  self.assertEqual(one['publication']['version_id'],two['publication']['version_id'])
+  d.default('alice',ref,0,one['publication']['id'],'default')
+  self.assertEqual(d.get('alice',ref)['default_publication_id'],one['publication']['id'])
+  with self.assertRaises(Conflict):d.default('alice',ref,0,two['publication']['id'],'stale')
  def test_failed_release_rolls_back_materialization(self):
   d=Drafts(self.store);ref=d.create('alice',self.body()|{'policy':self.policy|{'model':True}},'new')['id']
   before=len(self.store.query('SELECT * FROM agent_versions'))

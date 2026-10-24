@@ -7,7 +7,7 @@ from .v2_client import UpstreamError
 
 ID=r'[A-Za-z0-9_-]{1,80}'
 READ=[r'drafts',rf'drafts/{ID}',r'products',r'publications',r'capabilities',r'conversations',rf'publications/{ID}',rf'conversations/{ID}',rf'conversations/{ID}/workspace',rf'conversations/{ID}/data',rf'conversations/{ID}/turns/{ID}',rf'conversations/{ID}/files/[A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}',rf'conversations/{ID}/turns/{ID}/artifacts/{ID}']
-WRITE=[r'drafts',rf'drafts/{ID}',rf'drafts/{ID}/releases',rf'drafts/{ID}/versions',rf'drafts/{ID}/lifecycle',rf'publications/{ID}/lifecycle',rf'conversations/{ID}/lifecycle',rf'conversations/{ID}/revoke',rf'conversations/{ID}/memory-delete',rf'conversations/{ID}/file-delete',r'products',rf'products/{ID}/publications',rf'publications/{ID}/status',rf'publications/{ID}/conversations',rf'conversations/{ID}/turns',rf'conversations/{ID}/csv',rf'conversations/{ID}/turns/{ID}/cancel']
+WRITE=[r'drafts',rf'drafts/{ID}',rf'drafts/{ID}/releases',rf'drafts/{ID}/versions',rf'drafts/{ID}/default',rf'products/{ID}/lifecycle',rf'drafts/{ID}/lifecycle',rf'publications/{ID}/lifecycle',rf'conversations/{ID}/lifecycle',rf'conversations/{ID}/revoke',rf'conversations/{ID}/memory-delete',rf'conversations/{ID}/file-delete',r'products',rf'products/{ID}/publications',rf'publications/{ID}/status',rf'publications/{ID}/conversations',rf'conversations/{ID}/turns',rf'conversations/{ID}/csv',rf'conversations/{ID}/turns/{ID}/cancel']
 
 def make_router(client,authenticate,accounts):
  router=APIRouter(prefix='/console/v2/api');journal=RequestJournal(accounts)

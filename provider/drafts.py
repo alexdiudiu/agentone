@@ -78,6 +78,15 @@ class Drafts:
    if type(revision) is not int or draft['revision']!=revision:raise Conflict('Draft revision changed')
    return self._materialize(con,owner,draft)
   return Products(self.store).mutation(owner,'draft-prepare:'+ref,key,{'revision':revision},'register',action)
+ def default(self,owner,ref,revision,publication,key):
+  def action(con):
+   draft=AgentDomain.owned(con,'agent_drafts',ref,owner,live=True)
+   if type(revision) is not int or draft['revision']!=revision:raise Conflict('Draft revision changed')
+   pub=Conversations.publication(con,owner,publication)
+   if pub['state']!='ONLINE' or not con.execute("SELECT 1 FROM draft_releases WHERE draft_id=? AND publication_id=? AND purpose='publish'",(ref,publication)).fetchone():raise Conflict('Choose an online published release of this Agent')
+   con.execute('UPDATE agent_drafts SET default_publication_id=?,revision=revision+1 WHERE id=?',(publication,ref))
+   return {'id':ref,'revision':revision+1,'default_publication_id':publication}
+  return Products(self.store).mutation(owner,'draft-default:'+ref,key,{'revision':revision,'publication_id':publication},'publish',action)
  def release(self,owner,ref,revision,purpose,key):
   if purpose not in ('debug','publish'):raise ValueError('Invalid release purpose')
   def action(con):

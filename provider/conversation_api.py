@@ -69,6 +69,9 @@ class DraftRelease(Strict):
 class RevisionInput(Strict):
     expected_revision:int=Field(ge=0,strict=True)
 
+class DefaultRelease(RevisionInput):
+    publication_id:str=Field(min_length=1,max_length=80)
+
 class LifecycleAction(Strict):
     action:Literal['archive','delete','stop','close','cleanup']
     expected_revision:int=Field(default=0,ge=0,strict=True)
@@ -125,6 +128,11 @@ def make_router(store, authenticate):
     @guarded
     def draft_lifecycle(ref:str,payload:LifecycleAction,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
         return lifecycle.draft(who['id'],ref,payload.action,payload.expected_revision,key)
+
+    @router.post('/products/{ref}/lifecycle')
+    @guarded
+    def product_lifecycle(ref:str,payload:LifecycleAction,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
+        return lifecycle.product(who['id'],ref,payload.action,key)
 
     @router.post('/conversations/{ref}/lifecycle')
     @guarded
@@ -220,6 +228,11 @@ def make_router(store, authenticate):
     @guarded
     def draft_prepare(ref:str,payload:RevisionInput,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
         return drafts.prepare(who['id'],ref,payload.expected_revision,key)
+
+    @router.post('/drafts/{ref}/default')
+    @guarded
+    def draft_default(ref:str,payload:DefaultRelease,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
+        return drafts.default(who['id'],ref,payload.expected_revision,payload.publication_id,key)
 
     def turn_detail(owner, ref, tid):
         turn = checked(owner, ref, tid)

@@ -238,7 +238,7 @@ class ConversationsCore(unittest.TestCase):
             eid=products.submit('alice',pub['id'],{'expected_workspace_revision':1,'input':{'legacy':True}},'legacy-run')
             store.cancel(eid);store.artifact(eid,'report.md',b'legacy artifact')
             # Construct an isolated schema6 fixture; never modify a deployed DB.
-            tables=['conversation_cleanup','lifecycle_audit','draft_releases','agent_drafts','version_loop','conversation_messages','conversation_results','conversation_turns','conversations','conversation_publications','conversation_versions']
+            tables=['product_lifecycle','conversation_cleanup','lifecycle_audit','draft_releases','agent_drafts','version_loop','conversation_messages','conversation_results','conversation_turns','conversations','conversation_publications','conversation_versions']
             with store.tx() as con:
                 for table in tables:con.execute('DROP TABLE '+table)
                 con.execute('DELETE FROM schema_version WHERE version>=7')
