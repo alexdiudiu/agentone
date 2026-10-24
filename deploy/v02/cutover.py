@@ -21,7 +21,7 @@ def main():
   assert all(v.startswith('sha256:') for v in images.values())
   assert shutil.disk_usage(ROOT).free>2*1024**3,'Insufficient backup space'
   for kind,code in [('provider','from provider.api import app;from provider.worker import Worker'),('console','from console.v2_app import create_app;from console.accounts import Accounts')]:
-   run(['docker','run','--rm','--network','none','--read-only','--user','10001:10001',images[kind],'python','-c',code],capture_output=True,timeout=30)
+   run(['docker','run','--rm','--network','none','--read-only','--user','10001:10001','--tmpfs','/data:size=16m,uid=10001,gid=10001,mode=0700',images[kind],'python','-c',code],capture_output=True,timeout=30)
   assert not (PRIVATE/'v02-active-release.json').exists(),'Already deployed: inspect active release instead of rerunning setup'
   directory=ROOT/'releases'/('v02-cutover-'+time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3));directory.mkdir(parents=True,exist_ok=False)
   backup=directory/'backup';backup.mkdir();public={'source_revision':args.revision,'images':images,'backup':str(backup),'complete':False,'production_data_overwritten':False}
