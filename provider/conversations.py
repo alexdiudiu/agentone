@@ -88,6 +88,7 @@ class Conversations:
         value = AgentDomain.owned(con, 'conversation_publications', ref, owner)
         value['snapshot'] = json.loads(value.pop('snapshot_json'))
         value['policy'] = json.loads(value.pop('policy_json'))
+        value['name']=con.execute('SELECT name FROM agent_products WHERE id=?',(value['product_id'],)).fetchone()[0]
         release=con.execute('SELECT draft_id,draft_revision,purpose FROM draft_releases WHERE publication_id=?',(ref,)).fetchone()
         value['release']=dict(release) if release else None
         return value
@@ -117,7 +118,7 @@ class Conversations:
             config = {'runtime_kind': kind, 'required_isolation': 'any' if kind == 'container' else 'dedicated_kernel', 'timeout_seconds': policy['timeout_seconds']}
             if kind == 'container':
                 from .container_trust import approve
-                approve(owner, version, AgentDomain.version_dependency(con, version['id']))
+                config['_container_approval']=approve(owner, version, AgentDomain.version_dependency(con, version['id']))
             from .planner import plan
             plan(config | {'task_kind': 'byo_agent'})
             if policy['model']:
@@ -459,7 +460,7 @@ class Conversations:
             return [self.publication(con, owner, row[0]) for row in con.execute('SELECT id FROM conversation_publications WHERE owner=? ORDER BY created_at DESC', (owner,)).fetchall()]
 
     def listing(self, owner):
-        return self.store.query('SELECT id,publication_id,state,version,created_at FROM conversations WHERE owner=? ORDER BY created_at DESC LIMIT 100', (owner,))
+        return self.store.query('SELECT c.id,c.publication_id,c.state,c.version,c.created_at,p.name FROM conversations c JOIN conversation_publications r ON r.id=c.publication_id JOIN agent_products p ON p.id=r.product_id WHERE c.owner=? ORDER BY c.created_at DESC LIMIT 100', (owner,))
 
     def upload_csv(self, owner, ref, payload, key):
         if set(payload) != {'expected_version', 'expected_workspace_revision', 'csv_text'}:

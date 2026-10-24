@@ -23,7 +23,8 @@ class DraftTests(unittest.TestCase):
   new=d.release('alice',ref,1,'publish','new')
   self.assertEqual(self.domain.get('alice',conv['id'])['publication']['snapshot']['system'],'First instruction')
   self.assertEqual(new['publication']['snapshot']['system'],'Second instruction')
-  self.assertNotEqual(new['publication']['version_id'],pub['version_id'])
+  self.assertNotEqual(new['publication']['id'],pub['id'])
+  self.assertEqual(new['publication']['snapshot']['agent_version'],pub['snapshot']['agent_version'])
   self.assertEqual(new['publication']['product_id'],pub['product_id'])
   self.assertEqual(d.get('alice',ref)['default_publication_id'],new['publication']['id'])
  def test_debug_data_is_separate_and_does_not_change_default(self):

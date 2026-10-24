@@ -85,7 +85,7 @@ def main():
         assert large_checks[-1]['guest_context_bytes']>40000
         assert adapter.list_managed()==[]
         report={'passed':True,'scope':'real VM + v2 guest Runner + isolated Store; deterministic reference Agent, no model/BFF/UI',
-                'checks':checks,'large_context_checks':large_checks,'elapsed_seconds':round(time.monotonic()-started,2),'schema':7,
+                'checks':checks,'large_context_checks':large_checks,'elapsed_seconds':round(time.monotonic()-started,2),'schema':store.query('SELECT max(version) n FROM schema_version')[0]['n'],
                 'real_model_calls':0,'production_data_modified':False,'managed_vms_after':0}
         (store.root/'v22c1-vm.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     finally:

@@ -66,6 +66,9 @@ class DraftRelease(Strict):
     expected_revision:int=Field(ge=0,strict=True)
     purpose:Literal['debug','publish']
 
+class RevisionInput(Strict):
+    expected_revision:int=Field(ge=0,strict=True)
+
 class LifecycleAction(Strict):
     action:Literal['archive','delete','stop','close','cleanup']
     expected_revision:int=Field(default=0,ge=0,strict=True)
@@ -140,16 +143,18 @@ def make_router(store, authenticate):
             memory=con.execute('SELECT state FROM memory_bindings WHERE revision_id=?',(c['revision_id'],)).fetchone()
             if memory:bindings.append({'kind':'memory','state':memory[0]})
             calls=con.execute("SELECT x.status,x.response_json FROM external_calls x JOIN conversation_turns t ON t.execution_id=x.execution_id WHERE t.conversation_id=? AND x.kind='model'",(ref,)).fetchall()
-            usage={};unknown=0
+            usage={};unknown=0;confirmed=0
             for r in calls:
-                if r['status']=='PENDING':unknown+=1
+                if r['status'] in ('PENDING','DOWNSTREAM_TIMEOUT','DOWNSTREAM_FAILED','INTERRUPTED'):unknown+=1
                 try:
-                    for k,v in json.loads(r['response_json'] or '{}').get('usage',{}).items():
+                    response=json.loads(r['response_json'] or '{}')
+                    if response.get('real_model_call') is True:confirmed+=1
+                    for k,v in response.get('usage',{}).items():
                         if type(v) is int:usage[k]=usage.get(k,0)+v
                 except (ValueError,TypeError):pass
             cleanup=con.execute('SELECT id,state,error FROM conversation_cleanup WHERE conversation_id=?',(ref,)).fetchone()
             audit=[dict(r) for r in con.execute('SELECT action,created_at FROM lifecycle_audit WHERE owner=? AND resource_id=? ORDER BY seq DESC LIMIT 20',(who['id'],ref))]
-            return {'memory_id':c['memory_id'],'documents':documents,'bindings':bindings,'model_calls':len(calls),'unknown_model_results':unknown,'usage':usage,'cleanup':dict(cleanup) if cleanup else None,'audit':audit}
+            return {'memory_id':c['memory_id'],'documents':documents,'bindings':bindings,'model_requests':len(calls),'model_calls':confirmed,'unknown_model_results':unknown,'usage':usage,'cleanup':dict(cleanup) if cleanup else None,'audit':audit}
 
     @router.post('/conversations/{ref}/memory-delete')
     @guarded
@@ -210,6 +215,11 @@ def make_router(store, authenticate):
     @guarded
     def draft_release(ref:str,payload:DraftRelease,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
         return drafts.release(who['id'],ref,payload.expected_revision,payload.purpose,key)
+
+    @router.post('/drafts/{ref}/versions')
+    @guarded
+    def draft_prepare(ref:str,payload:RevisionInput,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
+        return drafts.prepare(who['id'],ref,payload.expected_revision,key)
 
     def turn_detail(owner, ref, tid):
         turn = checked(owner, ref, tid)

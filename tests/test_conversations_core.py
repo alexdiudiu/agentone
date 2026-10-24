@@ -53,6 +53,21 @@ class ConversationsCore(unittest.TestCase):
         self.assertTrue(self.domain.complete(execution,output,encoded,'ok'))
         self.store.set_lease(lease['id'],'RELEASED')
         return execution, output
+    def test_container_publishes_only_exact_operator_approved_version(self):
+        import os
+        from pathlib import Path
+        approval={'approval_id':'reviewed-test','owner':'alice','version_id':self.product['version_id'],'source_sha256':self.product['sha256'],'dependency_profile':'stdlib-v1','dependency_sha256':None}
+        path=Path(self.tmp.name)/'trust.json';path.write_text(json.dumps({'version':1,'approvals':[approval]}))
+        with patch.dict(os.environ,{'PROVIDER_CONTAINER_TRUST':str(path)}):
+            pub=self.domain.publish('alice',self.product['id'],self.policy|{'runtime_kind':'container'},'','container')
+            conv=self.domain.create('alice',pub['id'],'container')
+            turn=self.submit('container-turn',conv=conv)
+            request=json.loads(self.store.query('SELECT request_json FROM infra_executions WHERE id=?',(turn['execution_id'],))[0]['request_json'])
+            self.assertEqual(request['_container_approval'],approval)
+            path.write_text(json.dumps({'version':1,'approvals':[]}))
+            from provider.container_trust import enforce_execution
+            with self.assertRaises(Exception):enforce_execution(self.store.query('SELECT * FROM infra_executions WHERE id=?',(turn['execution_id'],))[0])
+
     def test_atomic_registration_and_isolated_conversation_resources(self):
         other = self.domain.create('alice',self.pub['id'],'second')
         for key in ['id','workspace_id','memory_id','session_id','revision_id']:

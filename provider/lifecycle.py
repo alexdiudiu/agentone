@@ -96,7 +96,7 @@ class Lifecycle:
      con.execute("UPDATE runtime_jobs SET log='' WHERE execution_id=?",(eid,))
      con.execute("UPDATE capability_calls SET response_json='{}' WHERE execution_id=?",(eid,))
      for call in con.execute('SELECT seq,response_json FROM external_calls WHERE execution_id=?',(eid,)).fetchall():
-      response=json.loads(call['response_json'] or '{}');safe={'redacted':True,'usage':response.get('usage',{})}
+      response=json.loads(call['response_json'] or '{}');safe={'redacted':True,'usage':response.get('usage',{}),'real_model_call':response.get('real_model_call') is True}
       con.execute('UPDATE external_calls SET response_json=? WHERE execution_id=? AND seq=?',(json.dumps(safe),eid,call['seq']))
      con.execute('DELETE FROM conversation_results WHERE execution_id=?',(eid,))
     con.execute("UPDATE conversation_turns SET input_json='{}',context_json='{}' WHERE conversation_id=?",(c['id'],))

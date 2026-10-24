@@ -55,24 +55,36 @@ class Drafts:
    con.execute('UPDATE agent_drafts SET name=?,body_json=?,revision=revision+1 WHERE id=?',(body['name'],canonical(body,45000),ref))
    return {'id':ref,'revision':revision+1}
   return Products(self.store).mutation(owner,'draft-update:'+ref,key,{'revision':revision,'body':body},'register',action)
+ def _materialize(self,con,owner,draft):
+  body=json.loads(draft['body_json']);view=TransactionStore(con,self.store);domain=Conversations(view)
+  source=Path(__file__).parent.parent.joinpath('examples/standard_loop/agent.py').read_bytes() if body['mode']=='configured' else base64.b64decode(body['source_b64'],validate=True)
+  registration={k:body[k] for k in ('name','dependency_profile','input_mode','prompt_mode')}|{'source_b64':base64.b64encode(source).decode(),'sha256':hashlib.sha256(source).hexdigest()}
+  if not draft['product_id']:
+   product=domain.register(owner,registration,'draft:'+draft['id']);product_id=product['id'];version_id=product['version_id']
+   con.execute('UPDATE agent_drafts SET product_id=? WHERE id=?',(product_id,draft['id']))
+  else:
+   product=Products.product(con,owner,draft['product_id']);product_id=product['id'];version_id=product['version_id']
+   declaration=con.execute('SELECT input_mode,prompt_mode FROM conversation_versions WHERE version_id=?',(version_id,)).fetchone()
+   if product['sha256']!=registration['sha256'] or product['dependency_profile']!=body['dependency_profile'] or tuple(declaration)!=(body['input_mode'],body['prompt_mode']):
+    asset=AgentDomain.owned(con,'agent_products',product_id,owner)['asset_id']
+    version=AgentDomain(view).version(owner,asset,registration['source_b64'],registration['sha256'],PROTOCOL,body['dependency_profile']);version_id=version['id']
+    con.execute('INSERT INTO conversation_versions VALUES(?,?,?)',(version_id,body['input_mode'],body['prompt_mode']))
+   con.execute('UPDATE agent_products SET version_id=?,name=? WHERE id=?',(version_id,body['name'],product_id))
+  con.execute('INSERT OR IGNORE INTO version_loop VALUES(?,?)',(version_id,'standard' if body['mode']=='configured' else 'byo'))
+  return Products.product(con,owner,product_id)
+ def prepare(self,owner,ref,revision,key):
+  def action(con):
+   draft=AgentDomain.owned(con,'agent_drafts',ref,owner,live=True)
+   if type(revision) is not int or draft['revision']!=revision:raise Conflict('Draft revision changed')
+   return self._materialize(con,owner,draft)
+  return Products(self.store).mutation(owner,'draft-prepare:'+ref,key,{'revision':revision},'register',action)
  def release(self,owner,ref,revision,purpose,key):
   if purpose not in ('debug','publish'):raise ValueError('Invalid release purpose')
   def action(con):
    require(con,owner,'register');draft=AgentDomain.owned(con,'agent_drafts',ref,owner,live=True)
    if type(revision) is not int or draft['revision']!=revision:raise Conflict('Draft revision changed')
    body=json.loads(draft['body_json']);view=TransactionStore(con,self.store);domain=Conversations(view)
-   source=Path(__file__).parent.parent.joinpath('examples/standard_loop/agent.py').read_bytes() if body['mode']=='configured' else base64.b64decode(body['source_b64'],validate=True)
-   registration={k:body[k] for k in ('name','dependency_profile','input_mode','prompt_mode')}|{'source_b64':base64.b64encode(source).decode(),'sha256':hashlib.sha256(source).hexdigest()}
-   if not draft['product_id']:
-    product=domain.register(owner,registration,'draft:'+ref);product_id=product['id'];version_id=product['version_id']
-    con.execute('UPDATE agent_drafts SET product_id=? WHERE id=?',(product_id,ref))
-   else:
-    product=Products.product(con,owner,draft['product_id']);product_id=product['id'];asset=AgentDomain.owned(con,'agent_products',product_id,owner)['asset_id']
-    # Every materialization is immutable, even if source bytes match but the declaration changes.
-    version=AgentDomain(view).version(owner,asset,registration['source_b64'],registration['sha256'],PROTOCOL,body['dependency_profile']);version_id=version['id']
-    con.execute('INSERT INTO conversation_versions VALUES(?,?,?)',(version_id,body['input_mode'],body['prompt_mode']))
-    con.execute('UPDATE agent_products SET version_id=?,name=? WHERE id=?',(version_id,body['name'],product_id))
-   con.execute('INSERT INTO version_loop VALUES(?,?)',(version_id,'standard' if body['mode']=='configured' else 'byo'))
+   product=self._materialize(con,owner,draft);product_id=product['id']
    pub=domain.publish(owner,product_id,body['policy'],body['system'],'release:'+key)
    con.execute('INSERT INTO draft_releases VALUES(?,?,?,?)',(pub['id'],ref,revision,purpose))
    if purpose=='publish':con.execute('UPDATE agent_drafts SET default_publication_id=? WHERE id=?',(pub['id'],ref))

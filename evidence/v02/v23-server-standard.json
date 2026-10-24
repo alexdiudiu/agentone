@@ -1,0 +1,47 @@
+{
+  "run_id": "20261024-055232-228f85",
+  "validation": "standard",
+  "candidate_image_id": "sha256:4a49ddee51015231e3176d5a763355d69fdba09c45085780194c458c0a1fac62",
+  "services_restored": true,
+  "production_data_modified": false,
+  "nonroot_image_smoke_passed": true,
+  "consistent_backup_created": true,
+  "passed": true,
+  "scope": "configured standard guest Loop with real model, files, memory, history and changed system instruction",
+  "checks": [
+    {
+      "execution_id": "exe-92eeef8a5deb411d82e085777834bdce",
+      "total": 450,
+      "report_sha256": "51410fe3f536674931130b665cf667b38ec4a279872200252e78af07de1b506d",
+      "model_calls": 3,
+      "tool_calls": 5,
+      "memory_saved": true,
+      "history_recall": true
+    },
+    {
+      "execution_id": "exe-536c55c099f447d39826774432adcaed",
+      "total": 600,
+      "report_sha256": "f7d3fe5c80a356360965719cc5847e5479020102eb155755e3c78b66fd6e68e2",
+      "model_calls": 3,
+      "tool_calls": 4,
+      "memory_saved": true,
+      "history_recall": true
+    },
+    {
+      "execution_id": "exe-7053459755f942a38ed7d790cbb7d70b",
+      "total": 500,
+      "report_sha256": "b3164460d83fe6eaecb30e9b04aae15d6520ecc45f350e7b58866460625a701f",
+      "model_calls": 3,
+      "tool_calls": 4,
+      "memory_saved": true,
+      "history_recall": true
+    }
+  ],
+  "changed_instruction_execution": "exe-246904f053a644d4b78aac92efb5726a",
+  "old_snapshot_unchanged": true,
+  "debug_workspace_isolated": true,
+  "elapsed_seconds": 98.69,
+  "managed_vms_after": 0,
+  "schema": 9,
+  "candidate_cleaned": true
+}

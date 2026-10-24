@@ -44,7 +44,7 @@ def main():
    usage=[json.loads(c['response_json']).get('usage',{}) for c in calls]
    checks.append({'execution_id':turn['execution_id'],'total':total,'model_calls':len(calls),'tool_calls':receipt['result']['tool_calls'],'history_recall_passed':True,'report_sha256':hashlib.sha256(report).hexdigest(),'usage':usage})
   assert not adapter.list_managed()
-  report={'passed':True,'scope':'real model + real VM + BYO-owned tool loop; isolated server data, no BFF/UI claim','checks':checks,'elapsed_seconds':round(time.monotonic()-started,2),'schema':7,'real_model_calls':sum(c['model_calls'] for c in checks),'managed_vms_after':0,'production_data_modified':False}
+  report={'passed':True,'scope':'real model + real VM + BYO-owned tool loop; isolated server data, no BFF/UI claim','checks':checks,'elapsed_seconds':round(time.monotonic()-started,2),'schema':store.query('SELECT max(version) n FROM schema_version')[0]['n'],'real_model_calls':sum(c['model_calls'] for c in checks),'managed_vms_after':0,'production_data_modified':False}
   (store.root/'v22c2-model.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
  finally:
   worker.recover();assert not adapter.list_managed()
