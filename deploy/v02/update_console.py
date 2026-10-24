@@ -15,8 +15,12 @@ def main():
   directory=ROOT/'releases'/('v02-console-update-'+time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3));directory.mkdir();backup=directory/'backup';backup.mkdir();result={'complete':False,'source_revision':args.revision,'previous_image':old_image,'image':image,'backup':str(backup),'provider_restarted':False}
   run(['systemctl','stop','agentone-console-lab.service'])
   try:
-   idle();shutil.copytree('/var/lib/agent-one-console-v02',backup/'identity');shutil.copytree('/etc/agent-one-lab',backup/'private');shutil.copytree(LIVE,backup/'data');shutil.copy2(compose,backup/'console-compose.yaml')
+   idle();shutil.copytree('/var/lib/agent-one-console-v02',backup/'identity');shutil.copytree('/etc/agent-one-lab',backup/'private')
+   # SQLite auxiliary files can disappear while Provider remains running.
+   shutil.copytree(LIVE,backup/'data',ignore=lambda directory,names:[name for name in names if name in {'provider.sqlite3','provider.sqlite3-wal','provider.sqlite3-shm'}])
+   shutil.copy2(compose,backup/'console-compose.yaml')
    source=sqlite3.connect('file:'+str(LIVE/'provider.sqlite3')+'?mode=ro',uri=True);target=sqlite3.connect(backup/'provider-consistent.sqlite3');source.backup(target);assert target.execute('PRAGMA quick_check').fetchone()[0]=='ok';source.close();target.close()
+   shutil.copy2(backup/'provider-consistent.sqlite3',backup/'data/provider.sqlite3')
    compose.write_text(previous.replace(old_image,image));run(['systemctl','start','agentone-console-lab.service'])
    opener=build_opener(ProxyHandler({}))
    for _ in range(60):
