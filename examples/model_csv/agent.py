@@ -26,6 +26,10 @@ for model_count in range(1,7):
    values=[Decimal(row['amount']) for row in rows]
    if not values or not all(v.is_finite() for v in values):raise ValueError('Invalid CSV amount')
    stats={'total':str(sum(values,Decimal(0))),'rows':len(rows)}
+   previous=(context.get('checkpoint') or {}).get('last_total')
+   if previous is not None:
+    stats['previous_total']=str(previous)
+    stats['delta']=str(Decimal(stats['total'])-Decimal(previous))
    results.append({'type':'tool_result','tool_use_id':tool['id'],'content':json.dumps(stats)})
   messages.append({'role':'user','content':results});continue
  if response['stop_reason'] not in ('end_turn','stop_sequence'):raise ValueError('Incomplete model reply')
