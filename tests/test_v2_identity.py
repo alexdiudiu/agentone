@@ -79,6 +79,15 @@ class IdentityHTTP(unittest.TestCase):
         self.client=TestClient(create_app(self.accounts,('https://console.test',)),base_url='https://console.test');self.headers={'Origin':'https://console.test'}
     def tearDown(self):self.client.close();self.tmp.cleanup()
     def login(self):return self.client.post('/console/v2/api/login',json={'username':'alice','password':self.password},headers=self.headers)
+    def test_product_assets_keep_static_boundary_and_csp(self):
+        for name,kind in [('shell.js','javascript'),('icons.svg','image/svg+xml')]:
+            r=self.client.get('/console/v2/static/'+name)
+            self.assertEqual(r.status_code,200)
+            self.assertIn(kind,r.headers['content-type'])
+            self.assertIn("script-src 'self'",r.headers['content-security-policy'])
+            self.assertEqual(r.headers['cache-control'],'no-store')
+        for name in ['accounts.py','users.json','ICONS-LICENSE.txt','unknown.js']:
+            self.assertEqual(self.client.get('/console/v2/static/'+name).status_code,404)
     def test_login_me_logout_and_secure_cookies(self):
         self.assertEqual(self.client.get('/console/v2/api/me').status_code,401)
         r=self.login();self.assertEqual(r.status_code,200);self.assertEqual(r.json()['user']['owner'],'owner-alice')

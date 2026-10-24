@@ -67,6 +67,6 @@ def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True,*,cli
     def index():return FileResponse(static/'index.html')
     @app.get('/console/v2/static/{name}')
     def asset(name:str):
-        if name not in {'app.js','style.css','conversation.js','boot.js'}:raise HTTPException(404)
+        if name not in {'app.js','style.css','conversation.js','boot.js','shell.js','icons.svg'}:raise HTTPException(404)
         return FileResponse(static/name)
     return app
