@@ -183,7 +183,7 @@ class ConversationsCore(unittest.TestCase):
         with self.assertRaises(ValueError):self.domain.publish('alice',code['id'],self.policy,'injected','invalid')
     def test_schema_init_is_repeatable_without_changing_existing_data(self):
         before=self.counts();self.store.init();self.assertEqual(self.counts(),before)
-        self.assertEqual(self.store.query('SELECT max(version) n FROM schema_version')[0]['n'],7)
+        self.assertEqual(self.store.query('SELECT max(version) n FROM schema_version')[0]['n'],9)
     def test_history_order_uses_message_sequence_when_wall_clock_moves_backward(self):
         with patch('provider.conversations.time.time',return_value=1000):
             first=self.submit('first',message='first');self.success(first,100)
@@ -223,10 +223,10 @@ class ConversationsCore(unittest.TestCase):
             eid=products.submit('alice',pub['id'],{'expected_workspace_revision':1,'input':{'legacy':True}},'legacy-run')
             store.cancel(eid);store.artifact(eid,'report.md',b'legacy artifact')
             # Construct an isolated schema6 fixture; never modify a deployed DB.
-            tables=['conversation_messages','conversation_results','conversation_turns','conversations','conversation_publications','conversation_versions']
+            tables=['conversation_cleanup','lifecycle_audit','draft_releases','agent_drafts','version_loop','conversation_messages','conversation_results','conversation_turns','conversations','conversation_publications','conversation_versions']
             with store.tx() as con:
                 for table in tables:con.execute('DROP TABLE '+table)
-                con.execute('DELETE FROM schema_version WHERE version=7')
+                con.execute('DELETE FROM schema_version WHERE version>=7')
             def legacy_rows():
                 with store.tx() as con:
                     names=[r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='schema_version'") if r[0] not in tables]
@@ -239,7 +239,7 @@ class ConversationsCore(unittest.TestCase):
             store.init();self.assertEqual(legacy_rows(),before)
             self.assertEqual((Path(directory)/artifact).read_bytes(),original)
             self.assertEqual(products.get('alice',pub['id'])['workspace']['revision'],1)
-            self.assertEqual(store.query('SELECT max(version) n FROM schema_version')[0]['n'],7)
+            self.assertEqual(store.query('SELECT max(version) n FROM schema_version')[0]['n'],9)
 
     def test_other_conversation_never_inherits_history_or_checkpoint(self):
         self.success(self.submit(),999)

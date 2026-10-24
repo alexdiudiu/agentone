@@ -35,7 +35,7 @@ def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True,*,cli
             if request.headers.get('origin') not in origins or request.headers.get('origin')!=request.url.scheme+'://'+request.headers.get('host') or request.headers.get('content-type','').split(';')[0]!='application/json':return JSONResponse({'detail':'Request denied'},403)
             try:length=int(request.headers.get('content-length','0'))
             except ValueError:return JSONResponse({'detail':'Request denied'},413)
-            maximum=45000 if request.method=='POST' and request.url.path=='/console/v2/api/products' else 20000 if request.method=='POST' and request.url.path.endswith('/csv') else 4096
+            maximum=45000 if request.method=='POST' and (request.url.path in {'/console/v2/api/products','/console/v2/api/conversation/products','/console/v2/api/conversation/drafts'} or request.url.path.startswith('/console/v2/api/conversation/drafts/')) else 20000 if request.method=='POST' and (request.url.path.endswith(('/csv','/turns','/publications'))) else 4096
             if length<0 or length>maximum or len(await request.body())>maximum:return JSONResponse({'detail':'Request too large'},413)
         response=await call_next(request)
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
@@ -59,12 +59,14 @@ def create_app(accounts:Accounts,origins:tuple[str,...],secure_cookie=True,*,cli
         return principal(request,request.method not in {'GET','HEAD'})
     from .v2_routes import make_router
     app.include_router(make_router(client,authenticated))
+    from .conversation_routes import make_router as conversations_router
+    app.include_router(conversations_router(client,authenticated,accounts))
     static=Path(__file__).parent/'v2_static'
     @app.get('/console/v2')
     @app.get('/console/v2/')
     def index():return FileResponse(static/'index.html')
     @app.get('/console/v2/static/{name}')
     def asset(name:str):
-        if name not in {'app.js','style.css'}:raise HTTPException(404)
+        if name not in {'app.js','style.css','conversation.js','boot.js'}:raise HTTPException(404)
         return FileResponse(static/name)
     return app

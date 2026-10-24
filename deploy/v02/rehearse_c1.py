@@ -40,7 +40,7 @@ def interrupted(signum,frame):
     raise RuntimeError('Rehearsal interrupted')
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--image',required=True);parser.add_argument('--validation',choices=['vm','model'],default='vm');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--image',required=True);parser.add_argument('--validation',choices=['vm','model','standard'],default='vm');args=parser.parse_args()
     os.umask(0o077)
     for signum in (signal.SIGHUP,signal.SIGTERM,signal.SIGINT):signal.signal(signum,interrupted)
     with open('/run/agentone-v02-rehearsal.lock','w') as lock:
@@ -51,14 +51,14 @@ def main():
         idle();broker_idle()
         previous={unit:subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0 for unit in UNITS}
         run_id=time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)
-        stage='v22c2' if args.validation=='model' else 'v22c1'
+        stage={'vm':'v22c1','model':'v22c2','standard':'v23'}[args.validation]
         directory=ROOT/'rehearsals'/(stage+'-'+run_id);directory.mkdir(parents=True,exist_ok=False)
         backup=directory/'backup';backup.mkdir()
         data=directory/'candidate-data';data.mkdir();os.chown(data,10001,10001)
         name='agentone-'+stage+'-'+run_id
-        model=args.validation=='model'
-        module='validation.v02_remote_model' if model else 'validation.v02_remote_vm'
-        result_file='v22c2-model.json' if model else 'v22c1-vm.json'
+        model=args.validation!='vm'
+        module='validation.v02_remote_'+{'vm':'vm','model':'model','standard':'standard'}[args.validation]
+        result_file={'vm':'v22c1-vm.json','model':'v22c2-model.json','standard':'v23-standard.json'}[args.validation]
         docker=['docker','run','--rm','--name',name,'--network','host' if model else 'none','--read-only','--user','10001:10001',
             '--cap-drop','ALL','--security-opt','no-new-privileges','--memory','256m','--cpus','1','--pids-limit','64',
             '--tmpfs','/tmp:size=16m','-e','PROVIDER_DISABLED_BACKENDS=container,microvm',

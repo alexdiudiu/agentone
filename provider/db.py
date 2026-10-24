@@ -85,6 +85,12 @@ class Store:
             from .conversations import SCHEMA as CONVERSATION_SCHEMA
             con.executescript(CONVERSATION_SCHEMA)
             con.execute('INSERT OR IGNORE INTO schema_version VALUES(7)')
+            from .drafts import SCHEMA as DRAFT_SCHEMA
+            con.executescript(DRAFT_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(8)')
+            from .lifecycle import SCHEMA as LIFECYCLE_SCHEMA
+            con.executescript(LIFECYCLE_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(9)')
             con.commit()
 
     def seed_users(self, entries):
@@ -144,12 +150,14 @@ class Store:
 
     def cancel(self, eid):
         with self.tx() as con:
-            row = con.execute("SELECT state,cancel_requested FROM infra_executions WHERE id=?", (eid,)).fetchone()
-            if not row or row["state"] in TERMINAL or row["cancel_requested"]:
-                return
-            state = "CANCELED" if row["state"] == "QUEUED" else row["state"]
-            con.execute("UPDATE infra_executions SET cancel_requested=1,state=?,updated_at=? WHERE id=?", (state, time.time(), eid))
-            self.event(con, eid, "CANCEL_REQUESTED")
+            self.cancel_in_tx(con,eid)
+
+    def cancel_in_tx(self,con,eid):
+        row=con.execute('SELECT state,cancel_requested FROM infra_executions WHERE id=?',(eid,)).fetchone()
+        if not row or row['state'] in TERMINAL or row['cancel_requested']:return
+        state='CANCELED' if row['state']=='QUEUED' else row['state']
+        con.execute('UPDATE infra_executions SET cancel_requested=1,state=?,updated_at=? WHERE id=?',(state,time.time(),eid))
+        self.event(con,eid,'CANCEL_REQUESTED')
 
     def transition(self, eid, state, error=None):
         with self.tx() as con:

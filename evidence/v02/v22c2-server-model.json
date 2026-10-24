@@ -1,0 +1,90 @@
+{
+  "run_id": "20261024-054044-d0a35f",
+  "validation": "model",
+  "candidate_image_id": "sha256:37bfbfbf959566c8afa7bb2165a58c40524bb7289b7691b083e4b265aafcc878",
+  "services_restored": true,
+  "production_data_modified": false,
+  "nonroot_image_smoke_passed": true,
+  "consistent_backup_created": true,
+  "passed": true,
+  "scope": "real model + real VM + BYO-owned tool loop; isolated server data, no BFF/UI claim",
+  "checks": [
+    {
+      "execution_id": "exe-96ad8c4f2aaf41979a6be88defbc7468",
+      "total": 450,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "history_recall_passed": true,
+      "report_sha256": "e68f322cc754df6fa8a3f2ae8460c8dc60290533ba520aa41ede40c66ca4f430",
+      "usage": [
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 1581,
+          "output_tokens": 29
+        },
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 1536,
+          "input_tokens": 97,
+          "output_tokens": 46
+        }
+      ]
+    },
+    {
+      "execution_id": "exe-32c9b392891542bf811164344daac205",
+      "total": 600,
+      "model_calls": 2,
+      "tool_calls": 1,
+      "history_recall_passed": true,
+      "report_sha256": "7c6aae0e5e25413a9e72bf0f5f61596766588e7e45a33396880d03781f0eb546",
+      "usage": [
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 1536,
+          "input_tokens": 117,
+          "output_tokens": 29
+        },
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 1664,
+          "input_tokens": 55,
+          "output_tokens": 45
+        }
+      ]
+    },
+    {
+      "execution_id": "exe-7a51dab6de2447e7813b52b2eda9ff8f",
+      "total": 500,
+      "model_calls": 3,
+      "tool_calls": 1,
+      "history_recall_passed": true,
+      "report_sha256": "e6d4a2cf41286acea5cfbb726000d8761cea60628011a5a3565486818f7582c4",
+      "usage": [
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 1536,
+          "input_tokens": 188,
+          "output_tokens": 45
+        },
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 1664,
+          "input_tokens": 124,
+          "output_tokens": 29
+        },
+        {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 1792,
+          "input_tokens": 62,
+          "output_tokens": 45
+        }
+      ]
+    }
+  ],
+  "elapsed_seconds": 65.99,
+  "schema": 7,
+  "real_model_calls": 7,
+  "managed_vms_after": 0,
+  "candidate_cleaned": true
+}

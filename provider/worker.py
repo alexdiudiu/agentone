@@ -109,6 +109,7 @@ class Worker:
                     raise ProvisionAbort('WORKER_STOPPED')
             put_context(instance, adapter, encode(context, CONTEXT_BYTES), check_transfer)
             adapter.put_file(instance, 'conversation_protocol.py', Path(__file__).with_name('conversation_protocol.py').read_bytes())
+            adapter.put_file(instance, 'model_protocol_v2.py', Path(__file__).with_name('model_protocol_v2.py').read_bytes())
         else:
             adapter.put_file(instance, 'agent-input.json', packed(context,20000).encode())
         runner = 'conversation_runner.py' if conversation else 'agent_runner.py'
@@ -259,6 +260,8 @@ class Worker:
             self.release(lease, reason)
 
     def tick(self):
+        from .lifecycle import Lifecycle
+        Lifecycle(self.store).retry_pending()
         # 保留原释放原因，避免清理重试误写成另一种业务结果。
         # tick 与 run_one 串行；此处所有未释放租约都是先前遗留，不能永久占死容量。
         self.recover()

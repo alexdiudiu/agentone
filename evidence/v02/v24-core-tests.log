@@ -1,0 +1,115 @@
+test_code_loop_remains_byo_and_no_guest_code_runs_on_save (tests.test_drafts.DraftTests.test_code_loop_remains_byo_and_no_guest_code_runs_on_save) ... ok
+test_configured_is_fixed_guest_source_and_explicit_model (tests.test_drafts.DraftTests.test_configured_is_fixed_guest_source_and_explicit_model) ... ok
+test_debug_data_is_separate_and_does_not_change_default (tests.test_drafts.DraftTests.test_debug_data_is_separate_and_does_not_change_default) ... ok
+test_draft_revision_replay_and_owner (tests.test_drafts.DraftTests.test_draft_revision_replay_and_owner) ... ok
+test_failed_release_rolls_back_materialization (tests.test_drafts.DraftTests.test_failed_release_rolls_back_materialization) ... ok
+test_old_publication_and_context_immutable (tests.test_drafts.DraftTests.test_old_publication_and_context_immutable) ... ok
+test_code_loop_remains_byo_and_no_guest_code_runs_on_save (tests.test_drafts.DraftTests.test_code_loop_remains_byo_and_no_guest_code_runs_on_save) ... ok
+test_configured_is_fixed_guest_source_and_explicit_model (tests.test_drafts.DraftTests.test_configured_is_fixed_guest_source_and_explicit_model) ... ok
+test_debug_data_is_separate_and_does_not_change_default (tests.test_drafts.DraftTests.test_debug_data_is_separate_and_does_not_change_default) ... ok
+test_draft_revision_replay_and_owner (tests.test_drafts.DraftTests.test_draft_revision_replay_and_owner) ... ok
+test_failed_release_rolls_back_materialization (tests.test_drafts.DraftTests.test_failed_release_rolls_back_materialization) ... ok
+test_old_publication_and_context_immutable (tests.test_drafts.DraftTests.test_old_publication_and_context_immutable) ... ok
+test_cleanup_failure_is_visible_and_retryable (tests.test_lifecycle.LifecycleTests.test_cleanup_failure_is_visible_and_retryable) ... ok
+test_close_blocks_new_turn_and_cleanup_is_scoped (tests.test_lifecycle.LifecycleTests.test_close_blocks_new_turn_and_cleanup_is_scoped) ... ok
+test_foreign_operations_and_agent_tombstone (tests.test_lifecycle.LifecycleTests.test_foreign_operations_and_agent_tombstone) ... ok
+test_offline_stop_and_archive_gates (tests.test_lifecycle.LifecycleTests.test_offline_stop_and_archive_gates) ... ok
+test_unreleased_lease_and_shared_reference_block_cleanup (tests.test_lifecycle.LifecycleTests.test_unreleased_lease_and_shared_reference_block_cleanup) ... ok
+test_additive_schema6_migration_preserves_all_legacy_rows_and_files (tests.test_conversations_core.ConversationsCore.test_additive_schema6_migration_preserves_all_legacy_rows_and_files) ... ok
+test_atomic_registration_and_isolated_conversation_resources (tests.test_conversations_core.ConversationsCore.test_atomic_registration_and_isolated_conversation_resources) ... ok
+test_atomic_turn_failure_rolls_back_execution_and_messages (tests.test_conversations_core.ConversationsCore.test_atomic_turn_failure_rolls_back_execution_and_messages) ... ok
+test_cancel_and_failure_do_not_submit_checkpoint_or_assistant (tests.test_conversations_core.ConversationsCore.test_cancel_and_failure_do_not_submit_checkpoint_or_assistant) ... ok
+test_cancel_before_complete_never_commits_workspace_or_result (tests.test_conversations_core.ConversationsCore.test_cancel_before_complete_never_commits_workspace_or_result) ... ok
+test_concurrent_same_key_returns_one_execution_and_user_message (tests.test_conversations_core.ConversationsCore.test_concurrent_same_key_returns_one_execution_and_user_message) ... ok
+test_cross_owner_all_paths_and_revoked_invoke_are_denied (tests.test_conversations_core.ConversationsCore.test_cross_owner_all_paths_and_revoked_invoke_are_denied) ... ok
+test_failed_workspace_commit_rolls_back_success_receipt_and_message (tests.test_conversations_core.ConversationsCore.test_failed_workspace_commit_rolls_back_success_receipt_and_message) ... ok
+test_history_order_uses_message_sequence_when_wall_clock_moves_backward (tests.test_conversations_core.ConversationsCore.test_history_order_uses_message_sequence_when_wall_clock_moves_backward) ... ok
+test_late_completion_failure_rolls_back_workspace_execution_and_receipt (tests.test_conversations_core.ConversationsCore.test_late_completion_failure_rolls_back_workspace_execution_and_receipt) ... ok
+test_legacy_and_v2_publications_share_owner_quota (tests.test_conversations_core.ConversationsCore.test_legacy_and_v2_publications_share_owner_quota) ... ok
+test_offline_blocks_new_turns_and_conversations_but_retry_is_confirmable (tests.test_conversations_core.ConversationsCore.test_offline_blocks_new_turns_and_conversations_but_retry_is_confirmable) ... ok
+test_old_runner_rejects_v2_instead_of_running_it_as_single_turn (tests.test_conversations_core.ConversationsCore.test_old_runner_rejects_v2_instead_of_running_it_as_single_turn) ... ok
+test_other_conversation_never_inherits_history_or_checkpoint (tests.test_conversations_core.ConversationsCore.test_other_conversation_never_inherits_history_or_checkpoint) ... ok
+test_prompt_modes_and_source_hash_are_explicit (tests.test_conversations_core.ConversationsCore.test_prompt_modes_and_source_hash_are_explicit) ... ok
+test_resource_creation_rolls_back_all_children (tests.test_conversations_core.ConversationsCore.test_resource_creation_rolls_back_all_children) ... ok
+test_revoked_bindings_and_model_grant_block_new_turns (tests.test_conversations_core.ConversationsCore.test_revoked_bindings_and_model_grant_block_new_turns) ... ok
+test_schema_init_is_repeatable_without_changing_existing_data (tests.test_conversations_core.ConversationsCore.test_schema_init_is_repeatable_without_changing_existing_data) ... ok
+test_success_before_cancel_is_not_undone_and_unreleased_lease_blocks (tests.test_conversations_core.ConversationsCore.test_success_before_cancel_is_not_undone_and_unreleased_lease_blocks) ... ok
+test_success_limit_rejects_next_turn_without_partial_records (tests.test_conversations_core.ConversationsCore.test_success_limit_rejects_next_turn_without_partial_records) ... ok
+test_success_receipt_is_atomic_idempotent_and_recoverable (tests.test_conversations_core.ConversationsCore.test_success_receipt_is_atomic_idempotent_and_recoverable) ... ok
+test_three_successful_turns_have_semantic_history_and_checkpoint (tests.test_conversations_core.ConversationsCore.test_three_successful_turns_have_semantic_history_and_checkpoint) ... ok
+test_workspace_commit_merges_named_files_and_preserves_csv (tests.test_conversations_core.ConversationsCore.test_workspace_commit_merges_named_files_and_preserves_csv) ... ok
+test_admin_content_scope_and_lists (tests.test_conversation_api.ConversationHTTP.test_admin_content_scope_and_lists) ... ok
+test_attempt_limit_is_explicit_and_retries_remain_confirmable (tests.test_conversation_api.ConversationHTTP.test_attempt_limit_is_explicit_and_retries_remain_confirmable) ... ok
+test_csv_scoped_bytes_replay_and_busy (tests.test_conversation_api.ConversationHTTP.test_csv_scoped_bytes_replay_and_busy) ... ok
+test_messages_paginate_without_dropping_or_duplicating_rows (tests.test_conversation_api.ConversationHTTP.test_messages_paginate_without_dropping_or_duplicating_rows) ... ok
+test_offline_lifecycle_has_cas_and_persistent_receipt (tests.test_conversation_api.ConversationHTTP.test_offline_lifecycle_has_cas_and_persistent_receipt) ... ok
+test_queued_cancel_is_idempotent_and_isolated (tests.test_conversation_api.ConversationHTTP.test_queued_cancel_is_idempotent_and_isolated) ... ok
+test_registration_contract_and_creation_replay (tests.test_conversation_api.ConversationHTTP.test_registration_contract_and_creation_replay) ... ok
+test_runtime_limits_are_truthful (tests.test_conversation_api.ConversationHTTP.test_runtime_limits_are_truthful) ... ok
+test_success_poll_and_artifact_download_without_private_logs (tests.test_conversation_api.ConversationHTTP.test_success_poll_and_artifact_download_without_private_logs) ... ok
+test_turn_idempotency_busy_and_client_history_rejection (tests.test_conversation_api.ConversationHTTP.test_turn_idempotency_busy_and_client_history_rejection) ... ok
+test_guest_runner_syntax_and_contract_metadata_are_strict (tests.test_conversation_execution.ConversationExecution.test_guest_runner_syntax_and_contract_metadata_are_strict) ... ok
+test_large_context_chunks_and_checksum_rejection (tests.test_conversation_execution.ConversationExecution.test_large_context_chunks_and_checksum_rejection) ... ok
+test_prepare_checks_source_snapshot_and_owner_before_transfer (tests.test_conversation_execution.ConversationExecution.test_prepare_checks_source_snapshot_and_owner_before_transfer) ... ok
+test_worker_three_turn_dispatch_and_source_transfer (tests.test_conversation_execution.ConversationExecution.test_worker_three_turn_dispatch_and_source_transfer) ... ok
+test_wrong_output_protocol_fails_and_releases_without_assistant (tests.test_conversation_execution.ConversationExecution.test_wrong_output_protocol_fails_and_releases_without_assistant) ... Execution failed: exe-12cf221a67904041ad3518bad6de708c
+Traceback (most recent call last):
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/worker.py", line 237, in run_one
+    if not self.agent_complete(execution, container, adapter, output):
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/worker.py", line 127, in agent_complete
+    payload = validate_output(decode(raw, OUTPUT_BYTES))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/conversation_protocol.py", line 197, in validate_output
+    fail('Unsupported conversation protocol')
+  File "/Users/sonelu/Documents/ChatGPT/sandbox学习/provider/conversation_protocol.py", line 17, in fail
+    raise ContractError(reason)
+provider.conversation_protocol.ContractError: Unsupported conversation protocol
+ok
+test_cached_request_rechecks_revoked_permission (tests.test_conversation_bff.BFF.test_cached_request_rechecks_revoked_permission) ... ok
+test_journal_cannot_change_payload_or_forge_owner (tests.test_conversation_bff.BFF.test_journal_cannot_change_payload_or_forge_owner) ... ok
+test_lost_response_rebuilt_console_confirms_one_turn (tests.test_conversation_bff.BFF.test_lost_response_rebuilt_console_confirms_one_turn) ... ok
+test_owner_download_and_mutation_boundaries (tests.test_conversation_bff.BFF.test_owner_download_and_mutation_boundaries) ... ok
+test_post_requires_origin_csrf_and_large_body_budget (tests.test_conversation_bff.BFF.test_post_requires_origin_csrf_and_large_body_budget) ... ok
+test_combined_budget_and_model_quota (tests.test_model_v2.Gateway.test_combined_budget_and_model_quota) ... ok
+test_guest_cannot_select_protocol_or_namespace (tests.test_model_v2.Gateway.test_guest_cannot_select_protocol_or_namespace) ... ok
+test_large_response_and_idempotency (tests.test_model_v2.Gateway.test_large_response_and_idempotency) ... ok
+test_mcp_budget_and_cross_kind_sequence (tests.test_model_v2.Gateway.test_mcp_budget_and_cross_kind_sequence) ... ok
+test_revocation_blocks_cached_private_result (tests.test_model_v2.Gateway.test_revocation_blocks_cached_private_result) ... ok
+test_supplier_invalid_response_is_sanitized (tests.test_model_v2.Gateway.test_supplier_invalid_response_is_sanitized) ... ok
+test_unknown_never_reissued_or_overtaken (tests.test_model_v2.Gateway.test_unknown_never_reissued_or_overtaken) ... ok
+test_catalog_and_hidden_reasoning_rejected (tests.test_model_v2.Protocol.test_catalog_and_hidden_reasoning_rejected) ... ok
+test_duplicate_nonfinite_depth_and_unknown_fields (tests.test_model_v2.Protocol.test_duplicate_nonfinite_depth_and_unknown_fields) ... ok
+test_large_request_and_utf8_boundary (tests.test_model_v2.Protocol.test_large_request_and_utf8_boundary) ... ok
+test_message_count_and_schema (tests.test_model_v2.Protocol.test_message_count_and_schema) ... ok
+test_response_validation_and_no_supplier_metadata (tests.test_model_v2.Protocol.test_response_validation_and_no_supplier_metadata) ... ok
+test_tool_pairing_and_safe_arguments (tests.test_model_v2.Protocol.test_tool_pairing_and_safe_arguments) ... ok
+test_concurrent_session_capacity_is_atomic (tests.test_v2_identity.AccountSecurity.test_concurrent_session_capacity_is_atomic) ... ok
+test_csrf_cannot_be_reused_between_users (tests.test_v2_identity.AccountSecurity.test_csrf_cannot_be_reused_between_users) ... ok
+test_identity_and_no_plain_credentials_at_rest (tests.test_v2_identity.AccountSecurity.test_identity_and_no_plain_credentials_at_rest) ... ok
+test_invalid_password_and_forged_session_rejected (tests.test_v2_identity.AccountSecurity.test_invalid_password_and_forged_session_rejected) ... ok
+test_login_failures_persist_and_valid_other_user_does_not_reset_source (tests.test_v2_identity.AccountSecurity.test_login_failures_persist_and_valid_other_user_does_not_reset_source) ... ok
+test_logout_expiry_disable_are_checked_on_every_request (tests.test_v2_identity.AccountSecurity.test_logout_expiry_disable_are_checked_on_every_request) ... ok
+test_owner_client_no_default_identity_or_path_escape (tests.test_v2_identity.AccountSecurity.test_owner_client_no_default_identity_or_path_escape) ... ok
+test_owner_client_uses_exact_owner_even_for_console_admin (tests.test_v2_identity.AccountSecurity.test_owner_client_uses_exact_owner_even_for_console_admin) ... ok
+test_unique_owner_and_legacy_not_implicitly_adopted (tests.test_v2_identity.AccountSecurity.test_unique_owner_and_legacy_not_implicitly_adopted) ... ok
+test_username_limit_also_applies_across_sources (tests.test_v2_identity.AccountSecurity.test_username_limit_also_applies_across_sources) ... ok
+test_disabled_account_invalidates_existing_cookie (tests.test_v2_identity.IdentityHTTP.test_disabled_account_invalidates_existing_cookie) ... ok
+test_host_origin_extra_fields_and_body_size (tests.test_v2_identity.IdentityHTTP.test_host_origin_extra_fields_and_body_size) ... ok
+test_login_me_logout_and_secure_cookies (tests.test_v2_identity.IdentityHTTP.test_login_me_logout_and_secure_cookies) ... ok
+test_unknown_and_wrong_credentials_have_same_public_error (tests.test_v2_identity.IdentityHTTP.test_unknown_and_wrong_credentials_have_same_public_error) ... ok
+test_private_error_body_and_network_unknown_are_not_forwarded (tests.test_v2_resources.ResourceErrorBoundaries.test_private_error_body_and_network_unknown_are_not_forwarded) ... ok
+test_01_login_lists_are_owner_scoped_even_for_console_admin (tests.test_v2_resources.ResourceIsolation.test_01_login_lists_are_owner_scoped_even_for_console_admin) ... ok
+test_02_foreign_detail_files_session_memory_execution_and_artifact_denied (tests.test_v2_resources.ResourceIsolation.test_02_foreign_detail_files_session_memory_execution_and_artifact_denied) ... ok
+test_03_foreign_mutations_denied_and_queued_execution_unchanged (tests.test_v2_resources.ResourceIsolation.test_03_foreign_mutations_denied_and_queued_execution_unchanged) ... ok
+test_04_own_workspace_session_memory_and_artifact_are_real (tests.test_v2_resources.ResourceIsolation.test_04_own_workspace_session_memory_and_artifact_are_real) ... ok
+test_05_csrf_identity_forgery_and_route_boundaries (tests.test_v2_resources.ResourceIsolation.test_05_csrf_identity_forgery_and_route_boundaries) ... ok
+test_06_idempotency_is_preserved_across_bff (tests.test_v2_resources.ResourceIsolation.test_06_idempotency_is_preserved_across_bff) ... ok
+test_07_error_and_host_log_redaction (tests.test_v2_resources.ResourceIsolation.test_07_error_and_host_log_redaction) ... ok
+test_08_permission_revocation_and_own_cancel (tests.test_v2_resources.ResourceIsolation.test_08_permission_revocation_and_own_cancel) ... ok
+test_09_session_cookie_forgery_and_disable (tests.test_v2_resources.ResourceIsolation.test_09_session_cookie_forgery_and_disable) ... ok
+
+----------------------------------------------------------------------
+Ran 97 tests in 7.633s
+
+OK

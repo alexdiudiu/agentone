@@ -88,6 +88,8 @@ class Conversations:
         value = AgentDomain.owned(con, 'conversation_publications', ref, owner)
         value['snapshot'] = json.loads(value.pop('snapshot_json'))
         value['policy'] = json.loads(value.pop('policy_json'))
+        release=con.execute('SELECT draft_id,draft_revision,purpose FROM draft_releases WHERE publication_id=?',(ref,)).fetchone()
+        value['release']=dict(release) if release else None
         return value
 
     def publish(self, owner, product_id, policy, system, key):
@@ -104,6 +106,7 @@ class Conversations:
         payload = {'product_id': product_id, 'policy': policy, 'system': system}
         def action(con):
             product = Products.product(con, owner, product_id)
+            if con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(product_id,)).fetchone():raise Conflict('Agent draft is archived or deleted')
             version = AgentDomain.owned(con, 'agent_versions', product['version_id'], owner)
             declaration = con.execute('SELECT * FROM conversation_versions WHERE version_id=?', (version['id'],)).fetchone()
             if version['protocol'] != PROTOCOL or declaration is None:
@@ -121,6 +124,8 @@ class Conversations:
                 require(con, owner, 'model:deepseek-anthropic-v1')
             snapshot = {'agent_version': 'sha256:' + version['sha256'], 'input_mode': declaration['input_mode'],
                         'prompt_mode': declaration['prompt_mode'], 'system': system, 'loop': 'byo'}
+            loop = con.execute('SELECT loop FROM version_loop WHERE version_id=?', (version['id'],)).fetchone()
+            if loop is not None:snapshot['loop']=loop['loop']
             ref = identifier('pubv2')
             con.execute("INSERT INTO conversation_publications VALUES(?,?,?,?,?,?,'ONLINE',0,?)",
                         (ref, owner, product_id, version['id'], canonical(snapshot), canonical(policy), time.time()))
@@ -294,6 +299,8 @@ class Conversations:
             pub = self.publication(con, owner, ref)
             if pub['revision'] != expected_revision:
                 raise Conflict('Publication revision changed')
+            if pub['state']=='ARCHIVED':raise Conflict('Archived publication cannot change online status')
+            if online and con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(pub['product_id'],)).fetchone():raise Conflict('Agent is archived or deleted')
             state = 'ONLINE' if online else 'OFFLINE'
             con.execute('UPDATE conversation_publications SET state=?,revision=revision+1 WHERE id=?', (state, ref))
             return self.publication(con, owner, ref)

@@ -27,8 +27,10 @@ class OwnerClient:
             return raw if headers.get('Accept')=='application/octet-stream' else json.loads(raw)
     def call(self,principal,path,method='GET',payload=None,key=None,*,binary=False):
         if not isinstance(principal,Principal):raise PermissionError('Explicit principal required')
-        if not (path.startswith('/agentone/v1/') or path.startswith('/api/v1/')) or any(x in path for x in ('..','?','#','://','\\','%')):raise ValueError('Invalid product route')
-        if not re.fullmatch(r'[/A-Za-z0-9_.-]+',path):raise ValueError('Invalid product route')
+        route,separator,query=path.partition('?')
+        if separator and not (route.startswith('/agentone/v2/conversations/') and re.fullmatch(r'after_seq=[0-9]{1,12}',query)):raise ValueError('Invalid product query')
+        if not route.startswith(('/agentone/v1/','/agentone/v2/','/api/v1/')) or any(x in route for x in ('..','#','://','\\','%')):raise ValueError('Invalid product route')
+        if not re.fullmatch(r'[/A-Za-z0-9_.-]+',route):raise ValueError('Invalid product route')
         if method not in {'GET','POST','DELETE'}:raise ValueError('Invalid method')
         if payload is not None and not isinstance(payload,dict):raise ValueError('Invalid payload')
         if payload and set(payload)&{'owner','user_id','token','role','trusted'}:raise ValueError('Identity cannot be supplied in payload')
