@@ -1,0 +1,26 @@
+{
+  "passed": true,
+  "url": "http://192.168.12.215:18180/console/v2/",
+  "console_source_revision": "72d4579be08b",
+  "images": {
+    "provider": "sha256:ea381179a09c88e2897ce3544ba33e547e3b7b8922a2de826f977b0e1311369d",
+    "console": "sha256:8667edf84b72653da0b5c11fe33a01c137535bd5cc6f43e9591ddeceb60ec306"
+  },
+  "latest_backup": "/opt/agent-one-lab/releases/v02-console-update-20261024-114104-68d307/backup",
+  "business_tables_retained": 37,
+  "artifact_files_verified": 820,
+  "account_definitions_unchanged": true,
+  "provider_restarted": false,
+  "services": {
+    "agentone-provider-lab": "active/enabled",
+    "agentone-console-lab": "active/enabled",
+    "agentone-vm-broker": "active/enabled"
+  },
+  "health": {
+    "status": "ok",
+    "version": "0.11.0",
+    "revision": "agentone-v0.2.0-f0696443b004",
+    "worker_heartbeat_age": 0.2
+  },
+  "unreleased_leases": 0
+}

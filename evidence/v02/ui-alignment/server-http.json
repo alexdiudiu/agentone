@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "actual_server_bff": true,
+  "formal_turns_retained": 3,
+  "confirmed_model_calls": 9,
+  "additional_model_calls": 0,
+  "report_bytes": 105,
+  "report_sha256": "fdc3ab1f00e2d2ec9c247f4803047bec4ebac354ecb6e280b46f8bb7ebbe5919",
+  "reviewer_admin_cannot_read_developer_conversation_files_memory_usage": true,
+  "scope": "two independent authenticated HTTP sessions; readonly data checks"
+}

@@ -30,5 +30,14 @@
   "credentials_in_repository": false,
   "local_validation_services_stopped": true,
   "pending_submissions": 0,
-  "unreleased_leases": 0
+  "unreleased_leases": 0,
+  "console_design_alignment": {
+    "status": "implemented_verified_deployed",
+    "record": "docs/v0.2/V2-6-控制台设计对齐.md",
+    "design_qa": "passed",
+    "user_acceptance": "pending",
+    "runtime_source_revision": "72d4579be08b",
+    "server_url": "http://192.168.12.215:18180/console/v2/",
+    "latest_console_release": "/opt/agent-one-lab/releases/v02-console-update-20261024-114104-68d307"
+  }
 }
