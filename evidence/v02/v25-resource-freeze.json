@@ -1,0 +1,21 @@
+{
+  "version": "v0.2.0",
+  "source_revision": null,
+  "complete": false,
+  "url": "http://192.168.12.215:18180/console/v2/",
+  "images": {
+    "provider": "sha256:ea381179a09c88e2897ce3544ba33e547e3b7b8922a2de826f977b0e1311369d",
+    "console": "sha256:2aa8a8bf8c2a992c36432654f793f0fa80bb1a98a247c85055145849725f5846"
+  },
+  "backup": "/opt/agent-one-lab/releases/agentone-v0.2.0-20261024-final/backup",
+  "user_acceptance": "awaiting user experience feedback",
+  "provider_database_sha256": "ea36eb26a557b0900e1d57a659b15c9eb5bce44931bb5c34f1f12c2c47c54d85",
+  "identity_database_sha256": "60ca0a4da904fa4651fa93c662e5dc01a973eacc5fc1250a8e1d13bf4beb1321",
+  "runtime_images_archive_sha256": "9a096d68bee7757ff172257a8dde97b0fc548dad2312beb5148ce920c4c3dc5c",
+  "runtime_images_archive_bytes": 83276288,
+  "resources_complete": true,
+  "services_restarted_and_healthy": true,
+  "existing_browser_validation_turns_preserved": 4,
+  "unreleased_leases": 0,
+  "dependencies_preserved": true
+}

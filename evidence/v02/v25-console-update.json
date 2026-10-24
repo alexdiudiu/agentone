@@ -1,0 +1,8 @@
+{
+  "complete": true,
+  "source_revision": "3dec57b2a023",
+  "previous_image": "sha256:dbd217e2182e4efc0305e2bf385467d9b316548663792e0a1c53a6aefd6dead7",
+  "image": "sha256:2aa8a8bf8c2a992c36432654f793f0fa80bb1a98a247c85055145849725f5846",
+  "backup": "/opt/agent-one-lab/releases/v02-console-update-20261024-062502-5e06ee/backup",
+  "provider_restarted": false
+}

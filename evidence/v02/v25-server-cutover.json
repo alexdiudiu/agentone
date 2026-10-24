@@ -1,0 +1,28 @@
+{
+  "source_revision": "f0696443b004",
+  "images": {
+    "provider": "sha256:ea381179a09c88e2897ce3544ba33e547e3b7b8922a2de826f977b0e1311369d",
+    "console": "sha256:dbd217e2182e4efc0305e2bf385467d9b316548663792e0a1c53a6aefd6dead7"
+  },
+  "backup": "/opt/agent-one-lab/releases/v02-cutover-20261024-061640-2bca59/backup",
+  "complete": true,
+  "production_data_overwritten": false,
+  "restore_and_migration": {
+    "passed": true,
+    "from_schema": 6,
+    "to_schema": 9,
+    "legacy_tables": 24,
+    "legacy_logical_sha256": "0a8b0d411018d3877de5c2306b7c776930a1a3970394a3c872e04f8dd9ba881d",
+    "artifact_files_checked": 812,
+    "repeatable": true
+  },
+  "legacy_rows_and_artifacts_retained": true,
+  "url": "http://192.168.12.215:18180/console/v2/",
+  "schema": 9,
+  "account_names": [
+    "developer",
+    "reviewer"
+  ],
+  "independent_identity_persisted": true,
+  "dependencies_preserved": true
+}

@@ -1,0 +1,18 @@
+test_admin_content_scope_and_lists (tests.test_conversation_api.ConversationHTTP.test_admin_content_scope_and_lists) ... ok
+test_attempt_limit_is_explicit_and_retries_remain_confirmable (tests.test_conversation_api.ConversationHTTP.test_attempt_limit_is_explicit_and_retries_remain_confirmable) ... ok
+test_csv_scoped_bytes_replay_and_busy (tests.test_conversation_api.ConversationHTTP.test_csv_scoped_bytes_replay_and_busy) ... ok
+test_data_management_is_owner_scoped_and_revocation_is_durable (tests.test_conversation_api.ConversationHTTP.test_data_management_is_owner_scoped_and_revocation_is_durable) ... ok
+test_draft_http_checks_release_and_default_are_scoped (tests.test_conversation_api.ConversationHTTP.test_draft_http_checks_release_and_default_are_scoped) ... ok
+test_file_removal_and_cleanup_are_explicit_owner_actions (tests.test_conversation_api.ConversationHTTP.test_file_removal_and_cleanup_are_explicit_owner_actions) ... ok
+test_messages_paginate_without_dropping_or_duplicating_rows (tests.test_conversation_api.ConversationHTTP.test_messages_paginate_without_dropping_or_duplicating_rows) ... ok
+test_offline_lifecycle_has_cas_and_persistent_receipt (tests.test_conversation_api.ConversationHTTP.test_offline_lifecycle_has_cas_and_persistent_receipt) ... ok
+test_queued_cancel_is_idempotent_and_isolated (tests.test_conversation_api.ConversationHTTP.test_queued_cancel_is_idempotent_and_isolated) ... ok
+test_registration_contract_and_creation_replay (tests.test_conversation_api.ConversationHTTP.test_registration_contract_and_creation_replay) ... ok
+test_runtime_limits_are_truthful (tests.test_conversation_api.ConversationHTTP.test_runtime_limits_are_truthful) ... ok
+test_success_poll_and_artifact_download_without_private_logs (tests.test_conversation_api.ConversationHTTP.test_success_poll_and_artifact_download_without_private_logs) ... ok
+test_turn_idempotency_busy_and_client_history_rejection (tests.test_conversation_api.ConversationHTTP.test_turn_idempotency_busy_and_client_history_rejection) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 1.660s
+
+OK

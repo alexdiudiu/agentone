@@ -107,6 +107,36 @@ class ConversationHTTP(unittest.TestCase):
             self.client.post(self.root+'/turns/'+result.json()['id']+'/cancel',json={})
         overflow,_=self.turn('overflow');self.assertEqual(overflow.status_code,422);self.assertIn('attempt limit',overflow.text)
         self.assertEqual(self.post(self.root+'/turns',body,'63').json()['id'],result.json()['id'])
+    def test_data_management_is_owner_scoped_and_revocation_is_durable(self):
+        with self.store.tx() as con:con.execute('INSERT INTO memory_documents VALUES(?,?,?)',(self.conv['memory_id'],'last','{"private":123}'))
+        path=self.root+'/data';self.assertEqual(self.client.get(path,headers=self.bob).status_code,404)
+        self.assertEqual(self.client.get(path).json()['documents'][0]['value'],{'private':123})
+        self.assertEqual(self.client.post(self.root+'/memory-delete',json={'key':'last'},headers=self.bob|{'Idempotency-Key':'foreign'}).status_code,404)
+        self.assertEqual(self.post(self.root+'/memory-delete',{'key':'last'},'delete').status_code,200)
+        self.assertEqual(self.client.get(path).json()['documents'],[])
+        self.assertEqual(self.post(self.root+'/revoke',{'kind':'memory'},'revoke').status_code,200)
+        self.assertIn({'kind':'memory','state':'REVOKED'},self.client.get(path).json()['bindings'])
+        self.assertEqual(self.turn()[0].status_code,409)
+    def test_file_removal_and_cleanup_are_explicit_owner_actions(self):
+        self.assertEqual(self.post(self.root+'/csv',{'expected_version':0,'expected_workspace_revision':0,'csv_text':'amount\n450\n'},'csv').status_code,200)
+        self.assertEqual(self.post(self.root+'/file-delete',{'name':'data.csv','expected_revision':1},'remove').status_code,200)
+        self.assertEqual(self.client.get(self.root+'/workspace').json()['files'],[])
+        self.assertEqual(self.post(self.root+'/lifecycle',{'action':'cleanup'},'premature').status_code,409)
+        self.assertEqual(self.client.post(self.root+'/lifecycle',json={'action':'close'},headers=self.bob|{'Idempotency-Key':'foreign'}).status_code,404)
+        self.assertEqual(self.post(self.root+'/lifecycle',{'action':'close','expected_revision':0},'close').status_code,200)
+        self.assertEqual(self.post(self.root+'/lifecycle',{'action':'cleanup'},'cleanup').json()['state'],'DONE')
+        self.assertEqual(self.client.get(self.root+'/data').json()['cleanup']['state'],'DONE')
+    def test_draft_http_checks_release_and_default_are_scoped(self):
+        body={k:self.registration[k] for k in ('name','source_b64','dependency_profile','input_mode','prompt_mode')}|{'mode':'byo','system':'original','policy':self.policy}
+        created=self.post('/agentone/v2/drafts',body,'new');self.assertEqual(created.status_code,201,created.text);ref=created.json()['id'];path='/agentone/v2/drafts/'+ref
+        self.assertEqual(self.client.get(path,headers=self.bob).status_code,404)
+        checked=self.post(path+'/versions',{'expected_revision':0},'check');self.assertEqual(checked.status_code,200)
+        release=self.post(path+'/releases',{'expected_revision':0,'purpose':'publish'},'release');self.assertEqual(release.status_code,201,release.text)
+        self.assertEqual(release.json()['publication']['version_id'],checked.json()['version_id'])
+        pub=release.json()['publication']['id']
+        self.assertEqual(self.post(path+'/default',{'expected_revision':0,'publication_id':pub},'default').status_code,200)
+        self.assertEqual(self.client.get(path).json()['revision'],1)
+
     def test_runtime_limits_are_truthful(self):
         value=self.client.get('/agentone/v2/capabilities').json()
         self.assertTrue(value['conversation_supported']);self.assertEqual(value['guest_context_bytes'],131072)

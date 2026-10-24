@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "server_origin": "http://192.168.12.215:18180",
+  "scope": "actual HTTP BFF sessions and binary download; browser download event callback unavailable",
+  "two_accounts_isolated": true,
+  "console_admin_has_no_content_bypass": true,
+  "foreign_download_and_cancel_denied": true,
+  "report_bytes": 105,
+  "report_sha256": "fdc3ab1f00e2d2ec9c247f4803047bec4ebac354ecb6e280b46f8bb7ebbe5919",
+  "confirmed_model_calls": 9,
+  "pending_submissions": 0
+}

@@ -1,0 +1,50 @@
+{
+  "passed": true,
+  "scope": "read-only audit of real browser-created draft/debug/publish/three-turn model data; UI interaction checks recorded separately",
+  "schema": 9,
+  "production_cutover": true,
+  "legacy_business_tables_retained": 24,
+  "legacy_artifact_files_retained": 812,
+  "published_conversation_id": "conv-734190a9e4ca4393b199922465b03e88",
+  "debug_conversation_id": "conv-8fb92c63cd5e42bbbfa7b2af7c4e7b00",
+  "debug_state_isolated": true,
+  "checks": [
+    {
+      "execution_id": "exe-70c2b6ccbca34af79665a572c8b72aee",
+      "total": 450,
+      "real_model_calls": 3,
+      "tool_calls": 6,
+      "report_sha256": "50f508f1aea1b79f990eca225d9f9f028a1211f293bb686b3aa9e7b7cfc63a0d",
+      "history_semantics_passed": true
+    },
+    {
+      "execution_id": "exe-bb96720dfe144af89ee898825af3b01a",
+      "total": 600,
+      "real_model_calls": 3,
+      "tool_calls": 4,
+      "report_sha256": "9b0ff1979c66beb79877e45cc1b51faaa391488f2dadd6848c96f97c419aec8c",
+      "history_semantics_passed": true
+    },
+    {
+      "execution_id": "exe-034a23b03b08460a957348c80e0d223d",
+      "total": 500,
+      "real_model_calls": 3,
+      "tool_calls": 4,
+      "report_sha256": "fdc3ab1f00e2d2ec9c247f4803047bec4ebac354ecb6e280b46f8bb7ebbe5919",
+      "history_semantics_passed": true
+    }
+  ],
+  "confirmed_model_calls": 9,
+  "real_mcp_calls": 1,
+  "no_unknown_model_results": true,
+  "pending_submissions": 0,
+  "unreleased_leases": 0,
+  "services_active_and_enabled": true,
+  "running_images_match_manifest": true,
+  "worker_heartbeat_fresh": true,
+  "reviewer_conversations": 0,
+  "images": {
+    "provider": "sha256:ea381179a09c88e2897ce3544ba33e547e3b7b8922a2de826f977b0e1311369d",
+    "console": "sha256:2aa8a8bf8c2a992c36432654f793f0fa80bb1a98a247c85055145849725f5846"
+  }
+}

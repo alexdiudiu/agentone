@@ -1,0 +1,58 @@
+{
+  "passed": true,
+  "server_url": "http://192.168.12.215:18180/console/v2/",
+  "browser": "Codex in-app browser",
+  "real_server_draft_debug_publish": true,
+  "real_model_rounds": 3,
+  "csv_totals": [
+    450,
+    600,
+    500
+  ],
+  "semantic_deltas": [
+    150,
+    -100
+  ],
+  "history_marker_recalled": true,
+  "mcp_runtime_info_called": true,
+  "workspace_and_memory_updated": true,
+  "refresh_restores_same_turns": true,
+  "logout_clears_content": true,
+  "second_console_admin_sees_no_foreign_assets": true,
+  "keyboard_tab_to_send": true,
+  "desktop": {
+    "viewport": [
+      1280,
+      900
+    ],
+    "client_width": 1265,
+    "scroll_width": 1265,
+    "column_x": [
+      274,
+      755
+    ]
+  },
+  "mobile": {
+    "viewport": [
+      390,
+      844
+    ],
+    "client_width": 375,
+    "scroll_width": 375,
+    "column_x": [
+      37,
+      37
+    ]
+  },
+  "temporary_viewport_reset": true,
+  "download": {
+    "http_bytes_verified": true,
+    "sha256": "fdc3ab1f00e2d2ec9c247f4803047bec4ebac354ecb6e280b46f8bb7ebbe5919",
+    "iab_automation_download_callback": "timed out; no browser console error; actual attachment API bytes verified using independent authenticated sessions"
+  },
+  "screenshots": {
+    "v25-server-desktop.jpg": "ab0b27aee5c7d7c51033ab1f8979b6a19dbc489de560beb770df6c0157855edd",
+    "v25-server-mobile.jpg": "f64d8d516ef0b0df97d2c55fadf2a1e06dbaf96b106a7b0d83c58f1e497e3d17",
+    "v25-reviewer-isolation.jpg": "fd5d1f0ae5cff9ef1c5974918fc585a6558f6c73dfa24cbf603e7f37decee3b9"
+  }
+}
