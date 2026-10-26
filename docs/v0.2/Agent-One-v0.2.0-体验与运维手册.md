@@ -1,5 +1,7 @@
 # Agent One v0.2.0 体验与运维手册
 
+2026-10-26：面向开发者的完整[操作手册](../product-guide/03-操作手册.md)、[最佳实践](../product-guide/04-最佳实践与验收清单.md)及[当前产品评审](../product-guide/01-产品状态评审.md)已补充。
+
 入口：[服务器控制台](http://192.168.12.215:18180/console/v2/)。这是可信内网、单机、低并发MVP；账户由管理员预创建，不使用旧共享体验码。开发者和控制台管理员的内容均按账户归属隔离。
 
 ## 从已有会话体验
@@ -25,7 +27,7 @@ amount
 
 VM默认1vCPU/768MiB/4GiB；MicroVM沿用CubeSandbox固定模板。Container共享宿主内核，必须先“检查代码版本”，由运维对owner、version_id、源码SHA及依赖SHA进行精确审核，不能仅批准一个Agent名称。审核目录为/etc/agent-one-lab/container-trust/catalog.json；不会由浏览器或Agent自行批准。
 
-“快捷接入”的不可变代码版本适合已有完整Loop的开发者；需要持续编辑、调试及切换默认版本时使用草稿流程。旧agentone-python-v1仍可在单次任务入口使用，不把旧Session记录冒充多轮历史。
+此前快捷接入的不可变代码版本仍可在统一Agent列表中管理；新接入建议使用草稿流程，支持持续编辑、调试及切换默认版本。旧agentone-python-v1仍可在单次任务入口使用，不把旧Session记录冒充多轮历史。
 
 ## 下线、撤权和清理
 

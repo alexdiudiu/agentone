@@ -1,0 +1,28 @@
+{
+  "review_date": "2026-10-26",
+  "basis_tag": "agentone-v0.2.0-console-aligned",
+  "runtime_source_revision": "72d4579be08b",
+  "server_image_verified": true,
+  "ui_steps_reviewed": 11,
+  "screenshots": 12,
+  "new_model_tasks": 0,
+  "confirmed_findings": {
+    "P2": [
+      "CSV placeholder wording",
+      "Medium-width layout",
+      "Runtime and model explanation",
+      "Version and lifecycle presentation",
+      "Status and quota guidance"
+    ]
+  },
+  "csv_placeholder_correction_record": "csv-editor-check.json",
+  "document_links_checked": true,
+  "files_including_references": 51,
+  "scope_limits": [
+    "No new model or runtime execution",
+    "No load or fault injection",
+    "No fresh cross-account authorization tests",
+    "No complete accessibility audit"
+  ],
+  "contains_credentials": false
+}

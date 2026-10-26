@@ -1,0 +1,13 @@
+{
+  "review_date": "2026-10-26",
+  "scope": "read-only DOM and file preview; no write submission",
+  "editor_value": "",
+  "placeholder": "amount\n450",
+  "required": true,
+  "valid_when_empty": false,
+  "validation_message": "请填写此字段。",
+  "current_workspace_csv_total": "500",
+  "current_workspace_revision": 6,
+  "finding": "Example placeholder can be confused with saved content; not an observed stale-value overwrite",
+  "severity": "P2"
+}

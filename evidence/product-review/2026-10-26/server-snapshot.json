@@ -1,0 +1,32 @@
+{
+  "review_date": "2026-10-26",
+  "scope": "read-only snapshot; not load, restart, security certification or model re-execution",
+  "running_images": {
+    "agentone-console-lab-console-1": "sha256:8667edf84b72653da0b5c11fe33a01c137535bd5cc6f43e9591ddeceb60ec306",
+    "agentone-provider-lab-api-1": "sha256:ea381179a09c88e2897ce3544ba33e547e3b7b8922a2de826f977b0e1311369d",
+    "agentone-provider-lab-worker-1": "sha256:ea381179a09c88e2897ce3544ba33e547e3b7b8922a2de826f977b0e1311369d"
+  },
+  "images_match_active_manifest": true,
+  "services": {
+    "agentone-console-lab": "active",
+    "agentone-provider-lab": "active",
+    "agentone-vm-broker": "active"
+  },
+  "health": {
+    "status": "ok",
+    "version": "0.11.0",
+    "revision": "agentone-v0.2.0-f0696443b004",
+    "worker_heartbeat_age": 0.3
+  },
+  "schema_version": 9,
+  "active_executions": 0,
+  "unreleased_leases": 0,
+  "sample_conversation": "conv-734190a9e4ca4393b199922465b03e88",
+  "sample_turn_states": [
+    "SUCCEEDED",
+    "SUCCEEDED",
+    "SUCCEEDED"
+  ],
+  "sample_model_calls": 9,
+  "console_only_source_revision": "72d4579be08b"
+}
