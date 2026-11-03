@@ -17,7 +17,20 @@ class Drafts:
  def __init__(self,store):self.store=store
  @staticmethod
  def validate(body):
-  if type(body) is not dict or set(body)!={'name','mode','source_b64','dependency_profile','input_mode','prompt_mode','system','policy'}:raise ValueError('Invalid draft fields')
+  required={'name','mode','source_b64','dependency_profile','input_mode','prompt_mode','system','policy'}
+  if type(body) is not dict or set(body)-required-{'harness'} or required-set(body):raise ValueError('Invalid draft fields')
+  if 'harness' in body:
+   from .harness_contract import compile_manifest
+   h=body['harness']
+   if type(h) is not dict or set(h)-{'declaration','template_id','managed_templates','browser_policy','skill_version_ids','knowledge_version_ids','memory_namespace_id'} or not {'declaration','template_id'}<=set(h) or type(h['template_id']) is not str or not h['template_id'].startswith('template-') or len(h['template_id'])>80:raise ValueError('Invalid Harness selection')
+   if 'skill_version_ids' in h:
+    from .skill_bindings import references
+    references(h['skill_version_ids'])
+   if 'browser_policy' in h:
+    from .browser_policy import normalize
+    normalize(h['browser_policy'])
+   compiled=compile_manifest(h['declaration'])
+   if compiled['loop_owner']!=('platform' if body['mode']=='configured' else 'agent') or compiled['manifest']['dependency_profile']!=body['dependency_profile']:raise ValueError('Harness mode or dependencies do not match draft')
   text(body['name'],240)
   if not body['name'].strip() or len(body['name'])>80 or body['mode'] not in ('configured','byo'):raise ValueError('Invalid draft name or mode')
   text(body['system'],SYSTEM_BYTES,empty=True)
@@ -33,6 +46,10 @@ class Drafts:
  @staticmethod
  def view(con,owner,ref):
   d=AgentDomain.owned(con,'agent_drafts',ref,owner);d['body']=json.loads(d.pop('body_json'))
+  from .lifecycle import Lifecycle
+  d['availability']=Lifecycle.availability_view(con,owner,d['product_id']) if d['product_id'] else None
+  origin=con.execute('SELECT o.harness_version_id,o.content_sha256,v.definition_id,v.version FROM draft_harness_origins o JOIN harness_definition_versions v ON v.id=o.harness_version_id WHERE o.draft_id=? AND o.owner=?',(ref,owner)).fetchone()
+  d['harness_origin']=dict(origin) if origin else None
   d['releases']=[dict(r) for r in con.execute('SELECT publication_id,draft_revision,purpose FROM draft_releases WHERE draft_id=? ORDER BY rowid DESC',(ref,))]
   return d
  def listing(self,owner):
@@ -52,6 +69,7 @@ class Drafts:
    draft=AgentDomain.owned(con,'agent_drafts',ref,owner,live=True)
    if type(revision) is not int or draft['revision']!=revision:raise Conflict('Draft revision changed')
    if body['mode']!=draft['mode']:raise ValueError('Draft mode is immutable')
+   if 'harness' in json.loads(draft['body_json']) and 'harness' not in body:raise ValueError('Cannot silently remove an explicit Harness binding')
    con.execute('UPDATE agent_drafts SET name=?,body_json=?,revision=revision+1 WHERE id=?',(body['name'],canonical(body,45000),ref))
    return {'id':ref,'revision':revision+1}
   return Products(self.store).mutation(owner,'draft-update:'+ref,key,{'revision':revision,'body':body},'register',action)
@@ -94,7 +112,7 @@ class Drafts:
    if type(revision) is not int or draft['revision']!=revision:raise Conflict('Draft revision changed')
    body=json.loads(draft['body_json']);view=TransactionStore(con,self.store);domain=Conversations(view)
    product=self._materialize(con,owner,draft);product_id=product['id']
-   pub=domain.publish(owner,product_id,body['policy'],body['system'],'release:'+key)
+   pub=domain.publish(owner,product_id,body['policy'],body['system'],'release:'+key,harness=body.get('harness'))
    con.execute('INSERT INTO draft_releases VALUES(?,?,?,?)',(pub['id'],ref,revision,purpose))
    if purpose=='publish':con.execute('UPDATE agent_drafts SET default_publication_id=? WHERE id=?',(pub['id'],ref))
    result={'publication':pub,'draft_id':ref,'draft_revision':revision,'purpose':purpose}

@@ -105,6 +105,12 @@ class Capabilities:
             from .container_trust import enforce_execution
             enforce_execution(dict(execution))
             refs = json.loads(execution['request_json']).get('_agent', {})
+            from .harness_bindings import execution_bundle
+            from .products import Denied
+            harness_denied=None
+            try:execution_bundle(con,execution)
+            except Denied:harness_denied='HARNESS_PERMISSION_REVOKED'
+            except (Conflict,ValueError):harness_denied='HARNESS_BINDING_UNAVAILABLE'
             if policy.version==2:
                 from .products import require
                 require(con,execution['user_id'],'invoke')
@@ -117,15 +123,23 @@ class Capabilities:
             if previous and previous['request_hash'] != digest:
                 raise Conflict('Capability sequence reused with different request')
             # Revocation/deletion prevents returning a cached private value too.
-            denied = ('NAMESPACE_DELETED' if namespace['state'] != 'ACTIVE' else
+            denied = harness_denied or ('NAMESPACE_DELETED' if namespace['state'] != 'ACTIVE' else
                       'BINDING_REVOKED' if binding['state'] != 'ACTIVE' else None)
             if previous:
                 return {'seq': seq, 'ok': False, 'error': denied} if denied else json.loads(previous['response_json'])
             from .external_capabilities import last_sequence
             if con.execute('SELECT 1 FROM external_calls WHERE execution_id=? AND seq=?',(execution_id,seq)).fetchone():
                 raise Conflict('Capability sequence reused across kinds')
+            if con.execute('SELECT 1 FROM managed_resource_calls WHERE execution_id=? AND seq=?',(execution_id,seq)).fetchone():
+                raise Conflict('Capability sequence reused across kinds')
+            if con.execute('SELECT 1 FROM managed_tool_calls WHERE execution_id=? AND seq=?',(execution_id,seq)).fetchone():
+                raise Conflict('Capability sequence reused across kinds')
             last = last_sequence(con,execution_id)
             if policy.version==2 and con.execute("SELECT 1 FROM external_calls WHERE execution_id=? AND status='PENDING'",(execution_id,)).fetchone():
+                raise Conflict('Previous capability result is unresolved')
+            if con.execute("SELECT 1 FROM managed_resource_calls WHERE execution_id=? AND status IN ('PENDING','UNKNOWN')",(execution_id,)).fetchone():
+                raise Conflict('Previous capability result is unresolved')
+            if con.execute("SELECT 1 FROM managed_tool_calls WHERE execution_id=? AND status IN ('PENDING','UNKNOWN')",(execution_id,)).fetchone():
                 raise Conflict('Previous capability result is unresolved')
             if seq != last + 1:
                 raise Conflict('Capability sequence must be contiguous')

@@ -1,0 +1,13 @@
+"""Read-only assertions for an explicitly named disposable V4-2B UI fixture."""
+import argparse,json,sqlite3
+from pathlib import Path
+parser=argparse.ArgumentParser();parser.add_argument('fixture_root',type=Path);args=parser.parse_args()
+con=sqlite3.connect('file:'+str(args.fixture_root/'provider/provider.sqlite3')+'?mode=ro',uri=True);con.row_factory=sqlite3.Row
+counts={t:con.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ['deployments','deployment_generations','deployment_conversations','conversation_turns','infra_executions','runtime_leases','long_memory_namespaces']}
+d=con.execute("SELECT * FROM deployments WHERE owner='developer'").fetchone()
+generations=con.execute('SELECT * FROM deployment_generations WHERE deployment_id=? ORDER BY generation',(d['id'],)).fetchall()
+origins=con.execute('SELECT m.generation,c.publication_id FROM deployment_conversations m JOIN conversations c ON c.id=m.conversation_id WHERE m.deployment_id=? ORDER BY m.generation',(d['id'],)).fetchall()
+turns=con.execute('SELECT t.context_json,e.state FROM conversation_turns t JOIN infra_executions e ON e.id=t.execution_id').fetchall()
+checks={'counts_match_browser_actions':counts=={'deployments':2,'deployment_generations':4,'deployment_conversations':3,'conversation_turns':2,'infra_executions':2,'runtime_leases':0,'long_memory_namespaces':0},'switch_and_rollback_append_generations':[g['generation'] for g in generations]==[1,2,3] and generations[0]['publication_id']==generations[2]['publication_id']!=generations[1]['publication_id'],'old_and_new_conversations_fixed':[(r['generation'],r['publication_id']) for r in origins]==[(1,generations[0]['publication_id']),(2,generations[1]['publication_id'])],'both_old_session_turns_keep_old_publication':len(turns)==2 and all(json.loads(t['context_json'])['publication_id']==generations[0]['publication_id'] for t in turns),'both_turns_used_endpoint_receipts':con.execute("SELECT count(*) FROM product_receipts WHERE operation LIKE 'endpoint-turn:%'").fetchone()[0]==2,'queued_tests_canceled_no_guest_allocations':all(t['state']=='CANCELED' for t in turns) and counts['runtime_leases']==0,'admin_is_separate_owner':con.execute("SELECT count(*) FROM deployment_conversations WHERE owner='operator'").fetchone()[0]==1,'disable_cancel_restore_without_extra_revision':d['revision']==6 and d['state']=='ENABLED'}
+assert all(checks.values()),checks
+print(json.dumps({'scope':'Local UI metadata fixture, queue admission and cancellation only; no guest/model execution or production deployment','counts':counts,'checks':checks},ensure_ascii=False,indent=2))

@@ -198,7 +198,7 @@ class ConversationsCore(unittest.TestCase):
         with self.assertRaises(ValueError):self.domain.publish('alice',code['id'],self.policy,'injected','invalid')
     def test_schema_init_is_repeatable_without_changing_existing_data(self):
         before=self.counts();self.store.init();self.assertEqual(self.counts(),before)
-        self.assertEqual(self.store.query('SELECT max(version) n FROM schema_version')[0]['n'],9)
+        self.assertEqual(self.store.query('SELECT max(version) n FROM schema_version')[0]['n'],22)
     def test_history_order_uses_message_sequence_when_wall_clock_moves_backward(self):
         with patch('provider.conversations.time.time',return_value=1000):
             first=self.submit('first',message='first');self.success(first,100)
@@ -254,7 +254,7 @@ class ConversationsCore(unittest.TestCase):
             store.init();self.assertEqual(legacy_rows(),before)
             self.assertEqual((Path(directory)/artifact).read_bytes(),original)
             self.assertEqual(products.get('alice',pub['id'])['workspace']['revision'],1)
-            self.assertEqual(store.query('SELECT max(version) n FROM schema_version')[0]['n'],9)
+            self.assertEqual(store.query('SELECT max(version) n FROM schema_version')[0]['n'],22)
 
     def test_other_conversation_never_inherits_history_or_checkpoint(self):
         self.success(self.submit(),999)

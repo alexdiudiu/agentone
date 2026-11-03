@@ -91,5 +91,11 @@ class Gateway(unittest.TestCase):
  def test_guest_cannot_select_protocol_or_namespace(self):
   for field in ['protocol','owner','namespace_id','connection_id']:
    with self.assertRaises(ValueError):self.call(self.request()|{field:'foreign'})
+ def test_legacy_model_binding_cannot_add_managed_tools(self):
+  for name in ['browser_extract','code_execute','remote_runtime_info','remote_workspace_rules','long_memory_get','long_memory_put','long_memory_delete']:
+   request=self.request();request['tools']=[protocol.TOOL_CATALOG[name]]
+   with self.assertRaises(ValueError):self.call(request)
+  self.assertEqual(self.calls,0)
+  self.assertFalse(self.store.query('SELECT * FROM external_calls'))
 
 if __name__=='__main__':unittest.main(verbosity=2)

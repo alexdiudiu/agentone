@@ -23,12 +23,14 @@ async def lifespan(app):
     budget()
     disabled_backends()
     store.init()
+    from .runtime_configuration import configure
+    configure(store)
     credentials = Path(os.environ.get("PROVIDER_USERS", "/run/secrets/users.json"))
     store.seed_users(json.loads(credentials.read_text()))
     yield
 
 
-app = FastAPI(title="Agent Infra Provider Lab", version="0.11.0", lifespan=lifespan)
+app = FastAPI(title="Agent Infra Provider Lab", version="0.12.0", lifespan=lifespan)
 
 
 def user(authorization: str = Header(default="")):
@@ -83,7 +85,7 @@ def health():
         age = round(max(0, time.time() - float(beat.read_text())), 1)
     except (OSError, ValueError):
         age = None
-    return {"status": "ok", "version": "0.11.0", "revision": os.environ.get("PROVIDER_REVISION", "dev"),
+    return {"status": "ok", "version": "0.12.0", "product_version":"0.3.0", "revision": os.environ.get("PROVIDER_REVISION", "dev"),
             "worker_heartbeat_age": age}
 
 
@@ -173,3 +175,24 @@ app.include_router(product_router(store, user, detail))
 
 from .conversation_api import make_router as conversation_router
 app.include_router(conversation_router(store, user))
+
+from .infra_registry_api import make_router as infra_registry_router
+app.include_router(infra_registry_router(store, user))
+
+from .harness_api import make_router as harness_router
+app.include_router(harness_router(store, user))
+
+from .long_memory_api import make_router as long_memory_router
+app.include_router(long_memory_router(store, user))
+
+from .harness_definitions_api import make_router as harness_definitions_router
+app.include_router(harness_definitions_router(store, user))
+
+from .deployments_api import make_router as deployments_router
+app.include_router(deployments_router(store,user))
+
+from .skills_api import make_router as skills_router
+app.include_router(skills_router(store, user))
+
+from .knowledge_api import make_router as knowledge_router
+app.include_router(knowledge_router(store,user))

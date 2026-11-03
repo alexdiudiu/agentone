@@ -1,0 +1,20 @@
+# Candidate-only policy. Keep global userns restrictions and docker-default intact.
+# Applies only when explicitly selected on the isolated browser container.
+#include <tunables/global>
+profile agentone-browser-v1 flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  network,
+  capability,
+  file,
+  umount,
+  userns,
+  signal (receive) peer=unconfined,
+  signal (send,receive) peer=agentone-browser-v1,
+  ptrace (read,readby,trace,tracedby) peer=agentone-browser-v1,
+  deny mount,
+  deny /sys/** wklx,
+  deny /proc/sys/** wklx,
+  deny /proc/sysrq-trigger rwklx,
+  deny /proc/kcore rwklx,
+  deny /proc/kallsyms r,
+}

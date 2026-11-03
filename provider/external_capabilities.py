@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS external_calls(execution_id TEXT NOT NULL REFERENCES 
 
 
 def last_sequence(con,eid):
-    return con.execute('SELECT coalesce(max(seq),0) FROM (SELECT seq FROM capability_calls WHERE execution_id=? UNION ALL SELECT seq FROM external_calls WHERE execution_id=?)',(eid,eid)).fetchone()[0]
+    return con.execute('SELECT coalesce(max(seq),0) FROM (SELECT seq FROM capability_calls WHERE execution_id=? UNION ALL SELECT seq FROM external_calls WHERE execution_id=? UNION ALL SELECT seq FROM managed_resource_calls WHERE execution_id=? UNION ALL SELECT seq FROM managed_tool_calls WHERE execution_id=?)',(eid,eid,eid,eid)).fetchone()[0]
 
 
 class ExternalCapabilities:
@@ -51,6 +51,11 @@ class ExternalCapabilities:
         from .container_trust import enforce_execution
         enforce_execution(dict(execution))
         refs=json.loads(execution['request_json']).get('_agent',{})
+        from .harness_bindings import execution_bundle
+        from .products import Denied
+        try:execution_bundle(con,execution)
+        except Denied:return 'HARNESS_PERMISSION_REVOKED',None
+        except (Conflict,ValueError):return 'HARNESS_BINDING_UNAVAILABLE',None
         if refs.get('protocol')=='agentone-conversation-v2':
             from .products import require, Denied
             try:require(con,execution['user_id'],'invoke')
@@ -83,16 +88,29 @@ class ExternalCapabilities:
                 from .model_backend import validate
             validate(request)
         raw=packed(request,policy.request if kind=='model' else 4096);digest=hashlib.sha256(raw.encode()).hexdigest()
+        harness=None
         with self.store.tx() as con:
             denial,binding=self.authorize(con,eid,lid,kind)
             if denial=='EXECUTION_INACTIVE':raise Conflict('Execution no longer authorized')
+            if kind=='model' and not denial:
+                from .harness_bindings import execution_bundle
+                execution=con.execute('SELECT * FROM infra_executions WHERE id=?',(eid,)).fetchone()
+                harness=execution_bundle(con,execution)
+                if harness is None and {tool['name'] for tool in request['tools']} & {'long_memory_get','long_memory_put','long_memory_delete','browser_navigate','browser_extract','code_execute','remote_runtime_info','remote_workspace_rules','knowledge_search','business_expense_check'}:
+                    raise ValueError('Managed model tools require an explicit Harness')
+                if harness and not {tool['name'] for tool in request['tools']} <= {tool['name'] for tool in harness['model_tools']}:
+                    raise ValueError('Model tools exceed the fixed Harness declaration')
             old=con.execute('SELECT * FROM external_calls WHERE execution_id=? AND seq=?',(eid,seq)).fetchone()
             if con.execute('SELECT 1 FROM capability_calls WHERE execution_id=? AND seq=?',(eid,seq)).fetchone():raise Conflict('Capability sequence reused across kinds')
+            if con.execute('SELECT 1 FROM managed_resource_calls WHERE execution_id=? AND seq=?',(eid,seq)).fetchone():raise Conflict('Capability sequence reused across kinds')
+            if con.execute('SELECT 1 FROM managed_tool_calls WHERE execution_id=? AND seq=?',(eid,seq)).fetchone():raise Conflict('Capability sequence reused across kinds')
             if old:
                 if old['request_hash']!=digest:raise Conflict('Capability sequence reused with different request')
                 if denial:return {'seq':seq,'ok':False,'error':denial}
                 return json.loads(old['response_json']) if old['status']!='PENDING' else {'seq':seq,'ok':False,'error':'RESULT_UNKNOWN'}
             if seq!=last_sequence(con,eid)+1:raise Conflict('Capability sequence must be contiguous')
+            if con.execute("SELECT 1 FROM managed_resource_calls WHERE execution_id=? AND status IN ('PENDING','UNKNOWN')",(eid,)).fetchone():raise Conflict('Previous capability result is unresolved')
+            if con.execute("SELECT 1 FROM managed_tool_calls WHERE execution_id=? AND status IN ('PENDING','UNKNOWN')",(eid,)).fetchone():raise Conflict('Previous capability result is unresolved')
             if policy.version==2 and con.execute("SELECT 1 FROM external_calls WHERE execution_id=? AND status='PENDING'",(eid,)).fetchone():raise Conflict('Previous capability result is unresolved')
             if kind=='model' and policy.version==2:
                 refs=json.loads(con.execute('SELECT request_json FROM infra_executions WHERE id=?',(eid,)).fetchone()[0])['_agent']
@@ -101,7 +119,7 @@ class ExternalCapabilities:
                     if name=='runtime_info' and 'runtime_info' not in refs.get('mcp_binding',{}).get('tools',[]):raise ValueError('Model tool not allowed by publication')
                     operation={'memory_get':'get','memory_put':'put'}.get(name)
                     if operation and operation not in refs.get('memory_binding',{}).get('operations',[]):raise ValueError('Model tool not allowed by publication')
-            if policy.version==2 and kind=='mcp' and con.execute("SELECT count(*) FROM external_calls WHERE execution_id=? AND kind='mcp'",(eid,)).fetchone()[0]>=8:denial=denial or 'TOOL_CALL_QUOTA'
+            if policy.version==2 and kind=='mcp' and con.execute("SELECT count(*) FROM external_calls WHERE execution_id=? AND kind IN ('mcp','mcp_remote','mcp_business')",(eid,)).fetchone()[0]>=8:denial=denial or 'TOOL_CALL_QUOTA'
             if kind=='model' and con.execute("SELECT count(*) FROM external_calls WHERE execution_id=? AND kind='model'",(eid,)).fetchone()[0]>=policy.models:denial=denial or 'MODEL_CALL_QUOTA'
             if op=='mcp.call' and not denial and request['tool'] not in binding['tools']:denial=denial or 'TOOL_NOT_ALLOWED'
             con.execute("INSERT INTO external_calls VALUES(?,?,?,?,'PENDING','',0,?)",(eid,seq,kind,digest,time.time()))
@@ -135,6 +153,9 @@ class ExternalCapabilities:
             ms=round((time.monotonic()-started)*1000)
             con.execute('UPDATE external_calls SET status=?,response_json=?,duration_ms=? WHERE execution_id=? AND seq=?',(status,packed(response,policy.response),ms,eid,seq))
             metadata={'seq':seq,'capability':kind,'op':op,'status':status,'duration_ms':ms}
+            if kind=='model' and harness:
+                metadata['declared_tools']=[tool['name'] for tool in request['tools']]
+                metadata['harness_sha256']=harness['binding_sha256']
             if op=='mcp.call':metadata['tool']=request['tool']
             if response['ok']:
                 for key in ('sdk_version','protocol_version','server_name','model','usage','transport'):

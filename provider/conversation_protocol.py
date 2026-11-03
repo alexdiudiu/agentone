@@ -120,7 +120,7 @@ def validate_context(value):
     """Validate a trusted server-built context and return a detached JSON copy."""
     raw = encode(value, CONTEXT_BYTES)
     fields(value, ('protocol', 'conversation_id', 'turn_id', 'execution_id', 'publication_id',
-                   'snapshot', 'workspace', 'input', 'history', 'attachments', 'checkpoint'), ('capabilities', 'dependencies'))
+                   'snapshot', 'workspace', 'input', 'history', 'attachments', 'checkpoint'), ('capabilities', 'dependencies', 'harness'))
     if value['protocol'] != PROTOCOL:
         fail('Unsupported conversation protocol')
     for key in ('conversation_id', 'turn_id', 'execution_id', 'publication_id'):
@@ -171,14 +171,14 @@ def validate_context(value):
         encode(checkpoint, CHECKPOINT_BYTES)
     if 'capabilities' in value:
         capabilities = value['capabilities']
-        fields(capabilities, (), ('memory', 'mcp', 'model'))
+        fields(capabilities, (), ('memory', 'mcp', 'model','browser','code_execution','mcp_remote','memory_longterm','knowledge','mcp_business'))
         for kind, description in capabilities.items():
-            fields(description, ('client_path', 'operations', 'max_calls') if kind == 'memory' else ('client_path',))
+            fields(description, ('client_path', 'operations', 'max_calls') if kind in ('memory','browser','code_execution','mcp_remote','memory_longterm','knowledge','mcp_business') else ('client_path',))
             if description['client_path'] != '/workspace/capability_client.py':
                 fail('Invalid guest capability client path')
-            if kind == 'memory':
+            if kind in ('memory','browser','code_execution','mcp_remote','memory_longterm','knowledge','mcp_business'):
                 operations = description['operations']
-                if type(operations) is not list or not operations or any(type(op) is not str for op in operations) or len(operations) != len(set(operations)) or not set(operations) <= {'get', 'put', 'delete'}:
+                if type(operations) is not list or not operations or any(type(op) is not str for op in operations) or len(operations) != len(set(operations)) or not set(operations) <= ({'get', 'put', 'delete'} if kind in ('memory','memory_longterm') else {'navigate','extract'} if kind=='browser' else {'execute'} if kind=='code_execution' else {'search'} if kind=='knowledge' else {'expense_check'} if kind=='mcp_business' else {'runtime_info','workspace_rules'}):
                     fail('Invalid memory operations')
                 if type(description['max_calls']) is not int or description['max_calls'] not in (16, 24):
                     fail('Invalid capability call budget')
@@ -188,6 +188,14 @@ def validate_context(value):
         if dependency['dependency_profile'] != 'langgraph-v1' or dependency['model_mode'] not in ('deterministic_stub', 'real_model'):
             fail('Invalid dependency declaration')
         digest(dependency['dependency_sha256'])
+    if 'harness' in value:
+        harness=value['harness']
+        fields(harness,('binding_sha256','allowed_tools','workspace_operations'))
+        if type(harness['binding_sha256']) is not str or not harness['binding_sha256'].startswith('sha256:'):fail('Invalid Harness binding digest')
+        digest(harness['binding_sha256'][7:])
+        for key,allowed in [('allowed_tools',{'runtime_info','summarize_csv','read_file','write_file','memory_get','memory_put','long_memory_get','long_memory_put','long_memory_delete','browser_navigate','browser_extract','code_execute','remote_runtime_info','remote_workspace_rules','knowledge_search','business_expense_check'}),('workspace_operations',{'read_file','write_file','summarize_csv'})]:
+            names=harness[key]
+            if type(names) is not list or len(names)>len(allowed) or any(type(n) is not str or n not in allowed for n in names) or len(names)!=len(set(names)):fail('Invalid Harness tools')
     return json.loads(raw)
 
 def validate_output(value):

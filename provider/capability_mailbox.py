@@ -41,7 +41,7 @@ WRITE_V2 = WRITE.replace('4096','16384')
 
 
 class Mailbox:
-    def __init__(self, store, execution, lease, instance):
+    def __init__(self, store, execution, lease, instance, *, managed_adapters=None):
         from .capabilities import Capabilities
         from .capability_limits import limits
         self.policy=limits(store,execution['id'])
@@ -50,6 +50,7 @@ class Mailbox:
         self.capabilities = Capabilities(store)
         self.execution, self.lease, self.instance = execution, lease, instance
         self.last = None
+        self.managed_adapters=managed_adapters or {}
 
     def poll(self, check=lambda: None):
         result = self.instance.exec_run(['python3', '-I', '-c', self.read])
@@ -67,7 +68,29 @@ class Mailbox:
         if canonical == self.last:
             return
         check()
-        if isinstance(request,dict) and request.get('op') in ('mcp.list','mcp.call','model.call'):
+        if isinstance(request,dict) and request.get('op') in ('browser.acquire','browser.navigate','browser.extract','code.acquire','code.execute'):
+            if self.policy.version!=2:raise ValueError('Browser requires conversation protocol v2')
+            if request['op'] in ('browser.acquire','code.acquire'):
+                if set(request)!={'seq','op'}:raise ValueError('Invalid Browser acquire fields')
+                from .managed_resources import ManagedResources
+                response=ManagedResources(self.capabilities.store,self.managed_adapters).acquire(self.execution['id'],self.lease['id'],{'seq':request['seq'],'capability_id':'code_execution' if request['op']=='code.acquire' else 'browser'})
+                check()
+            else:
+                from .managed_tools import ManagedTools
+                response=ManagedTools(self.capabilities.store,self.managed_adapters).call(self.execution['id'],self.lease['id'],request,check)
+        elif isinstance(request,dict) and request.get('op')=='knowledge.search':
+            from .knowledge_calls import KnowledgeCalls
+            response=KnowledgeCalls(self.capabilities.store).call(self.execution['id'],self.lease['id'],request)
+        elif isinstance(request,dict) and request.get('op') in ('long_memory.get','long_memory.put','long_memory.delete'):
+            from .long_memory_calls import LongMemoryCalls
+            response=LongMemoryCalls(self.capabilities.store).call(self.execution['id'],self.lease['id'],request)
+        elif isinstance(request,dict) and request.get('op') in ('mcp_business.list','mcp_business.call'):
+            from .business_calls import BusinessCalls
+            response=BusinessCalls(self.capabilities.store).call(self.execution['id'],self.lease['id'],request,check)
+        elif isinstance(request,dict) and request.get('op') in ('mcp_remote.list','mcp_remote.call'):
+            from .mcp_remote_calls import RemoteMCPCalls
+            response=RemoteMCPCalls(self.capabilities.store).call(self.execution['id'],self.lease['id'],request,check)
+        elif isinstance(request,dict) and request.get('op') in ('mcp.list','mcp.call','model.call'):
             from .external_capabilities import ExternalCapabilities
             response = ExternalCapabilities(self.capabilities.store).call(self.execution['id'],self.lease['id'],request,check)
         else:

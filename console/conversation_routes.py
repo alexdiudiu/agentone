@@ -7,15 +7,27 @@ from .v2_client import UpstreamError
 
 ID=r'[A-Za-z0-9_-]{1,80}'
 READ=[r'drafts',rf'drafts/{ID}',r'products',r'publications',r'capabilities',r'conversations',rf'publications/{ID}',rf'conversations/{ID}',rf'conversations/{ID}/workspace',rf'conversations/{ID}/data',rf'conversations/{ID}/turns/{ID}',rf'conversations/{ID}/files/[A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}',rf'conversations/{ID}/turns/{ID}/artifacts/{ID}']
-WRITE=[r'drafts',rf'drafts/{ID}',rf'drafts/{ID}/releases',rf'drafts/{ID}/versions',rf'drafts/{ID}/default',rf'products/{ID}/lifecycle',rf'drafts/{ID}/lifecycle',rf'publications/{ID}/lifecycle',rf'conversations/{ID}/lifecycle',rf'conversations/{ID}/revoke',rf'conversations/{ID}/memory-delete',rf'conversations/{ID}/file-delete',r'products',rf'products/{ID}/publications',rf'publications/{ID}/status',rf'publications/{ID}/conversations',rf'conversations/{ID}/turns',rf'conversations/{ID}/csv',rf'conversations/{ID}/turns/{ID}/cancel']
+WRITE=[r'drafts',rf'drafts/{ID}',rf'drafts/{ID}/releases',rf'drafts/{ID}/versions',rf'drafts/{ID}/default',rf'products/{ID}/lifecycle',rf'products/{ID}/availability',rf'drafts/{ID}/lifecycle',rf'publications/{ID}/lifecycle',rf'conversations/{ID}/lifecycle',rf'conversations/{ID}/revoke',rf'conversations/{ID}/memory-delete',rf'conversations/{ID}/file-delete',r'products',rf'products/{ID}/publications',rf'publications/{ID}/status',rf'publications/{ID}/conversations',rf'conversations/{ID}/turns',rf'conversations/{ID}/csv',rf'conversations/{ID}/turns/{ID}/cancel']
+READ += [r'harness-definitions',rf'harness-definitions/{ID}',rf'harness-definitions/{ID}/versions',rf'harness-definitions/versions/{ID}']
+WRITE += [r'harness-definitions',rf'harness-definitions/{ID}/updates',rf'harness-definitions/{ID}/versions',rf'harness-definitions/{ID}/archive',rf'harness-definitions/versions/{ID}/instances']
+
+READ += [rf'conversations/{ID}/turns/{ID}/runtime',rf'deployments/{ID}/conversations']
+READ += [r'deployments',rf'deployments/{ID}',rf'deployments/{ID}/generations',rf'endpoints/{ID}/conversations/{ID}']
+WRITE += [r'deployments',rf'deployments/{ID}/targets',rf'deployments/{ID}/status',rf'endpoints/{ID}/conversations',rf'endpoints/{ID}/conversations/{ID}/turns']
+READ += [r'skills',rf'skills/{ID}',rf'skills/{ID}/versions',rf'skills/versions/{ID}',rf'skills/versions/{ID}/document']
+WRITE += [r'skills',rf'skills/{ID}/updates',rf'skills/{ID}/versions',rf'skills/{ID}/archive',rf'skills/versions/{ID}/revoke']
+READ += [r'knowledge',rf'knowledge/{ID}',rf'knowledge/versions/{ID}']
+WRITE += [r'knowledge',r'knowledge/search',rf'knowledge/{ID}/versions',rf'knowledge/{ID}/delete']
 
 def make_router(client,authenticate,accounts):
  router=APIRouter(prefix='/console/v2/api');journal=RequestJournal(accounts)
  def call(who,path,method='GET',body=None,key=None,binary=False):
   if client is None:raise HTTPException(503,'尚未配置资源连接')
   try:
-   result=client.call(who,'/agentone/v2/'+path,method,body,key,binary=binary)
+   prefix='/agentone/v4/' if path.split('/')[0] in {'harness-definitions','deployments','endpoints','skills','knowledge'} else '/agentone/v2/'
+   result=client.call(who,prefix+path,method,body,key,binary=binary)
    if method=='POST' and path.endswith('/lifecycle') and body.get('action')=='cleanup' and result.get('state')=='DONE':journal.scrub_conversation(who,path.split('/')[1])
+   if method=='POST' and path.startswith('knowledge/') and path.endswith('/delete') and result.get('state')=='DELETED':journal.scrub_knowledge(who)
    return result
   except UpstreamError as e:
    messages={403:'当前身份未获权限或连接已撤销',404:'资源不存在或不属于当前身份',409:'资源忙、版本变化或请求键冲突，请检查原请求',422:'输入或配置未通过校验',429:'资源配额已满',503:'连接中断，提交结果待确认'}
@@ -41,8 +53,12 @@ def make_router(client,authenticate,accounts):
   if '..' in path or not any(re.fullmatch(pattern,path) for pattern in READ):raise HTTPException(404)
   query=request.query_params
   if query:
-   if not re.fullmatch(rf'conversations/{ID}',path) or list(query.keys())!=['after_seq'] or len(query.getlist('after_seq'))!=1 or not re.fullmatch(r'[0-9]{1,12}',query['after_seq']):raise HTTPException(422,'消息游标无效')
-   path+='?after_seq='+query['after_seq']
+   if re.fullmatch(rf'deployments/{ID}/conversations',path):
+    if list(query.keys())!=['before'] or len(query.getlist('before'))!=1 or not re.fullmatch(r'[1-9][0-9]{0,18}',query['before']) or int(query['before'])>=2**63:raise HTTPException(422,'会话游标无效')
+    path+='?before='+query['before']
+   else:
+    if not re.fullmatch(rf'(?:conversations/{ID}|endpoints/{ID}/conversations/{ID})',path) or list(query.keys())!=['after_seq'] or len(query.getlist('after_seq'))!=1 or not re.fullmatch(r'[0-9]{1,12}',query['after_seq']):raise HTTPException(422,'消息游标无效')
+    path+='?after_seq='+query['after_seq']
   binary='/files/' in path or '/artifacts/' in path
   result=call(who,path,binary=binary)
   if binary:

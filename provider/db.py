@@ -29,6 +29,7 @@ class Store:
             con.execute("BEGIN IMMEDIATE")
             yield con
             con.commit()
+
         except BaseException:
             con.rollback()
             raise
@@ -91,6 +92,43 @@ class Store:
             from .lifecycle import SCHEMA as LIFECYCLE_SCHEMA
             con.executescript(LIFECYCLE_SCHEMA)
             con.execute('INSERT OR IGNORE INTO schema_version VALUES(9)')
+            from .infra_registry import SCHEMA as INFRA_REGISTRY_SCHEMA
+            con.executescript(INFRA_REGISTRY_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(10)')
+            from .infra_control import SCHEMA as INFRA_CONTROL_SCHEMA
+            con.executescript(INFRA_CONTROL_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(11)')
+            from .health_monitor import SCHEMA as HEALTH_SCHEMA
+            con.executescript(HEALTH_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(12)')
+            from .harness_bindings import SCHEMA as HARNESS_BINDING_SCHEMA
+            con.executescript(HARNESS_BINDING_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(13)')
+            from .resource_ledger import SCHEMA as RESOURCE_LEDGER_SCHEMA
+            con.executescript(RESOURCE_LEDGER_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(14)')
+            from .managed_resources import SCHEMA as MANAGED_RESOURCE_SCHEMA
+            con.executescript(MANAGED_RESOURCE_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(15)')
+            from .managed_tools import SCHEMA as MANAGED_TOOL_SCHEMA
+            con.executescript(MANAGED_TOOL_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(16)')
+            from .long_memory import SCHEMA as LONG_MEMORY_SCHEMA
+            con.executescript(LONG_MEMORY_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(17)')
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(18)')
+            from .harness_definitions import SCHEMA as HARNESS_DEFINITIONS_SCHEMA
+            con.executescript(HARNESS_DEFINITIONS_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(19)')
+            from .deployments import SCHEMA as DEPLOYMENTS_SCHEMA
+            con.executescript(DEPLOYMENTS_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(20)')
+            from .skills import SCHEMA as SKILLS_SCHEMA
+            con.executescript(SKILLS_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(21)')
+            from .knowledge import SCHEMA as KNOWLEDGE_SCHEMA
+            con.executescript(KNOWLEDGE_SCHEMA)
+            con.execute('INSERT OR IGNORE INTO schema_version VALUES(22)')
             con.commit()
 
     def seed_users(self, entries):
@@ -135,7 +173,17 @@ class Store:
         eid = "exe-" + uuid.uuid4().hex
         now = time.time()
         from .planner import plan
-        stored = {**request, "_plan": plan(request)}
+        from .infra_control import bind_plan
+        from .planner import PlanningError
+        try:
+            selected_plan = bind_plan(con, plan(request))
+            if request.get('_harness_main'):
+                main = request['_harness_main']
+                if main['provider_id'] != selected_plan.get('registry_provider_id') or main['template_id'] != selected_plan.get('registry_template_id'):
+                    raise Conflict('Pinned Harness main template is not selected')
+        except (Conflict, ValueError) as error:
+            raise PlanningError(str(error)) from None
+        stored = {**request, "_plan": selected_plan}
         con.execute("INSERT INTO infra_executions(id,user_id,idem_key,request_hash,request_json,state,created_at,updated_at) VALUES(?,?,?,?,?,'QUEUED',?,?)",
                     (eid, uid, key, digest, json.dumps(stored, sort_keys=True), now, now))
         self.event(con, eid, "QUEUED", stored["_plan"]["selection_reason"])
@@ -186,6 +234,25 @@ class Store:
                 con.execute("UPDATE infra_executions SET state='FAILED',error='PROVIDER_DISABLED',updated_at=? WHERE id=?", (time.time(), eid))
                 self.event(con, eid, 'FAILED', 'PROVIDER_DISABLED; pinned plan was not rerouted')
                 return None
+            from .infra_control import bind_plan
+            try:
+                verified_plan = bind_plan(con, plan)
+            except (Conflict, ValueError):
+                con.execute("UPDATE infra_executions SET state='FAILED',error='INFRASTRUCTURE_UNAVAILABLE',updated_at=? WHERE id=?", (time.time(), eid))
+                self.event(con, eid, 'FAILED', 'INFRASTRUCTURE_UNAVAILABLE; pinned plan was not rerouted')
+                return None
+            if verified_plan != plan:
+                request['_plan'] = verified_plan
+                con.execute('UPDATE infra_executions SET request_json=? WHERE id=?', (json.dumps(request, sort_keys=True), eid))
+                row = con.execute('SELECT * FROM infra_executions WHERE id=?', (eid,)).fetchone()
+            from .harness_bindings import execution_bundle
+            from .products import Denied
+            try:
+                execution_bundle(con, row)
+            except (Conflict, ValueError, Denied):
+                con.execute("UPDATE infra_executions SET state='FAILED',error='HARNESS_BINDING_UNAVAILABLE',updated_at=? WHERE id=?", (time.time(), eid))
+                self.event(con, eid, 'FAILED', 'HARNESS_BINDING_UNAVAILABLE')
+                return None
             if kind == 'container' and request.get('task_kind') == 'byo_agent':
                 from .container_trust import enforce_execution
                 from .dependencies import ProvisionAbort
@@ -211,25 +278,33 @@ class Store:
             return dict(row), lease
 
     @staticmethod
-    def admission_reason(con, uid, cpu, memory, kind, limits):
-        active = con.execute("SELECT l.*,e.user_id FROM runtime_leases l JOIN infra_executions e ON e.id=l.execution_id WHERE l.state!='RELEASED'").fetchall()
+    def reservations(con):
+        return con.execute("""SELECT l.execution_id,l.provider,l.cpu,l.memory_mb,l.state,e.user_id
+          FROM runtime_leases l JOIN infra_executions e ON e.id=l.execution_id WHERE l.state!='RELEASED'
+          UNION ALL SELECT l.execution_id,l.runtime_kind AS provider,l.cpu,l.memory_mb,l.state,e.user_id
+          FROM capability_resource_leases l JOIN infra_executions e ON e.id=l.execution_id WHERE l.state!='RELEASED'""").fetchall()
+
+    @staticmethod
+    def admission_reason(con, uid, cpu, memory, kind, limits, execution_id=None):
+        active = Store.reservations(con)
+        others = [x for x in active if x['execution_id'] != execution_id]
         reason = None
         if cpu > limits['cpu'] or memory > limits['memory_mb']:
             reason = 'PLAN_EXCEEDS_TASK_BUDGET'
-        elif len(active) >= limits['max_active']:
+        elif len({x['execution_id'] for x in others}) >= limits['max_active']:
             reason = 'GLOBAL_CAPACITY'
         elif sum(x['cpu'] for x in active) + cpu > limits['cpu'] or sum(x['memory_mb'] for x in active) + memory > limits['memory_mb']:
             reason = 'RESOURCE_BUDGET'
-        elif sum(x['user_id'] == uid for x in active) >= limits['per_user']:
+        elif len({x['execution_id'] for x in others if x['user_id'] == uid}) >= limits['per_user']:
             reason = 'USER_CAPACITY'
-        elif sum(x['provider'] == kind for x in active) >= limits['per_backend']:
+        elif len({x['execution_id'] for x in others if x['provider'] == kind}) >= limits['per_backend']:
             reason = 'PROVIDER_CAPACITY'
         return reason
 
     def capacity(self):
         from .planner import budget
         with self.tx() as con:
-            rows = con.execute("SELECT provider,cpu,memory_mb,state FROM runtime_leases WHERE state!='RELEASED'").fetchall()
+            rows = self.reservations(con)
             return {'budget': budget(), 'reserved': {'active': len(rows), 'cpu': sum(x['cpu'] for x in rows),
                     'memory_mb': sum(x['memory_mb'] for x in rows)},
                     'cleanup_failed': sum(x['state'] == 'CLEANUP_FAILED' for x in rows),

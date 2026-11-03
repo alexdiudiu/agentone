@@ -219,6 +219,17 @@ WantedBy=multi-user.target
                 shutil.rmtree(folder)
             return {"released": True}
 
+    def capabilities(self):
+        base = self.root / 'base' / BASE_NAME
+        if base.is_symlink() or not base.is_file():
+            raise ValueError('VM base image unavailable')
+        with base.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if digest != BASE_HASH:
+            raise ValueError('VM base image mismatch')
+        self.virsh('list', '--all', '--name')
+        return {'image_sha256': digest}
+
     def list_managed(self):
         names = self.virsh("list", "--all", "--name").splitlines()
         results = []

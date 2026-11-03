@@ -91,24 +91,26 @@ class Conversations:
         value['name']=con.execute('SELECT name FROM agent_products WHERE id=?',(value['product_id'],)).fetchone()[0]
         release=con.execute('SELECT draft_id,draft_revision,purpose FROM draft_releases WHERE publication_id=?',(ref,)).fetchone()
         value['release']=dict(release) if release else None
+        from .harness_bindings import load, describe
+        harness = load(con, owner, ref, check_runtime=False)
+        if harness:
+            value['harness'] = describe(harness)
         return value
 
-    def publish(self, owner, product_id, policy, system, key):
-        if set(policy) != {'runtime_kind', 'timeout_seconds', 'memory_operations', 'mcp_tools', 'model'}:
-            raise ValueError('Invalid publication policy')
-        from .mcp_catalog import TOOLS
-        kind = policy['runtime_kind']
-        if kind not in ('vm', 'microvm', 'container', 'auto') or type(policy['timeout_seconds']) is not int or not 1 <= policy['timeout_seconds'] <= 300 or type(policy['model']) is not bool:
-            raise ValueError('Invalid runtime policy')
-        for names, allowed in [(policy['memory_operations'], {'get', 'put', 'delete'}), (policy['mcp_tools'], set(TOOLS))]:
-            if type(names) is not list or any(type(n) is not str for n in names) or len(names) != len(set(names)) or not set(names) <= allowed:
-                raise ValueError('Invalid capability allowlist')
+    def publish(self, owner, product_id, policy, system, key, harness=None):
+        from .publication_policy import validate_policy
+        validate_policy(policy)
+        kind=policy['runtime_kind']
         text(system, SYSTEM_BYTES, empty=True)
         payload = {'product_id': product_id, 'policy': policy, 'system': system}
+        if harness is not None:
+            payload['harness'] = harness
         def action(con):
             product = Products.product(con, owner, product_id)
             if con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(product_id,)).fetchone():raise Conflict('Agent draft is archived or deleted')
             if con.execute('SELECT 1 FROM product_lifecycle WHERE id=?',(product_id,)).fetchone():raise Conflict('Agent is archived or deleted')
+            from .lifecycle import Lifecycle
+            Lifecycle.available(con,product_id)
             version = AgentDomain.owned(con, 'agent_versions', product['version_id'], owner)
             declaration = con.execute('SELECT * FROM conversation_versions WHERE version_id=?', (version['id'],)).fetchone()
             if version['protocol'] != PROTOCOL or declaration is None:
@@ -128,9 +130,16 @@ class Conversations:
                         'prompt_mode': declaration['prompt_mode'], 'system': system, 'loop': 'byo'}
             loop = con.execute('SELECT loop FROM version_loop WHERE version_id=?', (version['id'],)).fetchone()
             if loop is not None:snapshot['loop']=loop['loop']
+            from .harness_bindings import freeze, persist
+            bundle = freeze(con, owner, version, snapshot['loop'], policy, harness, product_id=product_id) if harness is not None else None
+            if bundle and bundle.get('skills'):
+                from .skill_bindings import compose
+                snapshot['system']=compose(system,bundle['skills'])
             ref = identifier('pubv2')
             con.execute("INSERT INTO conversation_publications VALUES(?,?,?,?,?,?,'ONLINE',0,?)",
                         (ref, owner, product_id, version['id'], canonical(snapshot), canonical(policy), time.time()))
+            if bundle:
+                persist(con, owner, ref, bundle)
             return self.publication(con, owner, ref)
         return Products(self.store).mutation(owner, 'publish-v2:' + product_id, key, payload, 'publish', action)
 
@@ -139,6 +148,8 @@ class Conversations:
             pub = self.publication(con, owner, publication_id)
             if pub['state'] != 'ONLINE':
                 raise Conflict('Publication is offline')
+            from .harness_bindings import check_publication
+            harness=check_publication(con, owner, pub)
             AgentDomain.quota(con, 'conversations', owner, 8, active=True)
             view = TransactionStore(con)
             domain = AgentDomain(view)
@@ -152,6 +163,12 @@ class Conversations:
                 {'namespace_id': memory['id'], 'operations': policy['memory_operations']} if memory else None,
                 {'server_id': 'runtime-docs-v1', 'tools': policy['mcp_tools']} if policy['mcp_tools'] else None,
                 {'connection_id': 'deepseek-anthropic-v1'} if policy['model'] else None)
+            from .mcp_remote_bindings import bind_conversation
+            bind_conversation(con,revision['id'],harness.get('remote_mcp') if harness else None)
+            from .long_memory_bindings import bind_conversation as bind_long_memory
+            bind_long_memory(con,revision['id'],harness.get('memory_longterm') if harness else None)
+            from .business_bindings import bind_conversation as bind_business
+            bind_business(con,revision['id'],harness.get('business_mcp') if harness else None)
             ref = identifier('conv')
             con.execute("INSERT INTO conversations VALUES(?,?,?,?,?,?,?,'ACTIVE',0,?)",
                         (ref, owner, publication_id, workspace['id'], session['id'], memory['id'] if memory else None, revision['id'], time.time()))
@@ -189,6 +206,8 @@ class Conversations:
             self._reconcile(con, conversation)
             conversation = AgentDomain.owned(con, 'conversations', ref, owner)
             conversation['publication'] = self.publication(con, owner, conversation['publication_id'])
+            origin=con.execute('SELECT m.deployment_id,m.generation,d.name,d.state FROM deployment_conversations m JOIN deployments d ON d.id=m.deployment_id WHERE m.conversation_id=? AND m.owner=? AND d.owner=?',(ref,owner,owner)).fetchone()
+            conversation['deployment_origin']=(dict(origin)|{'endpoint_path':'/agentone/v4/endpoints/'+origin['deployment_id']}) if origin else None
             conversation['turns'] = [self.turn(con, owner, row[0]) for row in con.execute("SELECT t.id FROM conversation_turns t JOIN conversation_messages m ON m.turn_id=t.id AND m.role='user' WHERE t.conversation_id=? ORDER BY m.seq", (ref,)).fetchall()]
             rows = con.execute('SELECT * FROM conversation_messages WHERE conversation_id=? AND seq>? ORDER BY seq LIMIT ?', (ref, after_seq, limit + 1)).fetchall()
             conversation['messages'] = [{'seq': m['seq'], 'turn_id': m['turn_id'], 'role': m['role'], 'content': json.loads(m['content_json'])} for m in rows[:limit]]
@@ -205,7 +224,7 @@ class Conversations:
                 raise Conflict('Memory binding revoked')
             AgentDomain.owned(con, 'memory_namespaces', memory['namespace_id'], owner, live=True)
             result['memory_binding'] = memory
-        for kind in ('mcp', 'model'):
+        for kind in ('mcp', 'model','mcp_remote','memory_longterm','mcp_business'):
             binding = ExternalCapabilities.binding(con, revision, kind)
             if binding:
                 row = con.execute('SELECT state FROM external_bindings WHERE revision_id=? AND kind=?', (revision, kind)).fetchone()
@@ -237,6 +256,8 @@ class Conversations:
             pub = self.publication(con, owner, conversation['publication_id'])
             if pub['state'] != 'ONLINE':
                 raise Conflict('Publication is offline')
+            from .harness_bindings import check_publication, imported_files
+            harness = check_publication(con, owner, pub)
             if conversation['version'] != payload['expected_version']:
                 raise Conflict('Conversation version changed')
             if con.execute("SELECT 1 FROM conversation_turns WHERE conversation_id=? AND state='ACTIVE'", (ref,)).fetchone():
@@ -267,7 +288,7 @@ class Conversations:
             snap = con.execute('SELECT files_json FROM workspace_snapshots WHERE workspace_id=? AND revision=?', (workspace['id'], workspace['revision'])).fetchone()
             if snap is None:
                 raise Conflict('Workspace snapshot missing')
-            attachments = [{'name': name, 'workspace_revision': workspace['revision'], 'sha256': hashlib.sha256(base64.b64decode(value, validate=True)).hexdigest()} for name, value in json.loads(snap['files_json']).items()]
+            attachments = [{'name': name, 'workspace_revision': workspace['revision'], 'sha256': hashlib.sha256(base64.b64decode(value, validate=True)).hexdigest()} for name, value in imported_files(harness,json.loads(snap['files_json'])).items()]
             base = {'protocol': PROTOCOL, 'conversation_id': ref, 'turn_id': turn_id,
                     'execution_id': 'pending', 'publication_id': pub['id'],
                     'snapshot': pub['snapshot'] | {'runtime_kind': selected['runtime_kind']},
@@ -281,6 +302,9 @@ class Conversations:
             request = config | {'task_kind': 'byo_agent', 'startup_delay_seconds': 0, 'product_execution_ref': '',
                                 'input': payload['input'], '_agent': refs,
                                 '_conversation': {'conversation_id': ref, 'turn_id': turn_id}}
+            if harness:
+                refs['harness_sha256'] = harness['binding_sha256']
+                request['_harness_main'] = {k:harness['main'][k] for k in ('provider_id','template_id')}
             scoped = 'conversation:' + hashlib.sha256((ref + ':' + key).encode()).hexdigest()
             eid = self.store.submit_in_tx(con, owner, request, scoped)
             context['execution_id'] = eid
@@ -304,6 +328,9 @@ class Conversations:
             if pub['state']=='ARCHIVED':raise Conflict('Archived publication cannot change online status')
             if online and con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(pub['product_id'],)).fetchone():raise Conflict('Agent is archived or deleted')
             if online and con.execute('SELECT 1 FROM product_lifecycle WHERE id=?',(pub['product_id'],)).fetchone():raise Conflict('Agent is archived or deleted')
+            if online:
+                from .lifecycle import Lifecycle
+                Lifecycle.available(con,pub['product_id'])
             state = 'ONLINE' if online else 'OFFLINE'
             con.execute('UPDATE conversation_publications SET state=?,revision=revision+1 WHERE id=?', (state, ref))
             return self.publication(con, owner, ref)
@@ -324,6 +351,10 @@ class Conversations:
             live = con.execute('SELECT * FROM infra_executions WHERE id=? AND user_id=?', (execution['id'], execution['user_id'])).fetchone()
             if live is None or live['request_json'] != execution['request_json'] or refs['protocol'] != PROTOCOL:
                 raise ValueError('Execution binding mismatch')
+            from .harness_bindings import execution_bundle, operations
+            harness = execution_bundle(con, live)
+            if harness and files and 'write_file' not in operations(harness,'workspace'):
+                raise ValueError('Harness does not permit persistent Workspace output')
             conversation = AgentDomain.owned(con, 'conversations', marker['conversation_id'], execution['user_id'])
             turn = AgentDomain.owned(con, 'conversation_turns', marker['turn_id'], execution['user_id'])
             if turn['conversation_id'] != conversation['id'] or turn['execution_id'] != execution['id'] or refs['workspace_id'] != conversation['workspace_id']:
@@ -404,6 +435,8 @@ class Conversations:
             live = con.execute('SELECT * FROM infra_executions WHERE id=? AND user_id=?', (execution['id'], owner)).fetchone()
             if live is None or live['request_json'] != execution['request_json'] or live['cancel_requested'] or live['state'] not in ('PROVISIONING', 'RUNNING'):
                 raise Conflict('Execution is not authorized to prepare')
+            from .harness_bindings import execution_bundle, imported_files, guest_description
+            harness = execution_bundle(con, live)
             require(con, owner, 'invoke')
             conversation = AgentDomain.owned(con, 'conversations', marker['conversation_id'], owner, live=True)
             turn = AgentDomain.owned(con, 'conversation_turns', marker['turn_id'], owner)
@@ -421,7 +454,7 @@ class Conversations:
             if any(refs.get(k) != v for k, v in dependency.items()):
                 raise ValueError('Conversation dependency binding mismatch')
             bindings = self._bindings(con, owner, service['id'])
-            if any(refs.get(k) != bindings.get(k) for k in ('memory_binding', 'mcp_binding', 'model_binding')):
+            if any(refs.get(k) != bindings.get(k) for k in ('memory_binding', 'mcp_binding', 'model_binding','mcp_remote_binding','memory_longterm_binding','mcp_business_binding')):
                 raise ValueError('Conversation capability binding mismatch')
             workspace = AgentDomain.owned(con, 'agent_workspaces', conversation['workspace_id'], owner, live=True)
             if workspace['revision'] != refs['workspace_revision']:
@@ -430,6 +463,7 @@ class Conversations:
             if row is None:
                 raise Conflict('Conversation file snapshot missing')
             files = json.loads(row['files_json'])
+            files = imported_files(harness, files)
             context = validate_context(json.loads(turn['context_json']))
             for key, value in {'execution_id': execution['id'], 'conversation_id': conversation['id'], 'turn_id': turn['id'], 'publication_id': pub['id']}.items():
                 if context[key] != value:
@@ -450,12 +484,25 @@ class Conversations:
                     context.setdefault('capabilities', {})[kind] = description
             if dependency['dependency_profile'] != 'stdlib-v1':
                 context['dependencies'] = dependency | {'model_mode': 'real_model' if bindings.get('model_binding') else dependency['model_mode']}
+            if harness:
+                context['harness'] = guest_description(harness)
+                if harness.get('memory_longterm'):
+                    context.setdefault('capabilities',{})['memory_longterm']={'client_path':'/workspace/capability_client.py','operations':harness['memory_longterm']['operations'],'max_calls':24}
+                if harness.get('remote_mcp'):
+                    context.setdefault('capabilities',{})['mcp_remote']={'client_path':'/workspace/capability_client.py','operations':harness['remote_mcp']['operations'],'max_calls':24}
+                if harness.get('business_mcp'):
+                    context.setdefault('capabilities',{})['mcp_business']={'client_path':'/workspace/capability_client.py','operations':harness['business_mcp']['operations'],'max_calls':24}
+                if harness.get('knowledge'):
+                    context.setdefault('capabilities',{})['knowledge']={'client_path':'/workspace/capability_client.py','operations':['search'],'max_calls':24}
+                for kind,binding in harness.get('managed',{}).get('bindings',{}).items():
+                    context.setdefault('capabilities',{})[kind]={'client_path':'/workspace/capability_client.py','operations':binding['operations'],'max_calls':24}
             return source, validate_context(context), files
 
     def products(self, owner):
         with self.store.tx() as con:
             rows = con.execute("SELECT p.id,v.input_mode,v.prompt_mode FROM agent_products p JOIN conversation_versions v ON v.version_id=p.version_id WHERE p.owner=? AND NOT EXISTS(SELECT 1 FROM product_lifecycle l WHERE l.id=p.id) AND NOT EXISTS(SELECT 1 FROM agent_drafts d WHERE d.product_id=p.id AND d.state!='ACTIVE') ORDER BY p.created_at DESC", (owner,)).fetchall()
-            return [Products.product(con, owner, r['id']) | {'protocol': PROTOCOL, 'input_mode': r['input_mode'], 'prompt_mode': r['prompt_mode']} for r in rows]
+            from .lifecycle import Lifecycle
+            return [Products.product(con, owner, r['id']) | {'protocol': PROTOCOL, 'input_mode': r['input_mode'], 'prompt_mode': r['prompt_mode'],'availability':Lifecycle.availability_view(con,owner,r['id'])} for r in rows]
 
     def publications(self, owner):
         with self.store.tx() as con:

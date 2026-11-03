@@ -88,7 +88,8 @@ class AgentDomain:
     @staticmethod
     def busy(con, wid):
         return con.execute('''SELECT 1 FROM infra_executions e WHERE json_extract(e.request_json,'$._agent.workspace_id')=?
-        AND (e.state NOT IN ('SUCCEEDED','FAILED','CANCELED') OR EXISTS(SELECT 1 FROM runtime_leases l WHERE l.execution_id=e.id AND l.state!='RELEASED')) LIMIT 1''', (wid,)).fetchone() is not None
+        AND (e.state NOT IN ('SUCCEEDED','FAILED','CANCELED') OR EXISTS(SELECT 1 FROM runtime_leases l WHERE l.execution_id=e.id AND l.state!='RELEASED')
+        OR EXISTS(SELECT 1 FROM capability_resource_leases l WHERE l.execution_id=e.id AND l.state!='RELEASED')) LIMIT 1''', (wid,)).fetchone() is not None
 
     def asset(self, owner, name):
         with self.store.tx() as con:

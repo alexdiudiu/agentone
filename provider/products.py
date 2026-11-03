@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS agent_products(id TEXT PRIMARY KEY,owner TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS product_publications(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),product_id TEXT NOT NULL REFERENCES agent_products(id),revision_id TEXT NOT NULL REFERENCES agent_service_revisions(id),session_id TEXT NOT NULL REFERENCES agent_sessions(id),memory_id TEXT REFERENCES memory_namespaces(id),policy_json TEXT NOT NULL,created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS product_receipts(owner TEXT NOT NULL REFERENCES users(id),operation TEXT NOT NULL,idem_key TEXT NOT NULL,request_hash TEXT NOT NULL,response_json TEXT NOT NULL,PRIMARY KEY(owner,operation,idem_key));
 '''
-PERMISSIONS = {'register', 'publish', 'invoke', 'workspace_write', 'model:deepseek-anthropic-v1'}
+PERMISSIONS = {'register', 'publish', 'invoke', 'workspace_write', 'model:deepseek-anthropic-v1', 'platform:manage', 'capability:browser', 'capability:code', 'capability:mcp_remote', 'memory:read', 'memory:write', 'capability:knowledge', 'capability:business_mcp'}
 
 
 class Denied(Exception):
@@ -38,6 +38,9 @@ class TransactionStore:
     def submit_in_tx(self, con, *args):
         return self.store.submit_in_tx(con, *args)
 
+    def admission_reason(self, *args):
+        return self.store.admission_reason(*args)
+
     @contextlib.contextmanager
     def tx(self):
         yield self.con
@@ -47,12 +50,13 @@ class Products:
     def __init__(self, store):
         self.store = store
 
-    def mutation(self, owner, operation, key, payload, permission, action):
+    def mutation(self, owner, operation, key, payload, permission, action, *, also_require=()):
         if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', key):
             raise ValueError('Invalid idempotency key')
         digest = hashlib.sha256(packed(payload, 45000).encode()).hexdigest()
         with self.store.tx() as con:
             require(con, owner, permission)
+            for additional in also_require:require(con,owner,additional)
             row = con.execute('SELECT * FROM product_receipts WHERE owner=? AND operation=? AND idem_key=?', (owner, operation, key)).fetchone()
             if row:
                 if row['request_hash'] != digest:

@@ -15,6 +15,17 @@ from .conversation_protocol import PROTOCOL
 from .conversations import Conversations
 from .db import Conflict
 from .products import Denied
+from .harness_api import Declaration,BrowserPolicy
+
+
+class HarnessSelection(Strict):
+    declaration: Declaration
+    template_id: str = Field(pattern=r'^template-[a-f0-9]{32}$')
+    managed_templates: dict[str, str] | None = Field(default=None, max_length=2)
+    browser_policy: BrowserPolicy | None = None
+    skill_version_ids: list[str] | None = Field(default=None,max_length=3)
+    knowledge_version_ids: list[str] | None = Field(default=None,max_length=4)
+    memory_namespace_id: str | None = Field(default=None,min_length=1,max_length=80)
 
 
 class Register(Version):
@@ -26,6 +37,7 @@ class Register(Version):
 
 class Publish(Policy):
     system: str = Field(default='', max_length=4096)
+    harness: HarnessSelection | None = None
 
 
 class Turn(Strict):
@@ -57,6 +69,7 @@ class DraftInput(Strict):
     prompt_mode:Literal['code','external']='external'
     system:str=Field(default='',max_length=4096)
     policy:Policy
+    harness:HarnessSelection | None = None
 
 class DraftUpdate(Strict):
     expected_revision:int=Field(ge=0,strict=True)
@@ -69,6 +82,9 @@ class DraftRelease(Strict):
 class RevisionInput(Strict):
     expected_revision:int=Field(ge=0,strict=True)
 
+class Availability(RevisionInput):
+    online:bool=Field(strict=True)
+
 class DefaultRelease(RevisionInput):
     publication_id:str=Field(min_length=1,max_length=80)
 
@@ -80,7 +96,7 @@ class MemoryKey(Strict):
     key:str=Field(min_length=1,max_length=64,pattern=r'^[A-Za-z0-9_.-]+$')
 
 class Revoke(Strict):
-    kind:Literal['model','mcp','memory']
+    kind:Literal['model','mcp','memory','mcp_remote','memory_longterm','mcp_business']
 
 class DeleteFile(Strict):
     name:str=Field(min_length=1,max_length=64)
@@ -118,6 +134,11 @@ def make_router(store, authenticate):
     drafts=Drafts(store)
     from .lifecycle import Lifecycle
     lifecycle=Lifecycle(store)
+
+    @router.post('/products/{ref}/availability')
+    @guarded
+    def availability(ref:str,payload:Availability,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
+        return lifecycle.availability(who['id'],ref,payload.online,payload.expected_revision,key)
 
     @router.post('/publications/{ref}/lifecycle')
     @guarded
@@ -212,12 +233,12 @@ def make_router(store, authenticate):
     @router.post('/drafts',status_code=201)
     @guarded
     def draft_create(payload:DraftInput,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
-        return drafts.create(who['id'],payload.model_dump(),key)
+        return drafts.create(who['id'],payload.model_dump(exclude_none=True),key)
 
     @router.post('/drafts/{ref}')
     @guarded
     def draft_update(ref:str,payload:DraftUpdate,who=Depends(authenticate),key:str=Header(alias='Idempotency-Key')):
-        return drafts.update(who['id'],ref,payload.expected_revision,payload.body.model_dump(),key)
+        return drafts.update(who['id'],ref,payload.expected_revision,payload.body.model_dump(exclude_none=True),key)
 
     @router.post('/drafts/{ref}/releases',status_code=201)
     @guarded
@@ -251,6 +272,12 @@ def make_router(store, authenticate):
         return turn | {'execution': execution, 'leases': store.query('SELECT state FROM runtime_leases WHERE execution_id=?', (eid,)),
                        'events': events, 'artifacts': store.query('SELECT id,name,size,sha256 FROM artifacts WHERE execution_id=?', (eid,))}
 
+    @router.get('/conversations/{ref}/turns/{tid}/runtime')
+    @guarded
+    def runtime(ref:str,tid:str,who=Depends(authenticate)):
+        from .runtime_relations import RuntimeRelations
+        return RuntimeRelations(store).turn(who['id'],ref,tid)
+
     @router.get('/capabilities')
     def capabilities(who=Depends(authenticate)):
         return {'protocol': PROTOCOL, 'conversation_supported': True, 'loop': 'byo',
@@ -271,8 +298,8 @@ def make_router(store, authenticate):
     @router.post('/products/{ref}/publications', status_code=201)
     @guarded
     def publish(ref: str, payload: Publish, who=Depends(authenticate), key: str = Header(alias='Idempotency-Key', min_length=1, max_length=128)):
-        policy = payload.model_dump(); system = policy.pop('system')
-        return domain.publish(who['id'], ref, policy, system, key)
+        policy = payload.model_dump(exclude_none=True); system = policy.pop('system');harness=policy.pop('harness',None)
+        return domain.publish(who['id'], ref, policy, system, key,harness=harness)
 
     @router.get('/publications')
     def publications(who=Depends(authenticate)):

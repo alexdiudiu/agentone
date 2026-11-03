@@ -34,6 +34,16 @@ class ConversationHTTP(unittest.TestCase):
             self.assertEqual(self.client.get('/agentone/v2'+path,headers=self.bob).json(),[])
         for path in [self.root,self.root+'/workspace','/agentone/v2/publications/'+self.pub['id']]:
             self.assertEqual(self.client.get(path,headers=self.bob).status_code,404)
+
+    def test_agent_availability_is_strict_owner_scoped_and_versioned(self):
+        path='/agentone/v2/products/'+self.product['id']+'/availability'
+        body={'online':False,'expected_revision':0}
+        self.assertEqual(self.client.post(path,json=body,headers=self.bob|{'Idempotency-Key':'foreign'}).status_code,404)
+        self.assertEqual(self.post(path,body|{'online':'false'},'bad').status_code,422)
+        self.assertEqual(self.post(path,body,'offline').status_code,200)
+        self.assertEqual(self.post(path,body,'offline').status_code,200)
+        self.assertEqual(self.post(path,{'online':True,'expected_revision':0},'stale').status_code,409)
+        self.assertEqual(self.client.get('/agentone/v2/products').json()[0]['availability']['state'],'OFFLINE')
     def test_registration_contract_and_creation_replay(self):
         data=self.registration|{'name':'HTTP agent','protocol':'agentone-conversation-v2'}
         first=self.post('/agentone/v2/products',data,'register-http');self.assertEqual(first.status_code,201,first.text)

@@ -10,10 +10,31 @@ SCHEMA='''
 CREATE TABLE IF NOT EXISTS lifecycle_audit(seq INTEGER PRIMARY KEY,owner TEXT NOT NULL,resource_id TEXT NOT NULL,action TEXT NOT NULL,created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS conversation_cleanup(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),conversation_id TEXT UNIQUE NOT NULL REFERENCES conversations(id),state TEXT NOT NULL,error TEXT,updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS product_lifecycle(id TEXT PRIMARY KEY REFERENCES agent_products(id),owner TEXT NOT NULL REFERENCES users(id),state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_availability(id TEXT PRIMARY KEY REFERENCES agent_products(id),owner TEXT NOT NULL REFERENCES users(id),state TEXT NOT NULL CHECK(state IN ('ONLINE','OFFLINE')),revision INTEGER NOT NULL);
 '''
 
 class Lifecycle:
  def __init__(self,store):self.store=store
+ @staticmethod
+ def availability_view(con,owner,ref):
+  row=con.execute('SELECT state,revision FROM agent_availability WHERE id=? AND owner=?',(ref,owner)).fetchone()
+  return dict(row) if row else {'state':'ONLINE','revision':0}
+ @staticmethod
+ def available(con,ref):
+  if con.execute("SELECT 1 FROM agent_availability WHERE id=? AND state='OFFLINE'",(ref,)).fetchone():raise Conflict('Agent is offline')
+ def availability(self,owner,ref,online,revision,key):
+  if type(online) is not bool or type(revision) is not int or revision<0:raise ValueError('Invalid availability fields')
+  def perform(con):
+   AgentDomain.owned(con,'agent_products',ref,owner)
+   if con.execute('SELECT 1 FROM product_lifecycle WHERE id=?',(ref,)).fetchone() or con.execute("SELECT 1 FROM agent_drafts WHERE product_id=? AND state!='ACTIVE'",(ref,)).fetchone():raise Conflict('Archived or deleted Agent cannot change availability')
+   current=self.availability_view(con,owner,ref)
+   if revision!=current['revision']:raise Conflict('Agent availability revision changed')
+   state='ONLINE' if online else 'OFFLINE'
+   con.execute('INSERT INTO agent_availability VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,revision=excluded.revision',(ref,owner,state,revision+1))
+   if not online:con.execute("UPDATE conversation_publications SET state='OFFLINE',revision=revision+1 WHERE product_id=? AND owner=? AND state='ONLINE'",(ref,owner))
+   self.audit(con,owner,ref,'AGENT_'+state)
+   return {'id':ref,'state':state,'revision':revision+1,'existing_executions':'continue','publications_automatically_enabled':False}
+  return Products(self.store).mutation(owner,'agent-availability:'+ref,key,{'online':online,'expected_revision':revision},'publish',perform)
  @staticmethod
  def audit(con,owner,ref,action):con.execute('INSERT INTO lifecycle_audit(owner,resource_id,action,created_at) VALUES(?,?,?,?)',(owner,ref,action,time.time()))
  @staticmethod
@@ -112,6 +133,7 @@ class Lifecycle:
      con.execute('UPDATE infra_executions SET request_json=? WHERE id=?',(json.dumps(request),eid))
      con.execute("UPDATE runtime_jobs SET log='' WHERE execution_id=?",(eid,))
      con.execute("UPDATE capability_calls SET response_json='{}' WHERE execution_id=?",(eid,))
+     con.execute("UPDATE managed_tool_calls SET response_json='{}' WHERE execution_id=?",(eid,))
      for call in con.execute('SELECT seq,response_json FROM external_calls WHERE execution_id=?',(eid,)).fetchall():
       response=json.loads(call['response_json'] or '{}');safe={'redacted':True,'usage':response.get('usage',{}),'real_model_call':response.get('real_model_call') is True}
       con.execute('UPDATE external_calls SET response_json=? WHERE execution_id=? AND seq=?',(json.dumps(safe),eid,call['seq']))

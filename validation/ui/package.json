@@ -1,0 +1,11 @@
+{
+  "name": "agentone-ui-component-checks",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "test": "NODE_PATH=./node_modules node --test ../../tests/runtime_relations_ui.test.cjs ../../tests/resources_ui.test.cjs"
+  },
+  "dependencies": {
+    "jsdom": "26.1.0"
+  }
+}

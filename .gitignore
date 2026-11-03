@@ -7,3 +7,5 @@ backups/
 build/
 dependencies/*.zip
 .playwright-cli/
+
+validation/ui/node_modules/

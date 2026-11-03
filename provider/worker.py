@@ -16,14 +16,23 @@ log = logging.getLogger("provider.worker")
 
 
 class Worker:
-    def __init__(self, store, adapter, workload=None):
+    def __init__(self, store, adapter, workload=None, *, capability_adapters=None, managed_adapters=None):
         self.store, self.adapter = store, adapter
         self.adapters = adapter if isinstance(adapter, dict) else {"container": adapter}
         self.workload = Path(workload) if workload else Path(__file__).parent / "workload"
         self.stopping = False
+        self.managed_adapters=managed_adapters or {}
+        from .resource_reaper import ResourceReaper
+        self.resource_reaper = ResourceReaper(store, capability_adapters)
 
     def release(self, lease, reason):
         self.store.set_lease(lease["id"], "RELEASING", reason=reason)
+        try:
+            children_released = self.resource_reaper.release_execution(lease['execution_id'])
+        except Exception:
+            # Preserve unresolved child reservations, but still reclaim the main.
+            children_released = False
+            log.warning('Capability cleanup remains unresolved: %s', lease['execution_id'])
         try:
             self.backend(lease).destroy(lease)
         except Exception as error:
@@ -31,17 +40,23 @@ class Worker:
             log.exception("Cleanup failed: %s", lease["id"])
             return False
         self.store.set_lease(lease["id"], "RELEASED", reason=reason)
-        return True
+        return children_released
 
     def recover(self):
         # 新 Worker 不续跑前任进程的未知作业，先以确定的失败结果收敛真实实例。
+        processed = set()
         for lease in self.store.query("SELECT * FROM runtime_leases WHERE state!='RELEASED'"):
             eid = lease["execution_id"]
+            processed.add(eid)
             state = self.store.query("SELECT state FROM infra_executions WHERE id=?", (eid,))[0]["state"]
             if state not in TERMINAL:
                 self.store.job(eid, "FAILED", log="WORKER_RESTARTED")
                 self.store.transition(eid, "FAILED", "WORKER_RESTARTED")
             self.release(lease, lease["release_reason"] or "WORKER_RESTARTED")
+        # Child cleanup can outlive a successfully released main environment.
+        for row in self.store.query("SELECT DISTINCT execution_id FROM capability_resource_leases WHERE state!='RELEASED'"):
+            if row['execution_id'] not in processed:
+                self.resource_reaper.release_execution(row['execution_id'])
 
     def backend(self, lease):
         # 保持原有单 Adapter 测试注入；生产按持久化的 provider 字段路由。
@@ -68,6 +83,12 @@ class Worker:
             source, context, files = Conversations(self.store).prepare(execution)
         else:
             source, context, files = AgentDomain(self.store).prepare(execution)
+        runtime=None
+        if conversation:
+            from .runtime_assets import select
+            from .harness_bindings import execution_bundle
+            with self.store.tx() as con:bundle=execution_bundle(con,execution)
+            runtime=select(bundle['runtime_fingerprints'] if bundle else None)
         if context.get('dependencies'):
             from .dependencies import Dependencies, ProvisionAbort
             checked_chunks=0
@@ -94,7 +115,7 @@ class Worker:
         if instance.exec_run(['python3', '-I', '-c', code]).exit_code:
             raise ValueError('Agent workspace setup failed')
         if context.get('capabilities'):
-            adapter.put_file(instance, 'capability_client.py', Path(__file__).with_name('capability_client_v2.py' if conversation else 'capability_client.py').read_bytes())
+            adapter.put_file(instance, 'capability_client.py', runtime['capability_client_v2.py'] if conversation else Path(__file__).with_name('capability_client.py').read_bytes())
         adapter.put_file(instance, 'agent.py', source)
         if conversation:
             from .conversation_protocol import encode, CONTEXT_BYTES
@@ -108,12 +129,12 @@ class Worker:
                 if self.stopping:
                     raise ProvisionAbort('WORKER_STOPPED')
             put_context(instance, adapter, encode(context, CONTEXT_BYTES), check_transfer)
-            adapter.put_file(instance, 'conversation_protocol.py', Path(__file__).with_name('conversation_protocol.py').read_bytes())
-            adapter.put_file(instance, 'model_protocol_v2.py', Path(__file__).with_name('model_protocol_v2.py').read_bytes())
+            adapter.put_file(instance, 'conversation_protocol.py', runtime['conversation_protocol.py'])
+            adapter.put_file(instance, 'model_protocol_v2.py', runtime['model_protocol_v2.py'])
         else:
             adapter.put_file(instance, 'agent-input.json', packed(context,20000).encode())
         runner = 'conversation_runner.py' if conversation else 'agent_runner.py'
-        adapter.put_file(instance, 'analyze.py', Path(__file__).with_name(runner).read_bytes())
+        adapter.put_file(instance, 'analyze.py', runtime[runner] if conversation else Path(__file__).with_name(runner).read_bytes())
         for name, encoded in files.items():
             adapter.put_file(instance, 'data/' + name, base64.b64decode(encoded,validate=True))
 
@@ -191,9 +212,9 @@ class Worker:
             job_id = adapter.start_job(container, request["startup_delay_seconds"])
             deadline = time.monotonic() + request["timeout_seconds"]
             mailbox = None
-            if agent_task and any(request["_agent"].get(k+'_binding') for k in ('memory','mcp','model')):
+            if agent_task and (any(request["_agent"].get(k+'_binding') for k in ('memory','mcp','model')) or request['_agent'].get('harness_sha256')):
                 from .capability_mailbox import Mailbox
-                mailbox = Mailbox(self.store, execution, lease, container)
+                mailbox = Mailbox(self.store, execution, lease, container,managed_adapters=self.managed_adapters)
             while True:
                 enforce_execution(execution)
                 row = self.store.query("SELECT cancel_requested FROM infra_executions WHERE id=?", (eid,))[0]
@@ -271,13 +292,19 @@ class Worker:
 
     def serve(self):
         self.recover()
-        while not self.stopping:
-            try:
-                self.tick()
-                (self.store.root / "worker-heartbeat").write_text(str(time.time()))
-            except Exception:
-                log.exception("Worker tick failed; retrying")
-            time.sleep(0.3)
+        from .health_monitor import HealthMonitor
+        monitor = HealthMonitor(self.store)
+        monitor.start()
+        try:
+            while not self.stopping:
+                try:
+                    self.tick()
+                    (self.store.root / "worker-heartbeat").write_text(str(time.time()))
+                except Exception:
+                    log.exception("Worker tick failed; retrying")
+                time.sleep(0.3)
+        finally:
+            monitor.stop()
 
 
 def main():
@@ -288,9 +315,11 @@ def main():
     disabled_backends()
     store = Store()
     store.init()
+    from .runtime_configuration import configure
+    capability_configuration=configure(store)
     with (store.root / "worker.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        worker = Worker(store, {"container": DockerAdapter(), "microvm": CubeAdapter(), "vm": VMAdapter()})
+        worker = Worker(store, {"container": DockerAdapter(), "microvm": CubeAdapter(), "vm": VMAdapter()},**capability_configuration)
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, lambda *_: setattr(worker, "stopping", True))
         worker.serve()

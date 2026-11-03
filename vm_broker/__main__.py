@@ -25,6 +25,8 @@ class Handler(BaseHTTPRequestHandler):
             op = request.get("op")
             if op == "list":
                 result = manager.list_managed()
+            elif op == 'capabilities':
+                result = manager.capabilities()
             else:
                 incoming = request["lease"]
                 lease = {"id": incoming["id"], "execution_id": incoming["execution_id"]}
