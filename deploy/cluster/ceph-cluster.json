@@ -1,0 +1,190 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "rook-config-override",
+        "namespace": "rook-ceph"
+      },
+      "data": {
+        "config": "[global]\nosd_pool_default_size = 2\nosd_pool_default_min_size = 2\n"
+      }
+    },
+    {
+      "apiVersion": "ceph.rook.io/v1",
+      "kind": "CephCluster",
+      "metadata": {
+        "name": "rook-ceph",
+        "namespace": "rook-ceph"
+      },
+      "spec": {
+        "cephVersion": {
+          "image": "quay.io/ceph/ceph:v20.2.4",
+          "allowUnsupported": false
+        },
+        "dataDirHostPath": "/var/lib/rook",
+        "mon": {
+          "count": 3,
+          "allowMultiplePerNode": false
+        },
+        "mgr": {
+          "count": 2,
+          "allowMultiplePerNode": false
+        },
+        "dashboard": {
+          "enabled": true,
+          "ssl": true
+        },
+        "network": {
+          "provider": "host",
+          "addressRanges": {
+            "public": [
+              "10.34.3.0/24"
+            ],
+            "cluster": [
+              "10.34.3.0/24"
+            ]
+          }
+        },
+        "placement": {
+          "all": {
+            "tolerations": [
+              {
+                "key": "node-role.kubernetes.io/control-plane",
+                "operator": "Exists",
+                "effect": "NoSchedule"
+              },
+              {
+                "key": "cube.tencent.com/compute",
+                "operator": "Equal",
+                "value": "true",
+                "effect": "NoSchedule"
+              }
+            ]
+          },
+          "mon": {
+            "nodeAffinity": {
+              "requiredDuringSchedulingIgnoredDuringExecution": {
+                "nodeSelectorTerms": [
+                  {
+                    "matchExpressions": [
+                      {
+                        "key": "node-role.kubernetes.io/control-plane",
+                        "operator": "Exists"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "resources": {
+          "osd": {
+            "requests": {
+              "cpu": "1",
+              "memory": "4Gi"
+            },
+            "limits": {
+              "memory": "8Gi"
+            }
+          },
+          "mon": {
+            "requests": {
+              "cpu": "500m",
+              "memory": "1Gi"
+            },
+            "limits": {
+              "memory": "2Gi"
+            }
+          },
+          "mgr": {
+            "requests": {
+              "cpu": "500m",
+              "memory": "1Gi"
+            },
+            "limits": {
+              "memory": "2Gi"
+            }
+          }
+        },
+        "storage": {
+          "useAllNodes": false,
+          "useAllDevices": false,
+          "nodes": [
+            {
+              "name": "ebn0001",
+              "devices": [
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da05373ac0029f668216d671697"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da05373ac0029f668cf77be4b41"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da05373ac0029f8f35f04337ab4"
+                }
+              ]
+            },
+            {
+              "name": "ebn0002",
+              "devices": [
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da05449000029f666c6b9555b21"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da05449000029f66762c29d0902"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da05449000029f669c8e73d558d"
+                }
+              ]
+            },
+            {
+              "name": "ebn0003",
+              "devices": [
+                {
+                  "name": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f666f5c7fce122"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f6681ed9b446a5"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f668e7e5a8b316"
+                }
+              ]
+            },
+            {
+              "name": "hci0001",
+              "devices": [
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034aa348"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034af42d"
+                },
+                {
+                  "name": "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034b83a3"
+                }
+              ]
+            }
+          ]
+        },
+        "cleanupPolicy": {
+          "confirmation": ""
+        },
+        "removeOSDsIfOutAndSafeToRemove": false,
+        "security": {
+          "cephx": {
+            "csi": {
+              "keyType": "aes"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

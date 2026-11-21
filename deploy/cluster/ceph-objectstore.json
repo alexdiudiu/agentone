@@ -1,0 +1,59 @@
+{
+  "apiVersion": "ceph.rook.io/v1",
+  "kind": "CephObjectStore",
+  "metadata": {
+    "name": "agentone-objects",
+    "namespace": "rook-ceph"
+  },
+  "spec": {
+    "metadataPool": {
+      "failureDomain": "host",
+      "replicated": {
+        "size": 2,
+        "requireSafeReplicaSize": true
+      },
+      "parameters": {
+        "min_size": "2"
+      }
+    },
+    "dataPool": {
+      "failureDomain": "host",
+      "replicated": {
+        "size": 2,
+        "requireSafeReplicaSize": true
+      },
+      "parameters": {
+        "min_size": "2"
+      }
+    },
+    "preservePoolsOnDelete": true,
+    "gateway": {
+      "port": 7480,
+      "instances": 2,
+      "placement": {
+        "tolerations": [
+          {
+            "key": "node-role.kubernetes.io/control-plane",
+            "operator": "Exists",
+            "effect": "NoSchedule"
+          },
+          {
+            "key": "cube.tencent.com/compute",
+            "operator": "Equal",
+            "value": "true",
+            "effect": "NoSchedule"
+          }
+        ]
+      },
+      "resources": {
+        "requests": {
+          "cpu": "500m",
+          "memory": "512Mi"
+        },
+        "limits": {
+          "memory": "1Gi"
+        }
+      }
+    }
+  }
+}

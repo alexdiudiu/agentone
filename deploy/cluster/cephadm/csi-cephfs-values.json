@@ -1,0 +1,34 @@
+{
+  "csiConfig": [
+    {
+      "clusterID": "14c719f4-e3fd-11f1-afe4-1866da56f35a",
+      "monitors": [
+        "10.34.3.11:6789",
+        "10.34.3.12:6789",
+        "10.34.3.14:6789"
+      ]
+    }
+  ],
+  "logLevel": 1,
+  "topology": {
+    "domainLabels": [
+      "topology.kubernetes.io/region",
+      "topology.kubernetes.io/zone"
+    ]
+  },
+  "nodeplugin": {
+    "tolerations": [
+      {
+        "operator": "Exists"
+      }
+    ]
+  },
+  "provisioner": {
+    "replicaCount": 2,
+    "tolerations": [
+      {
+        "operator": "Exists"
+      }
+    ]
+  }
+}

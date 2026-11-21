@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentone-egress-proxy, namespace: agentone-system}
+data:
+  squid.conf: |
+    http_port 3128
+    cache_effective_user proxy
+    pid_filename /var/log/squid/squid.pid
+    via off
+    forwarded_for delete
+    cache deny all
+    dns_nameservers 223.5.5.5 223.6.6.6
+    # Workloads only; the external attachment (net1) is deliberately not a
+    # source range, so it cannot be used to proxy for the host network.
+    acl localnet src 10.244.0.0/16
+    acl allowed_ports port 80 443
+    acl allowed_ports port 8080 8443
+    acl allowed_domains dstdomain example.com .pypi.org .pythonhosted.org .github.com .githubusercontent.com .npmjs.org
+    http_access allow localnet allowed_ports allowed_domains
+    http_access deny all
+    access_log /var/log/squid/access.log combined
+---
+# External network for the proxy's own egress: VLAN 199, 192.168.3.0/24.
+# The node bridge br-ext-199 is managed by netd (daemonset on compute nodes).
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata: {name: external-199, namespace: agentone-system}
+spec:
+  config: '{"cniVersion":"0.3.1","name":"external-199","type":"bridge","bridge":"br-ext-199","ipam":{"type":"whereabouts","range":"192.168.3.0/24","range_start":"192.168.3.195","range_end":"192.168.3.200","gateway":"192.168.3.254"}}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agentone-egress-proxy, namespace: agentone-system}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: agentone-egress-proxy}}
+  template:
+    metadata:
+      labels: {app: agentone-egress-proxy}
+      annotations:
+        k8s.v1.cni.cncf.io/networks: agentone-system/external-199
+    spec:
+      tolerations:
+      - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      - {key: cube.tencent.com/control, operator: Exists, effect: NoSchedule}
+      initContainers:
+      - name: external-route
+        image: docker.m.daocloud.io/library/busybox:1.37.0
+        imagePullPolicy: IfNotPresent
+        command: ["sh", "-c"]
+        args:
+        - |
+          set -e
+          # External egress source: VLAN 199.  Keep cluster/management traffic
+          # on eth0 so service IPs, DNS and the API remain reachable.
+          ip route del default || true
+          ip route add default via 192.168.3.254 dev net1
+          ip route add 10.96.0.0/12 via 169.254.1.1 dev eth0
+          ip route add 10.244.0.0/16 via 169.254.1.1 dev eth0
+          ip route add 172.16.3.0/24 via 169.254.1.1 dev eth0
+        securityContext:
+          capabilities:
+            add: ["NET_ADMIN"]
+      containers:
+      - name: squid
+        image: docker.m.daocloud.io/ubuntu/squid:6.6-24.04_beta
+        imagePullPolicy: IfNotPresent
+        command: ["squid", "-N", "-f", "/etc/squid/squid.conf"]
+        ports: [{containerPort: 3128}]
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: 500m, memory: 512Mi}
+        readinessProbe: {tcpSocket: {port: 3128}, initialDelaySeconds: 5, periodSeconds: 5}
+        volumeMounts:
+        - {name: conf, mountPath: /etc/squid/squid.conf, subPath: squid.conf, readOnly: true}
+      volumes:
+      - name: conf
+        configMap: {name: agentone-egress-proxy}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agentone-egress-proxy, namespace: agentone-system}
+spec:
+  type: NodePort
+  selector: {app: agentone-egress-proxy}
+  ports: [{name: proxy, port: 3128, targetPort: 3128, nodePort: 31280}]

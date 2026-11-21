@@ -1,0 +1,162 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "files-reader",
+        "namespace": "agentone-storage-validation"
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "nodeSelector": {
+          "kubernetes.io/hostname": "ebn0002"
+        },
+        "tolerations": [
+          {
+            "key": "node-role.kubernetes.io/control-plane",
+            "operator": "Exists",
+            "effect": "NoSchedule"
+          }
+        ],
+        "securityContext": {
+          "runAsUser": 65534,
+          "runAsGroup": 65534,
+          "fsGroup": 65534
+        },
+        "containers": [
+          {
+            "name": "probe",
+            "image": "docker.io/library/busybox:1.37.0",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "sh",
+              "-c",
+              "sleep 3600"
+            ],
+            "volumeMounts": [
+              {
+                "name": "files",
+                "mountPath": "/data/files"
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "10m",
+                "memory": "16Mi"
+              },
+              "limits": {
+                "memory": "128Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            }
+          }
+        ],
+        "volumes": [
+          {
+            "name": "files",
+            "persistentVolumeClaim": {
+              "claimName": "files"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "remount-reader",
+        "namespace": "agentone-storage-validation"
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "nodeSelector": {
+          "kubernetes.io/hostname": "ebn0001"
+        },
+        "tolerations": [
+          {
+            "key": "node-role.kubernetes.io/control-plane",
+            "operator": "Exists",
+            "effect": "NoSchedule"
+          }
+        ],
+        "securityContext": {
+          "runAsUser": 65534,
+          "runAsGroup": 65534,
+          "fsGroup": 65534
+        },
+        "containers": [
+          {
+            "name": "probe",
+            "image": "docker.io/library/busybox:1.37.0",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "sh",
+              "-c",
+              "sleep 3600"
+            ],
+            "volumeMounts": [
+              {
+                "name": "rbd",
+                "mountPath": "/data/rbd"
+              },
+              {
+                "name": "files",
+                "mountPath": "/data/files"
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "10m",
+                "memory": "16Mi"
+              },
+              "limits": {
+                "memory": "128Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            }
+          }
+        ],
+        "volumes": [
+          {
+            "name": "rbd",
+            "persistentVolumeClaim": {
+              "claimName": "rbd"
+            }
+          },
+          {
+            "name": "files",
+            "persistentVolumeClaim": {
+              "claimName": "files"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

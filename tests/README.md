@@ -1,0 +1,41 @@
+# 测试入口：当前集群与历史单机分开
+
+## 当前集群
+
+运行目录为仓库根目录。使用独立虚拟环境，集群运行依赖以 `deploy/phase1/Containerfile` 为准（pg8000、cubesandbox、kubernetes 的固定版本）；本地测试另需 pytest。旧 `provider/requirements.txt` 服务于旧单机，不是当前平台的依赖清单。
+
+```bash
+# 无数据库、无集群操作；脚本清除继承的 LEDGER_DSN
+bash tests/run-current-tests.sh local
+
+# 已私密配置 LEDGER_DSN 后，仅对独立 *_test 库运行
+bash tests/run-current-tests.sh postgres
+```
+
+本地组包含账本/恢复守卫，数据库用例会明确跳过；跳过不算数据库验收通过。
+PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专用库，不得指向 agentone。
+各用例在修改前查询实际库名并验证 `_test` 后缀；不要绕过该保护。
+控制节点另可运行 `bash tests/run_batch_a_pg_tests.sh`，它仅运行 Batch A 产品组，不能代替全部数据库组。
+
+## 现场端到端与浏览器
+
+这些脚本会创建任务、用户、网络、资源，部分会暂停节点组件，不能作为本地单测自动执行：
+
+- `batch_a_accept.py`：Batch A API/三运行时，`--preflight-only` 为运行时预检，仍会创建真实资源。
+- `batch_a_browser_accept.js`：真实浏览器双角色/窄屏，需要可访问入口和私密测试凭据。
+- `p3_accept.py`、`p3_hardening_accept.py`、`p3_spoof.py`、`p3_files_credentials.py`：网络、身份和数据授权。
+- `p3_drill*.sh`：故障演练，须先阅读脚本并确认现场和恢复路径。
+- `netd_linux_acceptance.py`：仅隔离 Linux 网络命名空间；不得直接操作宿主业务链路。
+
+操作参数见 [平台部署说明](../deploy/phase1/README.md)，测试记录见 [Batch A 报告](../docs/cluster/BatchA-验收报告.md) 与 [P3 报告](../docs/cluster/P3-验收报告.md)。测试后记录并回收本轮资源，不删除他人/历史资源。
+
+P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_hosts；启动前检查 SSH，缺少访问能力就退出。不要恢复硬编码密码或关闭主机密钥校验。脚本本身仍是会影响现场的演练，不因通过 SSH 预检而自动获得执行授权。
+
+## 历史兼容与复用测试
+
+`tests/` 其余 Provider/Console 模块与 `validation/v04_tests.py`、`validation/ui/` 属于旧版兼容/复用验证，仍有价值，不删除。
+按具体复用模块运行；不能把旧版 594 项回归数量当成集群通过数量，也不能用当前本地组替代旧功能恢复验收。
+
+旧版已报告的 5 failed/9 errors 为特定环境的历史对照，不是永久豁免：修改相关模块后应重新比较基线，并报告新回归。无差别运行整个 tests 目录会混合两代环境依赖，结果必须按组解释。
+
+新增 Batch B 测试时同步维护分组入口和验收范围；不要通过改默认 pytest 收集来静默隐藏旧测试。

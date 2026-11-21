@@ -1,3 +1,5 @@
+> 历史单机部署参考：不是四节点集群的升级入口。当前部署见 [平台说明](../../deploy/phase1/README.md) 与 [集群索引](../../docs/cluster/README.md)。旧脚本按原环境保留，不能对当前节点直接执行。
+
 # P4.5B1 运行与恢复
 
 本切片新增 Memory capability，不包括真实 MCP 或模型。Provider v0.7.0/schema 4；API 仍为 localhost:18100。VM 仍 1 CPU / 768 MiB / 4 GiB，无网卡；MicroVM 禁止出站。代码不增加网络端口、宿主挂载或 guest 凭据。

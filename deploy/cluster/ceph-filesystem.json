@@ -1,0 +1,62 @@
+{
+  "apiVersion": "ceph.rook.io/v1",
+  "kind": "CephFilesystem",
+  "metadata": {
+    "name": "agentone-files",
+    "namespace": "rook-ceph"
+  },
+  "spec": {
+    "metadataPool": {
+      "failureDomain": "host",
+      "replicated": {
+        "size": 2,
+        "requireSafeReplicaSize": true
+      },
+      "parameters": {
+        "min_size": "2"
+      }
+    },
+    "dataPools": [
+      {
+        "failureDomain": "host",
+        "replicated": {
+          "size": 2,
+          "requireSafeReplicaSize": true
+        },
+        "parameters": {
+          "min_size": "2"
+        },
+        "name": "data"
+      }
+    ],
+    "preserveFilesystemOnDelete": true,
+    "metadataServer": {
+      "activeCount": 1,
+      "activeStandby": true,
+      "placement": {
+        "tolerations": [
+          {
+            "key": "node-role.kubernetes.io/control-plane",
+            "operator": "Exists",
+            "effect": "NoSchedule"
+          },
+          {
+            "key": "cube.tencent.com/compute",
+            "operator": "Equal",
+            "value": "true",
+            "effect": "NoSchedule"
+          }
+        ]
+      },
+      "resources": {
+        "requests": {
+          "cpu": "500m",
+          "memory": "1Gi"
+        },
+        "limits": {
+          "memory": "2Gi"
+        }
+      }
+    }
+  }
+}

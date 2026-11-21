@@ -1,3 +1,5 @@
+> 历史单机运行参考：阶段编号与当前集群 P1–P3 不同。当前入口见 [平台部署](phase1/README.md) 与 [集群索引](../docs/cluster/README.md)，勿直接套用旧宿主命令。
+
 # P2 MicroVM 运行与恢复说明
 
 P2 沿用 `deploy/p1/install.sh`、`deploy/p1/compose.yaml` 和原 systemd 单元升级同一个 Provider，不部署第二套数据库。P1 交付记录属于历史版本，当前 Worker 同时管理 Container 与 MicroVM。

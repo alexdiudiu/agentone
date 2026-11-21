@@ -1,3 +1,5 @@
+> 历史单机部署参考：不是四节点集群的升级入口。当前部署见 [平台说明](../../deploy/phase1/README.md) 与 [集群索引](../../docs/cluster/README.md)。旧脚本按原环境保留，不能对当前节点直接执行。
+
 # P5A1.1 可信Container BYO
 
 本阶段在既有Provider锁定镜像上离线叠加源码，v0.9.0/schema5；不重新解析安装依赖。先读取规格，再核对active leases=0，备份数据库与旧compose/.env。`manage_presets.py prepare`创建有journal的私有备份/测试资产与精确版本授权；只执行一次，发生未知响应通过版本hash/资源唯一名查回，禁止删资产绕过配额。

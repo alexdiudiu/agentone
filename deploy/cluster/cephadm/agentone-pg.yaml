@@ -1,0 +1,83 @@
+# Platform PostgreSQL (Agent One P1). Single instance, RBD-backed, Retain.
+# Password is NOT in this file: create the Secret first with create-pg-secret.sh.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentone-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agentone-pg
+  namespace: agentone-data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ceph-rbd
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentone-pg
+  namespace: agentone-data
+spec:
+  selector:
+    app: agentone-pg
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: agentone-pg
+  namespace: agentone-data
+spec:
+  serviceName: agentone-pg
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agentone-pg
+  template:
+    metadata:
+      labels:
+        app: agentone-pg
+    spec:
+      securityContext:
+        fsGroup: 999
+      containers:
+      - name: postgres
+        # Docker Hub is unreachable from the nodes; this mirror is reachable.
+        # Pinned by digest. Provenance verified 2026-11-20: the mirror's
+        # repoDigest equals Docker Hub's official
+        # docker-content-digest for library/postgres:16-alpine
+        # (sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857).
+        # A third-party proxy alone is not provenance; the digest match is.
+        image: docker.m.daocloud.io/library/postgres@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857
+        imagePullPolicy: IfNotPresent
+        envFrom:
+        - secretRef:
+            name: agentone-pg
+        env:
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - containerPort: 5432
+        resources:
+          requests: {cpu: "500m", memory: 1Gi}
+          limits: {cpu: "2", memory: 4Gi}
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+        readinessProbe:
+          exec:
+            command: ["sh","-c","pg_isready -U agentone -d agentone"]
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: agentone-pg

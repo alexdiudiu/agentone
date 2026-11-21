@@ -1,0 +1,8 @@
+FROM docker.m.daocloud.io/library/python:3.12-slim
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+RUN pip install --no-cache-dir pg8000==1.31.5 cubesandbox==0.8.0 kubernetes==31.0.0
+COPY provider /app/provider
+COPY agentone /app/agentone
+ENV PYTHONPATH=/app
+CMD ["python", "-m", "agentone.api"]

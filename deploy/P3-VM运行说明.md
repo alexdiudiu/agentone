@@ -1,3 +1,5 @@
+> 历史单机运行参考：阶段编号与当前集群 P1–P3 不同。当前入口见 [平台部署](phase1/README.md) 与 [集群索引](../docs/cluster/README.md)，勿直接套用旧宿主命令。
+
 # P3 小规格 VM 运行与恢复
 
 VM 固定为 1 vCPU、768 MiB、4 GiB qcow2 overlay，无网卡，无宿主目录挂载。Ubuntu 24.04 Minimal 基础镜像只读，来宾 Agent 以 UID 1000 经 virtio-serial 接收可信 Worker 的固定任务。API 不开放来宾执行接口。

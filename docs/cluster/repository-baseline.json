@@ -1,0 +1,1016 @@
+{
+  "recorded_date": "2026-11-21",
+  "timezone": "Asia/Shanghai",
+  "parent_commit": "64fc42a4d7607737740c62b258236abb58363f04",
+  "scope": "Local repository snapshot; not a reproduction or attestation of deployed images. Raw evidence remains local, not included in baseline commit.",
+  "reported_platform_image": "agentone/phase1:batch-a-v12",
+  "files": [
+    {
+      "path": "agentone/__init__.py",
+      "sha256": "9a040171e93214c024d6647c1bf4d7d4ccf39999134559bff87dcacce5586717",
+      "bytes": 44
+    },
+    {
+      "path": "agentone/api.py",
+      "sha256": "9ba23ef6e34079aeec6e33ab6260715b48f7b4ad375614eba998df7ef27e6e2d",
+      "bytes": 68351
+    },
+    {
+      "path": "agentone/config.py",
+      "sha256": "9ca7eee84b08420a71b61017fe7dbedab6fbaeb33a8ad4bc90f1b15130b6f94a",
+      "bytes": 3751
+    },
+    {
+      "path": "agentone/files.py",
+      "sha256": "66788008be61063b65162ae0ffb027df9a8c6d721656eb5d4cb6cd4b7ac20ec8",
+      "bytes": 5401
+    },
+    {
+      "path": "agentone/guest_bootstrap.py",
+      "sha256": "ab68259f2afc40d32e1b502c1a22b69480a32c665750b6bf4dc298d435f2d9d6",
+      "bytes": 12159
+    },
+    {
+      "path": "agentone/model.py",
+      "sha256": "140d1302f042421433fb78e1b71d63e148d7871f78669471cea443989a146f82",
+      "bytes": 3776
+    },
+    {
+      "path": "agentone/netd.py",
+      "sha256": "d22ec6f97571baf2e917d7299b94beb09066d7d23f8b111e9614cc374586551b",
+      "bytes": 14113
+    },
+    {
+      "path": "agentone/network_controller.py",
+      "sha256": "f1e899f6f01c77855434d5b917960c73689ad95686b339fbe3828e02a8b28401",
+      "bytes": 8069
+    },
+    {
+      "path": "agentone/product.py",
+      "sha256": "d9efde9db446df8e6bcc6489defb787963eb3de0ae9827fb88bc7517363baa92",
+      "bytes": 45540
+    },
+    {
+      "path": "agentone/runtime.py",
+      "sha256": "10e824581efd85eac81d2f4d9838053b379900975f87f605b7a26a4dd0931e15",
+      "bytes": 32954
+    },
+    {
+      "path": "agentone/samples/byo_csv_agent.py",
+      "sha256": "b15fa9b9c423c55d5b099a9aa08b552f1b652133c531beff77ad6bb989183e36",
+      "bytes": 2546
+    },
+    {
+      "path": "agentone/storage.py",
+      "sha256": "b487e7476873264ff82d9cd60d632bfbbda8f666599b1dd59def81328d049eaf",
+      "bytes": 3924
+    },
+    {
+      "path": "agentone/store.py",
+      "sha256": "e422e9965adcf5f4c9710594d158bb5bc9e90d3328d7c5d9d2856831b4bd17c9",
+      "bytes": 6775
+    },
+    {
+      "path": "agentone/vpc.py",
+      "sha256": "d03a447064b44c4812bdb4fd72f53ef7a7bd21745c85d20c3e84d694e162c8b8",
+      "bytes": 12723
+    },
+    {
+      "path": "agentone/web/index.html",
+      "sha256": "e7f2ed764ffa396d06b8c08c602907ac1491f4490f9acb9dd1121c6069447e3a",
+      "bytes": 21028
+    },
+    {
+      "path": "agentone/worker.py",
+      "sha256": "cb84ed8e645b4645204993543fa354ab0c56531eb26cad764b878cba16c5d38e",
+      "bytes": 19254
+    },
+    {
+      "path": "agentone/workload_token.py",
+      "sha256": "db8abcdecc40f8408c940f04c53cf579532d1843b3a947c960d0014e3471daa1",
+      "bytes": 3954
+    },
+    {
+      "path": "deploy/cluster/.DS_Store",
+      "sha256": "e8b024d95560d8f6dc95b2bf3d14ddeb935bd52bca59352ace25a05a037d0df0",
+      "bytes": 6148
+    },
+    {
+      "path": "deploy/cluster/90-agentone-inotify.conf",
+      "sha256": "93f4f5f21a36a3d438e1d537d5b646a0a2fec4951a8eb41f54334f4926230378",
+      "bytes": 256
+    },
+    {
+      "path": "deploy/cluster/CEPH-SHA256SUMS",
+      "sha256": "c933d197ebf1d9283ef4bea1ff119f06a8b45f324540f0a359cad28f49f42133",
+      "bytes": 822
+    },
+    {
+      "path": "deploy/cluster/CEPHADM-SHA256SUMS",
+      "sha256": "90b7c3512069da1a05f9c2c6f4d362e91d4a096c0c700f65025554c69b4ad821",
+      "bytes": 164
+    },
+    {
+      "path": "deploy/cluster/README.md",
+      "sha256": "a7690fa1a92f1208e3ea674a4ee7307f0464cfe15e3f4989966931283cce7cdb",
+      "bytes": 2782
+    },
+    {
+      "path": "deploy/cluster/artifacts-lock.json",
+      "sha256": "7d728220908c493b3fa53e283210efbbac284d2cded739851a5537f91d3f8d3d",
+      "bytes": 5594
+    },
+    {
+      "path": "deploy/cluster/bootstrap-base.sh",
+      "sha256": "5ab2e22a122ec69e03c4e962fb3883fd7bb1155cff2be0bacc045f27eaba985a",
+      "bytes": 1954
+    },
+    {
+      "path": "deploy/cluster/calico-v3.30.3-agentone.yaml",
+      "sha256": "6dfdadd2076ae69f2dcd35a792a3a966e74a24db6c75bc5754f12cf0cf157a2d",
+      "bytes": 539498
+    },
+    {
+      "path": "deploy/cluster/ceph-cluster.json",
+      "sha256": "88474970fb3bc99a1e30498000c4521af09c0296b97343e6169c37df90867fed",
+      "bytes": 5024
+    },
+    {
+      "path": "deploy/cluster/ceph-cube-user.yaml",
+      "sha256": "d01b9998568613fdaff4347a557fe0fde344ed9c7a1e11e46e058fe68add1687",
+      "bytes": 188
+    },
+    {
+      "path": "deploy/cluster/ceph-filesystem.json",
+      "sha256": "2c9a8a8b45e6a5631d5cb79f9881e9b6b8fab67a528a0bbfe37ded3c832ea2bc",
+      "bytes": 1301
+    },
+    {
+      "path": "deploy/cluster/ceph-objectstore.json",
+      "sha256": "7b492db5caad1fcc277be0e675d9f3e8a03b395bdc63664074c8270faf1e09d2",
+      "bytes": 1226
+    },
+    {
+      "path": "deploy/cluster/ceph-rbd-pool.json",
+      "sha256": "e4e12368b747bcac60d441cb06b65da885b1c3f09e56a5de06d50561f50862b5",
+      "bytes": 318
+    },
+    {
+      "path": "deploy/cluster/cephadm/agentone-pg.yaml",
+      "sha256": "45f69e393687ce12d8c6db668d2d0e8f16880b46f909c5375c17abaf05966ba0",
+      "bytes": 2238
+    },
+    {
+      "path": "deploy/cluster/cephadm/apply-csi.sh",
+      "sha256": "58458a396cf87b0f50f4addbb8f88bd1339ecb76adc5cf1a854e1f9673f67519",
+      "bytes": 2079
+    },
+    {
+      "path": "deploy/cluster/cephadm/bootstrap.conf",
+      "sha256": "dbd3396a20f59bf75ca98ebc1dee5db14216a008dac9d31c89cef656f038692a",
+      "bytes": 199
+    },
+    {
+      "path": "deploy/cluster/cephadm/ceph-wrapper.sh",
+      "sha256": "125259da98460e88862abfe834038f36d868b37b16fe7572e3635a52ed953dfa",
+      "bytes": 129
+    },
+    {
+      "path": "deploy/cluster/cephadm/create-csi-secrets.py",
+      "sha256": "4cfb66fa7c3ec85e0547e852248238927140781c1096df1574f9722b7c15e40b",
+      "bytes": 1400
+    },
+    {
+      "path": "deploy/cluster/cephadm/create-pg-secret.sh",
+      "sha256": "31ba4cf80a797affdc781726e110d0c91a4a9f4b0249596eb430765a23515b92",
+      "bytes": 733
+    },
+    {
+      "path": "deploy/cluster/cephadm/create-s3-secret.py",
+      "sha256": "738f4c263a8bb585b11be6fefcd13261b566938adf53e0965b6d299e962e50ce",
+      "bytes": 889
+    },
+    {
+      "path": "deploy/cluster/cephadm/create-s3lvol-secret.py",
+      "sha256": "6aa2321e202ddfc51ca6190020994e59b450f4f9a857d0372b4d152615162126",
+      "bytes": 995
+    },
+    {
+      "path": "deploy/cluster/cephadm/create-storage-services.sh",
+      "sha256": "d1f9f994c48087917a483c3836cbdbe3ab7dede0fe8a482963b6ed55ef6c87b8",
+      "bytes": 1302
+    },
+    {
+      "path": "deploy/cluster/cephadm/csi-cephfs-rendered.yaml",
+      "sha256": "15955f120a7cf00c5511b6afc7b76e3cea579136fd746904178b5f66de6d0894",
+      "bytes": 21826
+    },
+    {
+      "path": "deploy/cluster/cephadm/csi-cephfs-values.json",
+      "sha256": "5d77cbf035ca808cc76187cbe8096baed717eb5014b2f50beff37f99c019f654",
+      "bytes": 559
+    },
+    {
+      "path": "deploy/cluster/cephadm/csi-images.json",
+      "sha256": "ca4bb97eda4e77650a73c9cc64323a7990bb528a3b896092a4e306744f6b1ecc",
+      "bytes": 793
+    },
+    {
+      "path": "deploy/cluster/cephadm/csi-rbd-rendered.yaml",
+      "sha256": "b74762d9e0909558d1df9e68855658f1fa97ff3d4a2393bb30b6bf26eadd5d6f",
+      "bytes": 24724
+    },
+    {
+      "path": "deploy/cluster/cephadm/csi-rbd-values.json",
+      "sha256": "f6032a741ae0f2971c03e2f9f17f49b3fcef8e3e090240cd1586aaf921677196",
+      "bytes": 673
+    },
+    {
+      "path": "deploy/cluster/cephadm/cube-s3lvol-values.yaml",
+      "sha256": "fe506da5c7fb5ee962c43e304a23297fb53e2db271b6f266606abe019994ea63",
+      "bytes": 644
+    },
+    {
+      "path": "deploy/cluster/cephadm/diagnose-proxy-locality.py",
+      "sha256": "8321c5d3ce7b0efa7939a5d0b7df44a616d54b9a66271564fdf56a01652c19a7",
+      "bytes": 2548
+    },
+    {
+      "path": "deploy/cluster/cephadm/import-csi-images.py",
+      "sha256": "e439625eecd9bc1c64be195f0233bc2900a36b0abcb49142408c22466f63c94d",
+      "bytes": 951
+    },
+    {
+      "path": "deploy/cluster/cephadm/install-host-public-key.py",
+      "sha256": "f183314d6034fa2dfa567b65619007c3ad3a97e8bb36b774e961cbef5481eef9",
+      "bytes": 1304
+    },
+    {
+      "path": "deploy/cluster/cephadm/osd-specs.json",
+      "sha256": "0e260b7113215c34458061e467a2cc5443b342a9d1eee1533e6e89a81db23aa7",
+      "bytes": 1572
+    },
+    {
+      "path": "deploy/cluster/cephadm/rgw-service.yaml",
+      "sha256": "332f18f887393e191369b11a9c186391d1b4c7bc07389c0cd24d63aba832d571",
+      "bytes": 540
+    },
+    {
+      "path": "deploy/cluster/cephadm/rgw-spec.json",
+      "sha256": "e182f8e824bffd8cf45e19f4dc92e6c3ad7686da085bed80859cf9ea73ff2e73",
+      "bytes": 347
+    },
+    {
+      "path": "deploy/cluster/cephadm/validate-microvm.py",
+      "sha256": "b460cea1bb603097b5f7bfd39f799b37aae1b46145122d7f2ded05abe3c8372c",
+      "bytes": 5095
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/.helmignore",
+      "sha256": "35d10501ca50c86bee869985ae0228559fe6842411b83b7372c113a105087a21",
+      "bytes": 98
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/Chart.yaml",
+      "sha256": "f3283070f01f0fdd39556b1b68cf5bd689f4ca7362987182e8a56c14ec23dd9a",
+      "bytes": 353
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/README.md",
+      "sha256": "5fd7df3bce4d31d1ea64e4ad74872869e32d293b8d3d0d390bfe7bd34b89cb4e",
+      "bytes": 40054
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/files/cube-cidr-guard.sh",
+      "sha256": "06f7b46d1efe64ab33e976366801511277c37788de2f53a3e8cc98124dcb3702",
+      "bytes": 7549
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/files/cube-master/conf.yaml",
+      "sha256": "d5a6782b8f2cdcb50dd2aa7f764733048a14419e38ed7b627b1e0615075eb798",
+      "bytes": 4312
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/files/cube-node-hostnet-preflight.sh",
+      "sha256": "c651aa3384b6553389bc5938b1ecf64f3e6fe7591181550fe2573f0e8b047a84",
+      "bytes": 4604
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/files/cube-proxy/cube-proxy-entrypoint.sh",
+      "sha256": "f6fe446ed6b0042a4cb53d12f4c41ca61c5ba84c9dadc0b7923b9a0f2ae3527a",
+      "bytes": 5174
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/files/cube-templatecenter/conf.yaml",
+      "sha256": "9c0c4b023efde2078c341e2fc139cf295fe2d022b04f681dcfe5e7c65536d122",
+      "bytes": 3018
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/files/cubevs-cidr-preflight.sh",
+      "sha256": "d620640e692c4401a89a492bb45f40384b00ed8f73909ecc44e99db97b829ca0",
+      "bytes": 10329
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/runtime-values.example.yaml",
+      "sha256": "f48a57c5d8d0369e61ee749dcc4bbea300039abf59edef15d08d28c235384024",
+      "bytes": 4605
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/cleanup-node-host.sh",
+      "sha256": "7bca5b2c6704fcb33f1b1117b082a160822373d46476947849ade9d2eb7fe8b3",
+      "bytes": 2265
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-big-pod-inplace-guard.sh",
+      "sha256": "f87f54552d585694f500ee7ac770eebf47125d921cfa8d369ba9d372e591cc0f",
+      "bytes": 4241
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-chart-version-sync.sh",
+      "sha256": "82d32f970977a574f69f33278598feed0f6dccbf322c0fbb7fa20003cb9d78d1",
+      "bytes": 2193
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-cluster-resource-names.sh",
+      "sha256": "528ac60556107f7243c4cffd31e98efa05e0d600c6696b0548da6e85555fb9da",
+      "bytes": 1605
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-cube-cidr-guard.sh",
+      "sha256": "3419340c7dd0dbc231bba799b10fa1208bc706b236f220496a7f8fa15ceaf29c",
+      "bytes": 4480
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-cube-image-registry-guard.sh",
+      "sha256": "49449a0593b5e3da0abc84d3d05019454c8b186dd9292f1bb8525861269153fc",
+      "bytes": 6524
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-cube-node-hostnet-preflight.sh",
+      "sha256": "d20f5b6d1a3ee40a47f23b8b6931b139cc599236371e80c6c90d2d85db667e40",
+      "bytes": 10166
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-cubecli-discovery.sh",
+      "sha256": "6585e3665907485a4fe854e48f785b9377cdd9ba8407fa089212fbb7cd9ce745",
+      "bytes": 2626
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-cubevs-cidr-preflight.sh",
+      "sha256": "4a03d090b9d3d30b0167497c13a82c5fadeff6a254cfe72b721ea27b074d1a0b",
+      "bytes": 1712
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-database-postgres-guard.sh",
+      "sha256": "bf2a97230c11703b3e3de1923bd8a8dcd896af71a0e62fdd60c6ef2a34c33a76",
+      "bytes": 8470
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-helm-test-guards.sh",
+      "sha256": "409fcee806d7ac7d7713f277478b6128a5341758ea972ccb5f3c09eec344aabb",
+      "bytes": 11162
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-lifecycle-manager-ha-guard.sh",
+      "sha256": "a6adf3c4470fc27fe9ed3ad6d8e498d5621b6334652678e24ac1b03d47b0e0ff",
+      "bytes": 4502
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-master-recreate-strategy-guard.sh",
+      "sha256": "4ae477453fa4ebdee7ed1d055715f1fb245c0269f9c45c518bcc6fecfde31747",
+      "bytes": 2409
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-minio-s3-guard.sh",
+      "sha256": "f32c63917b7517460dbd6f4256a3e9ab511a39cd307efba81cb3f88bdc9b5eec",
+      "bytes": 5222
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-node-hostnetwork-default-guard.sh",
+      "sha256": "2d6bddf085102a831764cf3f47483c5dd1015868f1c5526733df9e243eb5a6dd",
+      "bytes": 13857
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-ops-warehouse-s3-guard.sh",
+      "sha256": "c31b607c329ec9e736067ae48ea33d55ed50521d97047654b22dfd9631de8cef",
+      "bytes": 10809
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-proxy-registry-host.sh",
+      "sha256": "d8d29b2cc08b65a9f9b3d19c9dcf89fb3639641300885c43b978c0fedebd1f9d",
+      "bytes": 3577
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-pvm-native-ds-gvk-guard.sh",
+      "sha256": "ff1d6893d80cdc86962d0b8370bf9ccfe96244bff80944f70380910fd3fecf27",
+      "bytes": 3176
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-redis-db-guard.sh",
+      "sha256": "237646b12d083f6c743869997749a47e924ef11210479f6a8f928418598dbc1f",
+      "bytes": 6880
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-redis-sentinel-guard.sh",
+      "sha256": "0a319cdad99b2f9c2a37540938a9c2265e7b2bcfed18b3146caa5dc99b4c81ee",
+      "bytes": 5119
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-s3lvol-sidecar-guard.sh",
+      "sha256": "211135f77abfbc173cd4001f42f45e82869fb744cedd02cf1464a9b0dcfd8728",
+      "bytes": 6541
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-service-nodeport.sh",
+      "sha256": "f6219ec537c9adcf5ea513f1f0d3cc142e8ce97994a071ba74cd4f9427a88dc2",
+      "bytes": 4280
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/scripts/test-sts-vct-labels-guard.sh",
+      "sha256": "fc1151137feff0d7576e0314ff307a812cc32fa9b4b516c712f5eb3f8d36d5e8",
+      "bytes": 2873
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/NOTES.txt",
+      "sha256": "16c6bd51a9d7ddd672ee6f43f9c3b8f94d3c3b27313a2eb3e8e4aa12f276f11a",
+      "bytes": 10951
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/_helpers.tpl",
+      "sha256": "cc9a0d9e1e5563d07bda2b7ec398942fc8183e87a1684ca087ca8c5dc7b6783d",
+      "bytes": 55614
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/api.yaml",
+      "sha256": "166271a76b1507bb4114a9d20b5ddda5664952e65a4f842485eb03bb7629f8bb",
+      "bytes": 5822
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/cluster-dns.yaml",
+      "sha256": "fe678ef63d3887bcc1cf3001dc808e6032057b1791de99e8e53bdcb65c27c065",
+      "bytes": 7966
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/cube-cidr-guard-configmap.yaml",
+      "sha256": "b9fa5d8c7cba9d4c53c529a08fe7b125ad3eee14389919b23ab7fbe769670ce8",
+      "bytes": 381
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/cube-node-hostnet-preflight.yaml",
+      "sha256": "cba003b78c4bb2abbd02bfccb47f88e3f782597ec5021eddce48c54b0e709733",
+      "bytes": 4749
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/cubemastercli.yaml",
+      "sha256": "e504d217c85c8ae275cd1818c5a53f41db02852b6ce31e59d45266349ba3e447",
+      "bytes": 3978
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/cubevs-cidr-preflight.yaml",
+      "sha256": "c102db6ceefa1854877ae3d8b06336322a554cb5d38182b5b0a3253d928baadb",
+      "bytes": 5060
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/diagnostics.yaml",
+      "sha256": "cb50c9244ab3b38f7a42dd87e2aa2097572481fcfc5ea3bc80c7a277524f64c8",
+      "bytes": 2789
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/egress-ca.yaml",
+      "sha256": "5113aa4f886f53f01ca0861f78ae064913bae62db5e97223ff5ba9072bd1a92b",
+      "bytes": 2681
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/lifecycle-manager.yaml",
+      "sha256": "9fd1b27916914909a5961ed6bdfbfc724d661cb95cdec8fbe60946676e359f11",
+      "bytes": 6968
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/master-config-secret.yaml",
+      "sha256": "94b9005328de0ab7454ed89f0f7fdd1fb3094aa6c926d3b6be5def1b122e7144",
+      "bytes": 409
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/master-pvc.yaml",
+      "sha256": "228a6191917644b66129b923bc7db0affaf7de46280fe445352e5f1d718035cb",
+      "bytes": 854
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/master.yaml",
+      "sha256": "403c98313889a872ec91a7762ffe40e4cd72f5cef2fd84374e1ecf27962bc81a",
+      "bytes": 9134
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/minio.yaml",
+      "sha256": "e8fb19dd07b3d2f62ca2c12d7d51dc20fe7af3e632ce6075438c5cc52cab6db5",
+      "bytes": 4170
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/mysql.yaml",
+      "sha256": "83ec84a250502272a72f0f304ff0789d6a7701446680ae7a8b03ed542b2c8147",
+      "bytes": 4587
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/node-bootstrap-daemonset.yaml",
+      "sha256": "30ced88188da765d8a859652e1f268ed41211654890c162669f5c1cdc1a610cd",
+      "bytes": 12168
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/node-daemonset.yaml",
+      "sha256": "7f139340de38042e69444e4f4e48a5ac4585d023930fbd29c43dc4990d7b8acb",
+      "bytes": 19792
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/node-installer-daemonset.yaml",
+      "sha256": "aa91330706fe1d347c48b5c8a24f0b55a8207961cbff015a5e7be5e36c9448b7",
+      "bytes": 5374
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/node-pvm-daemonset.yaml",
+      "sha256": "7813358d4de4d768c988a6c898086dea3d271c38eb71bba34d5f99a140ede45a",
+      "bytes": 5361
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/ops.yaml",
+      "sha256": "bee4894d3296bb0d8f3acc9727908f87d57a4f16f28b28f8b964829f1650a5d8",
+      "bytes": 11256
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/priorityclass.yaml",
+      "sha256": "4d8be0011486726a9efffb003ddc78225ef08a9fc15a72b47ba4a9ca8ed42777",
+      "bytes": 505
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/proxy-ingress.yaml",
+      "sha256": "688b6cc9825535ce9a7f3ab9d4eb30051cc6b0a7d5cc60459b82912dce96b806",
+      "bytes": 1995
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/proxy-service.yaml",
+      "sha256": "7b94b283e3acbe4644c11873a8c5638407ce16e1287ae53466460655061b16ea",
+      "bytes": 1449
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/proxy.yaml",
+      "sha256": "5ef4a5012a726bbe0a338b4f06c795327a6fb22a8f1e76ef7fdd4023d823da2b",
+      "bytes": 13964
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/pvm-startup-gate-preflight.yaml",
+      "sha256": "6cdedd0f1a3119581c9dbf79175d5d50d1009003b34d3013525157565eb33159",
+      "bytes": 6101
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/rbac.yaml",
+      "sha256": "dcdae4e539e8bd6fcf75ad910b2f6f19efbf1e91e44602c3853cf5d03e87bbda",
+      "bytes": 1692
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/redis.yaml",
+      "sha256": "37a4007ea99d2e7d2fefadcf954e33b3aea66798ec0774c32f7ab704e7567593",
+      "bytes": 4879
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/s3lvol-secret.yaml",
+      "sha256": "896aff2798182f997dd5f6fc08499b13311148991c679940063c7eb46ed5ad47",
+      "bytes": 1285
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/secret.yaml",
+      "sha256": "8aee0cb8b1a3304e0b01b3d714ef99acd1d91769bbebfcae55857129b1c70459",
+      "bytes": 5839
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/serviceaccount.yaml",
+      "sha256": "e6e1c8283ee645da18c4e7d81c9d2699da7926242e2ca23877611306c327c6ae",
+      "bytes": 360
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/storageclass.yaml",
+      "sha256": "4fe784fcde3163f1d33b47bb3d7abb2b13e9a5bf84c2fb6f38eb0b52f945113b",
+      "bytes": 911
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/templatecenter-config-secret.yaml",
+      "sha256": "0232adab44026e4d88a7f2c8fef08fa204832f932065ec4adbaa817fdff91a85",
+      "bytes": 393
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/templatecenter.yaml",
+      "sha256": "ec22ba2dfcded595303a4960e61e7e03ca1bb0919daff7b12f2ae46e5ade5aa6",
+      "bytes": 13266
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/tests/node-health.yaml",
+      "sha256": "f327dea72fe2e96b009405fdd37e3c3c255bcac27a028e3d4f58934f75636884",
+      "bytes": 20241
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/tests/rbac.yaml",
+      "sha256": "c065a159fac2ba070e81598bee881ce46f2d7803ddf845c414bfe14bb227e968",
+      "bytes": 1093
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/validate.yaml",
+      "sha256": "43f449804798524191ebb9c39d1476a9abd2c8fd5ddc673f97cd96f0863560e5",
+      "bytes": 35114
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/volume-cos-secret.yaml",
+      "sha256": "f6e259f533f810eac7301228e587bb0d9c5702c988089a373147a14fbc30c01c",
+      "bytes": 506
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/volume-s3-secret.yaml",
+      "sha256": "2aab47e7f796e55871f9a96a8a5d3d237b01f5e0d7ad1f0ded34330cac5772f4",
+      "bytes": 702
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/templates/webui.yaml",
+      "sha256": "2a30bb4137fbe7c58234f3c0bcf298906b1efbbf41b3fcf93f1dadb426e3e45b",
+      "bytes": 3602
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/values-cn.yaml",
+      "sha256": "b2a5d61e934dab7c932b7e1b408bffdf78e64f118c9910c88bf22ba3ecef1b08",
+      "bytes": 1308
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/values-single-node.yaml",
+      "sha256": "99f61433568416e60c88298a52d53dc673e22d17488a430e8ea9e61f2e6811a0",
+      "bytes": 1365
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/values-tke.yaml",
+      "sha256": "e4f2960ddeffe7804e19e0ec1137f1ca7babc62a5616ffc569d6e72e6f2c6d4b",
+      "bytes": 4704
+    },
+    {
+      "path": "deploy/cluster/cube-chart-v0.7.3/values.yaml",
+      "sha256": "a4ccd2806890ed49f9637f888423bb7eefbaca2afba9ea1d9b972f7e4a14e1d1",
+      "bytes": 52342
+    },
+    {
+      "path": "deploy/cluster/cube-values-public.yaml",
+      "sha256": "61fce1000306c60b412c53a91507c20e46fcae70c56d5f8264baef16c6737de5",
+      "bytes": 3159
+    },
+    {
+      "path": "deploy/cluster/deploy-cube.sh",
+      "sha256": "9d10c38795bdee3c9d9c9701e0138af58333b55211b0c324306d59b2bd7b9ce7",
+      "bytes": 2345
+    },
+    {
+      "path": "deploy/cluster/import-ceph-images.sh",
+      "sha256": "6863a021b7425ab866d3d7970648020e64980084e4eaaede6c03cf5e6a1e3e65",
+      "bytes": 815
+    },
+    {
+      "path": "deploy/cluster/install-runtime.sh",
+      "sha256": "b9d5eb8144663f71cb93bad184c559bce2ad4e83cf48836310614f0dfa9f010e",
+      "bytes": 1288
+    },
+    {
+      "path": "deploy/cluster/inventory-readonly.sh",
+      "sha256": "b84f8e73cf5b27f9240ecebd9614a814ce2a57588795168bd4401131bbedd39e",
+      "bytes": 1696
+    },
+    {
+      "path": "deploy/cluster/inventory.json",
+      "sha256": "38b47b9f3ca29e7d788b0f2a546d267eaf44cca8e27b9d165f606217189f9052",
+      "bytes": 5317
+    },
+    {
+      "path": "deploy/cluster/join-node.py",
+      "sha256": "83533885e366267abb0a78798f3ba7045a0183beea8ef756f896fd2168ffa8c2",
+      "bytes": 2244
+    },
+    {
+      "path": "deploy/cluster/kube-vip-daemonset.yaml",
+      "sha256": "56517c8d0e17d3ecf45cd65be67d012702a86e05cdccfce22f3c8e7d57bfaa9d",
+      "bytes": 2475
+    },
+    {
+      "path": "deploy/cluster/kube-vip-rbac.yaml",
+      "sha256": "345c36a73c2b89a5fa429f00ed598130e2fe1f2da3dd75d399414e472fde5253",
+      "bytes": 1094
+    },
+    {
+      "path": "deploy/cluster/kubeadm-init.yaml",
+      "sha256": "a1b1da50ae756e29f40456a28083e4921fcf102cb7aea4a828ed02dcef814082",
+      "bytes": 953
+    },
+    {
+      "path": "deploy/cluster/network-validation.json",
+      "sha256": "c19ed36e0d9e3727cd74d795864c78e353bcf6fdfc47b81dffb8e0f11b53a4c9",
+      "bytes": 6124
+    },
+    {
+      "path": "deploy/cluster/prepare-cephadm-host.sh",
+      "sha256": "063e41b1b1d9d29e5f3a0215d58b704f99218ce21685701702e3a5cb9b116e42",
+      "bytes": 1106
+    },
+    {
+      "path": "deploy/cluster/prepare-local-disks.py",
+      "sha256": "922bf4bfc8eb2af6ceb50641521df2a42ff03da0e3b70a2ece3fd821b6dea4a9",
+      "bytes": 3818
+    },
+    {
+      "path": "deploy/cluster/reserve-external-ceph.py",
+      "sha256": "e1937d0b51dba7e8535e740c18fb663b3cc88fb5a32bdd9065ff1b13eedb504c",
+      "bytes": 825
+    },
+    {
+      "path": "deploy/cluster/rook-v1.20.6/README-DO-NOT-APPLY.md",
+      "sha256": "fc484666b7932ec6647ee2684d4db558075e486d41412728ada429ee29d81786",
+      "bytes": 916
+    },
+    {
+      "path": "deploy/cluster/rook-v1.20.6/common.yaml",
+      "sha256": "1ad6fc2bd9594c6d59925408517e01fb761f69e19480d32fdc43a98677277d08",
+      "bytes": 20018
+    },
+    {
+      "path": "deploy/cluster/rook-v1.20.6/crds.yaml",
+      "sha256": "22641e2808634651b2c5cc90d042c7e36cb3f9c52f0cbd58b4c94ab3fe77fec1",
+      "bytes": 970811
+    },
+    {
+      "path": "deploy/cluster/rook-v1.20.6/csi-operator.yaml",
+      "sha256": "25d37b7c31e8af9c7c40a3d106964dfdad0b3bb2e0a37561fc74880d90f3661f",
+      "bytes": 374105
+    },
+    {
+      "path": "deploy/cluster/rook-v1.20.6/operator.yaml",
+      "sha256": "4ae11674fe3fc3fea8ab3bbb721821a8de6f83c0bf98e3e83850888e816ba413",
+      "bytes": 4876
+    },
+    {
+      "path": "deploy/cluster/rook-v1.20.6/toolbox.yaml",
+      "sha256": "cd2d0f15a25db8bc7482cf7083d3acd1d814e1e8114e2710663fe69ff6b1d68f",
+      "bytes": 6744
+    },
+    {
+      "path": "deploy/cluster/s3-validation-job.json",
+      "sha256": "7bcd7e62aa3495285a59c5ec8ada85e7c917b2387d7b620fafe78353f091c31b",
+      "bytes": 4798
+    },
+    {
+      "path": "deploy/cluster/s3-validation.py",
+      "sha256": "f87ece827297fec4dbc85a9e1018e2bf1623e81b2a6860c29c47228cac0f0eed",
+      "bytes": 2706
+    },
+    {
+      "path": "deploy/cluster/storage-validation-readers.json",
+      "sha256": "71f9db16e75dbda4d7c6795102fb4737a55b79f1cd6794fa6a6e889d83f0ea78",
+      "bytes": 3991
+    },
+    {
+      "path": "deploy/cluster/storage-validation.json",
+      "sha256": "926577b9a5810134e8b17d45770e7959b45f71333f6a39a29543be35d9bdd20d",
+      "bytes": 3276
+    },
+    {
+      "path": "deploy/cluster/storageclasses.yaml",
+      "sha256": "0b621b01c2b60ebc058e6e7ee7f85e22729f7b25d76880921a6d893faa67c647",
+      "bytes": 1431
+    },
+    {
+      "path": "deploy/cluster/validate-osd-disks.py",
+      "sha256": "28bad390b48186cf6248e99ef3a36706df7e6b89ea63311a76a7d65a1629bffe",
+      "bytes": 1750
+    },
+    {
+      "path": "deploy/phase1/Containerfile",
+      "sha256": "ad312b231277303ba6b360f266b9cd14ee0198cccb077acb9246ded41933bac9",
+      "bytes": 303
+    },
+    {
+      "path": "deploy/phase1/README.md",
+      "sha256": "1019cd0785ae5e35fe423ecfedfd204c47800c113be4fba7cea88463d7217f5e",
+      "bytes": 5878
+    },
+    {
+      "path": "deploy/phase1/backup-before-batch-a.sh",
+      "sha256": "cb2dde2c3d893c5e51c5e1e3d6459f5442e81b8d1c1c9668f6258f8effc43b7f",
+      "bytes": 3433
+    },
+    {
+      "path": "deploy/phase1/build-image.sh",
+      "sha256": "5125d5c25daefc646d205f2b08c5c13bbde83d71f3fb77339d27dabcc2ea825b",
+      "bytes": 970
+    },
+    {
+      "path": "deploy/phase1/create-model-secret.sh",
+      "sha256": "4849373d084ea2441da0835a71e248a422fe398608b33de0e12683a946c3024d",
+      "bytes": 1690
+    },
+    {
+      "path": "deploy/phase1/create-secrets.sh",
+      "sha256": "0abf0f097e747cebde8080289b0c89d0897bb7dc57e8f1aac8117aa5a5ae34fa",
+      "bytes": 2594
+    },
+    {
+      "path": "deploy/phase1/create-trial-accounts.sh",
+      "sha256": "d154fbb0c29aad8fe77728c68af8e57729e34f4d5a0ce461afb471ba4bf5db48",
+      "bytes": 1363
+    },
+    {
+      "path": "deploy/phase1/platform.yaml",
+      "sha256": "4083186aadf2cd02334d0a6b8c75071133ccb45ca1cb5cdb5736d899b5ba5cf8",
+      "bytes": 6994
+    },
+    {
+      "path": "deploy/phase1/verify-image.sh",
+      "sha256": "73d5b49b5d6f153cc07d7f127039fc500661d2f4181cdb45edf7393eef37fb52",
+      "bytes": 1917
+    },
+    {
+      "path": "deploy/phase3/README.md",
+      "sha256": "ab741588b6dcff8b60e61eb433df794161065bb6e75a9f56732056c9d6963c28",
+      "bytes": 1125
+    },
+    {
+      "path": "deploy/phase3/egress-proxy.yaml",
+      "sha256": "78fe5917db174a4bc4afdf3ac339aa2176fd730e594236ae4b7cbebdb9a1a322",
+      "bytes": 3488
+    },
+    {
+      "path": "deploy/phase3/network-control.yaml",
+      "sha256": "6b3d2f86ae15b34021cf5c2aa7cff3cf9e05035377beae1d2137b5351a5a59c8",
+      "bytes": 5012
+    },
+    {
+      "path": "deploy/phase3/network-policy.yaml",
+      "sha256": "740cb60a6a52240cc41aecae8f2a4e1eddd8990c88225c4384e4897e88526672",
+      "bytes": 904
+    },
+    {
+      "path": "provider/task_ledger.py",
+      "sha256": "586be6cc2a70248c8a018bf695e72a5089d4e784253ecc3ab28e59ca046aa40d",
+      "bytes": 40093
+    }
+  ],
+  "local_evidence_inventory": [
+    {
+      "path": "evidence/batch-a/2026-11-21/README.md",
+      "sha256": "926f208356e6baae8f6254fb2d291a32179fcbe6872983e9ace11eacd8c03421",
+      "bytes": 1447
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/acceptance-v12.json",
+      "sha256": "e2e274eb72b762b764f8a2bcdc0ea82737d813d836f749e08a154ff5b74a30cc",
+      "bytes": 5051
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/acceptance.json",
+      "sha256": "ad77c132c51b12ad33d8cdb4e2889e085107b10696993082afe1ea06169888d6",
+      "bytes": 5051
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/backup-images.txt",
+      "sha256": "fafd2a73ef0fbaaf37f7748e37dc36fc292338c29291d378ec656fbcc5445e6c",
+      "bytes": 261
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-acceptance.json",
+      "sha256": "ff91d3196a542eca9376c402e77eaa0d33bf65238a801ab406d1d21a48cdc0fc",
+      "bytes": 1281
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-admin.png",
+      "sha256": "00ebb987b263cb1e66b620c6070b927a887302a2e776dd2202cf142a32fd01cb",
+      "bytes": 30302
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-desktop-agents.png",
+      "sha256": "00ebb987b263cb1e66b620c6070b927a887302a2e776dd2202cf142a32fd01cb",
+      "bytes": 30302
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-dev-a-evidence.png",
+      "sha256": "cf5e450496903fc443e69168620210e05cdad9d466936cbe8dc47ee031a4da69",
+      "bytes": 190307
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-dev-a-history.png",
+      "sha256": "dee483efc2432556f895226903f73d35c4de216777767a8503de45c61056e955",
+      "bytes": 203750
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-dev-a-report.md",
+      "sha256": "103710e6932ec8ffddb3f1c5372fc337996c5d8e884a649b8d706f8cca0ebce7",
+      "bytes": 97
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-dev-b-isolation.png",
+      "sha256": "0e7a47b2c4db2adc45feff65793056b086d6aec66f22f7bad5bd43162cf8ded3",
+      "bytes": 31311
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-dev-b-report.md",
+      "sha256": "a7e0c47d5800286343f1f4fb05eefa30b8e8c7db4a9e8c13d3c6ec3fda266937",
+      "bytes": 348
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-mobile-agents.png",
+      "sha256": "766534fcf095a3d769d2dd4a667bba03f84701f95b5b832513016b870e5e7d9c",
+      "bytes": 52425
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/browser-mobile-dev-a.png",
+      "sha256": "a8463adb0b4d384c8c0e1e03daba6f1c5a75979c59ce153e54b4492bf18b8abc",
+      "bytes": 40294
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/create-secrets-behavior.md",
+      "sha256": "0dc87d5fb8ea998b7e233d4caef644a731efe23482908b256bcdaf9175ea232a",
+      "bytes": 1029
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/deployment-v12.txt",
+      "sha256": "697fdd47e3177efe3856b41fb8e2eb1ce619bb9a1c9e13c58be64e3c35b46519",
+      "bytes": 761
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/deployment.txt",
+      "sha256": "3b0b94a38a98af6919497379c3a0b01ed5e91679e9d1313e7bd85a7b91768868",
+      "bytes": 4908
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/git-head.txt",
+      "sha256": "336f684b79e97e0410716aaf4a96708985bff19a3d358a46329f297082838ae8",
+      "bytes": 41
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/legacy-tests-comparison.md",
+      "sha256": "345f2ef0c6e95699cc8e4725ce29654af3e4e8c8ce3c2c0ef7ff7cef8cab7df2",
+      "bytes": 1095
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/legacy-tests-head.txt",
+      "sha256": "01ad9979dfc7e4d209efaa1041a2c8f94d31dd0197cc451cb301f9af6c6cd1cf",
+      "bytes": 188687
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/legacy-tests-worktree.txt",
+      "sha256": "5765ddda4ddeb12cd2b0dd0c2208b4a7331d3c726e0e6fbca2c6c13742826e45",
+      "bytes": 183139
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/pg-integration.txt",
+      "sha256": "49175b52e3efbf85b74157bb824b306e2a0a05c72cd103c775bd174e1f82dd46",
+      "bytes": 1138
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/post-acceptance-v12.txt",
+      "sha256": "5d9bb9ee21567abc6f17f4143a1a38ae9bcc73f4608ab2f4fe108415fdd1d732",
+      "bytes": 687
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/predeploy-state.txt",
+      "sha256": "b379aba64538302674e6a50ffffb87a35cb984955a5ee72b215c0cdf2a80c9af",
+      "bytes": 1603
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/preflight.json",
+      "sha256": "8be59d5b696d28f05416479af74a06e0594c4d116e8bd3c386ee74163c92ad5b",
+      "bytes": 1832
+    },
+    {
+      "path": "evidence/batch-a/2026-11-21/rollback.md",
+      "sha256": "21d24377f9c01b4accd63be5e52d49287605405f359603ea218f042da4acd4a3",
+      "bytes": 835
+    },
+    {
+      "path": "evidence/phase3/2026-11-21-hardening/cluster-snapshot.txt",
+      "sha256": "f2c91929129fa7d50ed5187f200d456b0c25437f302a8a398719323b36cac43e",
+      "bytes": 6063
+    },
+    {
+      "path": "evidence/phase3/2026-11-21-hardening/credential-rotation.txt",
+      "sha256": "a5e158ff39c6174e1bbce2fa394e707ea0500f3222cdc8155bf34309d92c987e",
+      "bytes": 1155
+    },
+    {
+      "path": "evidence/phase3/2026-11-21-hardening/files-scope.txt",
+      "sha256": "e558e90cd93e92d79c54c9fa7c5578b13ba805d0bad177be63bcea3852ee7f63",
+      "bytes": 791
+    },
+    {
+      "path": "evidence/phase3/2026-11-21-hardening/identity-spoof.txt",
+      "sha256": "2efd8d28b72937b0f189f37dcc908b863e350007b887624a7892454cd24ebd59",
+      "bytes": 1980
+    },
+    {
+      "path": "evidence/phase3/2026-11-21-hardening/microvm-proxy-only.txt",
+      "sha256": "b35ff7156c6b14a3cb84dbf006642f6bc68c68b456209bba1801db34eaed1df0",
+      "bytes": 549
+    },
+    {
+      "path": "evidence/phase3/2026-11-21-hardening/multi-vpc-failclosed.txt",
+      "sha256": "aaa3848c3290fdfe2651ccd01c3966c0377d8d8241e640013b0bf49d80932970",
+      "bytes": 2835
+    }
+  ]
+}

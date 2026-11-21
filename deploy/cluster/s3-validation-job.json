@@ -1,0 +1,78 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "agentone-s3-validation",
+    "namespace": "ceph-csi"
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "activeDeadlineSeconds": 180,
+    "template": {
+      "spec": {
+        "automountServiceAccountToken": false,
+        "restartPolicy": "Never",
+        "containers": [
+          {
+            "name": "probe",
+            "image": "quay.io/ceph/ceph:v20.2.4",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "python3",
+              "-u",
+              "-c",
+              "\"\"\"Create platform artifact buckets and verify RGW S3 without logging credentials.\"\"\"\nimport datetime\nimport hashlib\nimport hmac\nimport os\nimport urllib.error\nimport urllib.parse\nimport urllib.request\nimport uuid\n\nendpoint = os.environ['S3_ENDPOINT'].rstrip('/')\naccess = os.environ['AWS_ACCESS_KEY_ID']\nsecret = os.environ['AWS_SECRET_ACCESS_KEY']\nregion = 'us-east-1'\nhost = urllib.parse.urlsplit(endpoint).netloc\n\n\ndef sign(key, value):\n    return hmac.new(key, value.encode(), hashlib.sha256).digest()\n\n\ndef request(method, path, body=b''):\n    now = datetime.datetime.now(datetime.timezone.utc)\n    date = now.strftime('%Y%m%d')\n    amzdate = now.strftime('%Y%m%dT%H%M%SZ')\n    payload_hash = hashlib.sha256(body).hexdigest()\n    uri = urllib.parse.quote(path, safe='/-_.~')\n    headers = {'Host': host, 'x-amz-date': amzdate, 'x-amz-content-sha256': payload_hash}\n    signed_headers = 'host;x-amz-content-sha256;x-amz-date'\n    canonical_headers = ('host:' + host + '\\nx-amz-content-sha256:' + payload_hash\n                         + '\\nx-amz-date:' + amzdate + '\\n')\n    canonical = '\\n'.join([method, uri, '', canonical_headers, signed_headers, payload_hash])\n    scope = date + '/' + region + '/s3/aws4_request'\n    to_sign = '\\n'.join(['AWS4-HMAC-SHA256', amzdate, scope, hashlib.sha256(canonical.encode()).hexdigest()])\n    key = sign(sign(sign(sign(('AWS4' + secret).encode(), date), region), 's3'), 'aws4_request')\n    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()\n    headers['Authorization'] = ('AWS4-HMAC-SHA256 Credential=' + access + '/' + scope\n                                + ', SignedHeaders=' + signed_headers + ', Signature=' + signature)\n    req = urllib.request.Request(endpoint + uri, data=body if method in ('PUT', 'POST') else None,\n                                 headers=headers, method=method)\n    try:\n        with urllib.request.urlopen(req, timeout=20) as response:\n            return response.status, response.read()\n    except urllib.error.HTTPError as error:\n        return error.code, error.read()\n\n\nfor bucket in ['cube-artifacts', 'cube-ops']:\n    status, result = request('PUT', '/' + bucket)\n    assert status == 200 or (status == 409 and b'BucketAlreadyOwnedByYou' in result), (bucket, status, result[:200])\n    print('BUCKET_READY', bucket, flush=True)\npath = '/cube-artifacts/validation/' + uuid.uuid4().hex\npayload = b'agentone-ceph-rgw-validation-' + uuid.uuid4().hex.encode()\nassert request('PUT', path, payload)[0] == 200\nstatus, actual = request('GET', path)\nassert status == 200 and actual == payload\nassert request('DELETE', path)[0] == 204\nassert request('GET', path)[0] == 404\nprint('S3_PUT_GET_DELETE_PASSED', flush=True)\n"
+            ],
+            "env": [
+              {
+                "name": "S3_ENDPOINT",
+                "value": "http://ceph-rgw.ceph-csi.svc.cluster.local"
+              },
+              {
+                "name": "AWS_ACCESS_KEY_ID",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "cube-ceph-s3",
+                    "key": "s3-access-key-id"
+                  }
+                }
+              },
+              {
+                "name": "AWS_SECRET_ACCESS_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "cube-ceph-s3",
+                    "key": "s3-secret-access-key"
+                  }
+                }
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+              },
+              "limits": {
+                "memory": "256Mi"
+              }
+            },
+            "securityContext": {
+              "runAsUser": 65534,
+              "runAsGroup": 65534,
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

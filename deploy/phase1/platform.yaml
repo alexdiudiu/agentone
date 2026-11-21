@@ -1,0 +1,230 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentone-system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentone-runtime
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentone
+  namespace: agentone-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentone-runtime
+  namespace: agentone-runtime
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list", "create", "delete"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "create", "patch", "delete"]
+- apiGroups: ["kubevirt.io"]
+  resources: ["virtualmachines", "virtualmachineinstances"]
+  verbs: ["get", "list", "create", "delete", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentone-runtime
+  namespace: agentone-runtime
+subjects:
+- kind: ServiceAccount
+  name: agentone
+  namespace: agentone-system
+roleRef:
+  kind: Role
+  name: agentone-runtime
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentone-config
+  namespace: agentone-system
+data:
+  AGENTONE_RUNTIME_NAMESPACE: agentone-runtime
+  AGENTONE_LEASE_SECONDS: "60"
+  AGENTONE_TASK_TIMEOUT_SECONDS: "1800"
+  AGENTONE_VM_BOOT_SECONDS: "150"
+  AGENTONE_DATA_API_URL: http://agentone-api.agentone-system.svc.cluster.local:80
+  AGENTONE_WORKLOAD_TOKEN_TTL: "900"
+  AGENTONE_CUBE_EGRESS_ALLOW: 172.16.3.11/32
+  AGENTONE_AGENT_IMAGE: agentone/phase1:batch-a-v12
+  AGENTONE_DATA_API_URL_MICROVM: http://172.16.3.11:30088
+  AGENTONE_CONTAINER_IMAGE: docker.m.daocloud.io/library/busybox:1.37.0
+  CUBE_API_URL: http://cube-api.cube-system.svc.cluster.local:3000
+  CUBE_SANDBOX_DOMAIN: cube.agentone.test
+  CUBE_PROXY_NODE_IP: 172.16.3.11
+  CUBE_PROXY_PORT_HTTP: "30080"
+  CUBE_TEMPLATE_ID: tpl-7b9d9fccb83c4b9b8e070f92
+  S3_ENDPOINT: http://ceph-rgw.ceph-csi.svc.cluster.local
+  AGENTONE_FILES_STORAGE_CLASS: cephfs-rwx
+  AGENTONE_EGRESS_PROXY: http://agentone-egress-proxy.agentone-system.svc.cluster.local:3128
+  AGENTONE_EGRESS_PROXY_MICROVM: http://172.16.3.11:31280
+  AGENTONE_EGRESS_NO_PROXY: localhost,127.0.0.1,.svc,.cluster.local,10.96.0.0/12,10.244.0.0/16,10.64.0.0/12,172.16.3.0/24,172.16.3.11
+  # Optional: route API -> provider through the allow-listing Squid when the
+  # cluster has no direct route.  Leave empty for direct access.
+  AGENTONE_MODEL_PROXY: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-api
+  namespace: agentone-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: agentone-api}
+  template:
+    metadata:
+      labels: {app: agentone-api}
+    spec:
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels: {app: agentone-api}
+      serviceAccountName: agentone
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      - key: cube.tencent.com/control
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: api
+        image: agentone/phase1:batch-a-v12
+        imagePullPolicy: IfNotPresent
+        ports: [{containerPort: 8080}]
+        envFrom:
+        - configMapRef: {name: agentone-config}
+        env:
+        - name: AGENTONE_DB_DSN
+          valueFrom: {secretKeyRef: {name: agentone-db, key: dsn}}
+        - name: AGENTONE_ADMIN_TOKEN
+          valueFrom: {secretKeyRef: {name: agentone-auth, key: token}}
+        - name: AGENTONE_MODEL_BASE_URL
+          valueFrom: {secretKeyRef: {name: agentone-model, key: base_url, optional: true}}
+        - name: AGENTONE_MODEL_NAME
+          valueFrom: {secretKeyRef: {name: agentone-model, key: model, optional: true}}
+        - name: AGENTONE_MODEL_KEY
+          valueFrom: {secretKeyRef: {name: agentone-model, key: key, optional: true}}
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: {secretKeyRef: {name: agentone-s3, key: AWS_ACCESS_KEY_ID}}
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: agentone-s3, key: AWS_SECRET_ACCESS_KEY}}
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: 1, memory: 512Mi}
+        readinessProbe:
+          httpGet: {path: /health, port: 8080}
+          initialDelaySeconds: 3
+          periodSeconds: 5
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-worker
+  namespace: agentone-system
+spec:
+  replicas: 4
+  selector:
+    matchLabels: {app: agentone-worker}
+  template:
+    metadata:
+      labels: {app: agentone-worker}
+    spec:
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels: {app: agentone-worker}
+      serviceAccountName: agentone
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      - key: cube.tencent.com/control
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: worker
+        image: agentone/phase1:batch-a-v12
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-m", "agentone.worker", "worker"]
+        envFrom:
+        - configMapRef: {name: agentone-config}
+        env:
+        - name: AGENTONE_DB_DSN
+          valueFrom: {secretKeyRef: {name: agentone-db, key: dsn}}
+        - name: AGENTONE_WORKLOAD_KEY
+          valueFrom: {secretKeyRef: {name: agentone-auth, key: token}}
+        resources:
+          requests: {cpu: 200m, memory: 256Mi}
+          limits: {cpu: 1, memory: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-reconciler
+  namespace: agentone-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agentone-reconciler}
+  template:
+    metadata:
+      labels: {app: agentone-reconciler}
+    spec:
+      serviceAccountName: agentone
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      - key: cube.tencent.com/control
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: reconciler
+        image: agentone/phase1:batch-a-v12
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-m", "agentone.worker", "reconciler"]
+        envFrom:
+        - configMapRef: {name: agentone-config}
+        env:
+        - name: AGENTONE_DB_DSN
+          valueFrom: {secretKeyRef: {name: agentone-db, key: dsn}}
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: 1, memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentone-api
+  namespace: agentone-system
+spec:
+  type: NodePort
+  selector: {app: agentone-api}
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    nodePort: 30088

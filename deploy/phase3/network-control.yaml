@@ -1,0 +1,152 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agentone-netd, namespace: agentone-system}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agentone-network-controller, namespace: agentone-system}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentone-network-desired, namespace: agentone-system}
+data: {vpcs: '[]'}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentone-network-ebn0001, namespace: agentone-system}
+data: {status: '{}'}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentone-network-ebn0002, namespace: agentone-system}
+data: {status: '{}'}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentone-network-ebn0003, namespace: agentone-system}
+data: {status: '{}'}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentone-network-hci0001, namespace: agentone-system}
+data: {status: '{}'}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agentone-netd, namespace: agentone-system}
+rules:
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [agentone-network-desired]
+  verbs: [get]
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [agentone-network-ebn0001, agentone-network-ebn0002, agentone-network-ebn0003, agentone-network-hci0001]
+  verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agentone-netd, namespace: agentone-system}
+subjects: [{kind: ServiceAccount, name: agentone-netd, namespace: agentone-system}]
+roleRef: {kind: Role, name: agentone-netd, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agentone-network-controller, namespace: agentone-system}
+rules:
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [agentone-network-desired]
+  verbs: [get, patch]
+- apiGroups: ['']
+  resources: [configmaps]
+  resourceNames: [agentone-network-ebn0001, agentone-network-ebn0002, agentone-network-ebn0003, agentone-network-hci0001]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agentone-network-controller, namespace: agentone-system}
+subjects: [{kind: ServiceAccount, name: agentone-network-controller, namespace: agentone-system}]
+roleRef: {kind: Role, name: agentone-network-controller, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agentone-network-controller, namespace: agentone-runtime}
+rules:
+- apiGroups: ['']
+  resources: [pods]
+  verbs: [get, list]
+- apiGroups: [k8s.cni.cncf.io]
+  resources: [network-attachment-definitions]
+  verbs: [get, list, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agentone-network-controller, namespace: agentone-runtime}
+subjects: [{kind: ServiceAccount, name: agentone-network-controller, namespace: agentone-system}]
+roleRef: {kind: Role, name: agentone-network-controller, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agentone-netd, namespace: agentone-system}
+spec:
+  selector:
+    matchLabels: {app: agentone-netd}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1}
+  template:
+    metadata:
+      labels: {app: agentone-netd}
+    spec:
+      serviceAccountName: agentone-netd
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector: {agentone.io/compute: 'true'}
+      tolerations: [{operator: Exists}]
+      containers:
+      - name: netd
+        image: agentone/phase1:p3-hardening-v3
+        imagePullPolicy: IfNotPresent
+        command: [python, -m, agentone.netd]
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef: {fieldPath: spec.nodeName}
+        securityContext: {privileged: true, readOnlyRootFilesystem: true}
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {cpu: 500m, memory: 256Mi}
+        volumeMounts:
+        - {name: host, mountPath: /host, readOnly: true}
+      volumes:
+      - name: host
+        hostPath: {path: /, type: Directory}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agentone-network-controller, namespace: agentone-system}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agentone-network-controller}
+  template:
+    metadata:
+      labels: {app: agentone-network-controller}
+    spec:
+      serviceAccountName: agentone-network-controller
+      tolerations:
+      - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      - {key: cube.tencent.com/control, operator: Exists, effect: NoSchedule}
+      containers:
+      - name: controller
+        image: agentone/phase1:p3-hardening-v3
+        imagePullPolicy: IfNotPresent
+        command: [python, -m, agentone.network_controller]
+        env:
+        - name: AGENTONE_DB_DSN
+          valueFrom:
+            secretKeyRef: {name: agentone-db, key: dsn}
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: 1, memory: 512Mi}

@@ -1,0 +1,135 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rook-ceph-tools
+  namespace: rook-ceph
+  labels:
+    app: rook-ceph-tools
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rook-ceph-tools
+  template:
+    metadata:
+      labels:
+        app: rook-ceph-tools
+    spec:
+      dnsPolicy: ClusterFirstWithHostNet
+      serviceAccountName: rook-ceph-default
+      containers:
+      - name: rook-ceph-tools
+        image: quay.io/ceph/ceph:v20.2.4
+        command:
+        - /bin/bash
+        - -c
+        - "# Replicate the script from toolbox.sh inline so the ceph image\n# can\
+          \ be run directly, instead of requiring the rook toolbox\n\n# inputs\nENDPOINT_MOUNT=\"\
+          /etc/rook/mon-endpoints\"\nKEYRING_MOUNT=\"/var/lib/rook-ceph-mon/secret.keyring\"\
+          \nCONFIG_OVERRIDE_MOUNT=\"/etc/rook-config-override/config\"\n\n# outputs\n\
+          CEPH_CONFIG=\"/etc/ceph/ceph.conf\"\nKEYRING_FILE=\"/etc/ceph/keyring\"\n\
+          \nconfig_override_exists() {\n  [ -f \"${CONFIG_OVERRIDE_MOUNT}\" ] && [\
+          \ -s \"${CONFIG_OVERRIDE_MOUNT}\" ]\n}\n\n# create/update the ceph keyring\
+          \ file\nwrite_keyring() {\n  DATE=$(date)\n\n  # read the secret from an\
+          \ env var (for backward compatibility), or from the secret file\n  ceph_secret=${ROOK_CEPH_SECRET}\n\
+          \  if [[ \"$ceph_secret\" == \"\" ]]; then\n    ceph_secret=$(cat ${KEYRING_MOUNT})\n\
+          \  fi\n\n  echo \"$DATE writing keyring to ${KEYRING_FILE}\"\n  cat <<EOF\
+          \ > ${KEYRING_FILE}\n[${ROOK_CEPH_USERNAME}]\nkey = ${ceph_secret}\nEOF\n\
+          \n} # write_keyring()\n\n# create/update the ceph config file in its default\
+          \ location so ceph/rados tools can be used\n# without specifying any arguments\n\
+          write_conf() {\n  DATE=$(date)\n\n  # filter out the mon names\n  # external\
+          \ cluster can have numbers or hyphens in mon names, handling them in regex\n\
+          \  # shellcheck disable=SC2001\n  mon_endpoints=$(cat ${ENDPOINT_MOUNT}|\
+          \ sed 's/[a-z0-9_-]\\+=//g')\n\n  config_override=\"\"\n  if config_override_exists;\
+          \ then\n    echo \"$DATE merging config override from ${CONFIG_OVERRIDE_MOUNT}\"\
+          \n    config_override=$(cat \"${CONFIG_OVERRIDE_MOUNT}\")\n  fi\n\n  echo\
+          \ \"$DATE writing mon endpoints to ${CEPH_CONFIG}: ${mon_endpoints}\"\n\
+          \  cat << EOF > ${CEPH_CONFIG}\n[global]\nmon_host = ${mon_endpoints}\n\n\
+          [client.admin]\nkeyring = ${KEYRING_FILE}\n\n${config_override}\nEOF\n\n\
+          } # write_conf()\n\n# watch the ceph config directory and update if the\
+          \ mon endpoints or keyring change\nwatch_etc_ceph() {\n  # get the timestamp\
+          \ for the targets of the soft links\n  keyring_mount_path=$(realpath \"\
+          ${KEYRING_MOUNT}\")\n  keyring_init_time=$(stat -c %Z \"${keyring_mount_path}\"\
+          )\n\n  endpoint_mount_path=$(realpath \"${ENDPOINT_MOUNT}\")\n  endpoint_init_time=$(stat\
+          \ -c %Z \"${endpoint_mount_path}\")\n\n  override_mount_path=\"\"\n  override_init_time=\"\
+          \"\n  if config_override_exists; then\n    override_mount_path=$(realpath\
+          \ \"${CONFIG_OVERRIDE_MOUNT}\")\n    override_init_time=$(stat -c %Z \"\
+          ${override_mount_path}\")\n  fi\n\n  while true; do\n    sleep 10\n    DATE=$(date)\n\
+          \n    # keyring file\n    keyring_mount_path=$(realpath \"${KEYRING_MOUNT}\"\
+          )\n    keyring_latest_time=\"$(stat -c %Z \"${keyring_mount_path}\")\"\n\
+          \n    if [ \"${keyring_latest_time}\" != \"${keyring_init_time}\" ]; then\n\
+          \      echo \"$DATE keyring changed\"\n      write_keyring\n      keyring_init_time=\"\
+          ${keyring_latest_time}\"\n    fi\n\n    # ceph.conf file / config override\n\
+          \    endpoint_mount_path=$(realpath \"${ENDPOINT_MOUNT}\")\n    endpoint_latest_time=$(stat\
+          \ -c %Z \"${endpoint_mount_path}\")\n\n    override_mount_path=\"\"\n  \
+          \  override_latest_time=\"\"\n    if config_override_exists; then\n    \
+          \  override_mount_path=$(realpath \"${CONFIG_OVERRIDE_MOUNT}\")\n      override_latest_time=$(stat\
+          \ -c %Z \"${override_mount_path}\")\n    fi\n\n    need_conf_update=false\n\
+          \n    if [ \"${endpoint_latest_time}\" != \"${endpoint_init_time}\" ]; then\n\
+          \      echo \"$DATE mon endpoints changed\"\n      need_conf_update=true\n\
+          \    fi\n\n    if [ \"${override_latest_time}\" != \"${override_init_time}\"\
+          \ ]; then\n      echo \"$DATE config override changed\"\n      need_conf_update=true\n\
+          \    fi\n\n    if $need_conf_update; then\n      write_conf\n      endpoint_init_time=\"\
+          ${endpoint_latest_time}\"\n      override_init_time=\"${override_latest_time}\"\
+          \n    fi\n  done\n}\n\n# write the initial config files\nwrite_keyring\n\
+          write_conf\n\n# continuously update the config files for mon failover and/or\
+          \ cephx key rotation\nif [ \"$1\" != \"--skip-watch\" ]; then\n  watch_etc_ceph\n\
+          fi\n"
+        imagePullPolicy: IfNotPresent
+        tty: true
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 2016
+          runAsGroup: 2016
+          capabilities:
+            drop:
+            - ALL
+        env:
+        - name: ROOK_CEPH_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: rook-ceph-mon
+              key: ceph-username
+        volumeMounts:
+        - mountPath: /etc/ceph
+          name: ceph-config
+        - name: mon-endpoint-volume
+          mountPath: /etc/rook
+        - name: ceph-admin-secret
+          mountPath: /var/lib/rook-ceph-mon
+          readOnly: true
+        - name: rook-config-override
+          mountPath: /etc/rook-config-override
+          readOnly: true
+      volumes:
+      - name: ceph-admin-secret
+        secret:
+          secretName: rook-ceph-mon
+          optional: false
+          items:
+          - key: ceph-secret
+            path: secret.keyring
+      - name: mon-endpoint-volume
+        configMap:
+          name: rook-ceph-mon-endpoints
+          items:
+          - key: data
+            path: mon-endpoints
+      - name: rook-config-override
+        configMap:
+          name: rook-config-override
+          optional: true
+      - name: ceph-config
+        emptyDir: {}
+      tolerations:
+      - key: node.kubernetes.io/unreachable
+        operator: Exists
+        effect: NoExecute
+        tolerationSeconds: 5
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      - key: cube.tencent.com/compute
+        value: 'true'
+        operator: Equal
+        effect: NoSchedule

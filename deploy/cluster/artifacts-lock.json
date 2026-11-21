@@ -1,0 +1,187 @@
+{
+  "provenance": "Official image namespaces fetched with crane --platform linux/amd64; archives checked on import",
+  "images": [
+    {
+      "archive": "calico-cni-v3.30.3.tar",
+      "bytes": 71937024,
+      "sha256": "c3b36a2ed1c305982d864fe1757c49c5692f57b3c18e23df8cdfc0672974f461",
+      "images": [
+        {
+          "tags": [
+            "docker.io/calico/cni:v3.30.3"
+          ],
+          "config": "sha256:034822460c2f667e1f4a7679c843cc35ce1bf2c25dec86f04e07fb403df7e458"
+        }
+      ]
+    },
+    {
+      "archive": "calico-kube-controllers-v3.30.3.tar",
+      "bytes": 52773376,
+      "sha256": "7f7ab77eebaacb72ac57b5b957419b00703892cb7511ece708e31ac6584def9b",
+      "images": [
+        {
+          "tags": [
+            "docker.io/calico/kube-controllers:v3.30.3"
+          ],
+          "config": "sha256:df191a54fb79de3c693f8b1b864a1bd3bd14f63b3fff9d5fa4869c471ce3cd37"
+        }
+      ]
+    },
+    {
+      "archive": "calico-node-v3.30.3.tar",
+      "bytes": 157080576,
+      "sha256": "f48a9cbb7d4b1852648f3210c8c79fa1be2f58fb7ad5684a78c7841a7192a39b",
+      "images": [
+        {
+          "tags": [
+            "docker.io/calico/node:v3.30.3"
+          ],
+          "config": "sha256:ce9c4ac0f175f22c56e80844e65379d9ebe1d8a4e2bbb38dc1db0f53a8826f0f"
+        }
+      ]
+    },
+    {
+      "archive": "calico-pod2daemon-flexvol-v3.30.3.tar",
+      "bytes": 5941760,
+      "sha256": "8ee665269b9f53e8464f82c0e530c7e26f2d50fa72623b92034bf4d76aeffe37",
+      "images": [
+        {
+          "tags": [
+            "docker.io/calico/pod2daemon-flexvol:v3.30.3"
+          ],
+          "config": "sha256:4f2b088ed6fdfc6a97ac0650a4ba8171107d6656ce265c592e4c8423fd10e5c4"
+        }
+      ]
+    },
+    {
+      "archive": "ceph-v20.2.4.tar",
+      "bytes": 542862848,
+      "sha256": "477f296f471239f16ff221f9bed03b14c1b7c672bea3cf610cc1a9b97cd2fcc0",
+      "images": [
+        {
+          "tags": [
+            "quay.io/ceph/ceph:v20.2.4"
+          ],
+          "config": "sha256:6facee3481808de455598fad9ebc8c4142fdacc5db49757144904e2a8ab34760"
+        }
+      ]
+    },
+    {
+      "archive": "coredns-coredns-v1.11.3.tar",
+      "bytes": 18571264,
+      "sha256": "e7621d46fc07535c1a45d0f0a36fe752b52b088c34cbbd9059955da118e2608c",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/coredns/coredns:v1.11.3"
+          ],
+          "config": "sha256:c69fa2e9cbf5f42dc48af631e956d3f95724c13f91596bc567591790e5e36db6"
+        }
+      ]
+    },
+    {
+      "archive": "etcd-3.5.24-0.tar",
+      "bytes": 23728640,
+      "sha256": "994a1bb99ae61971f8936bb24527e1b5b87c32d8eb14ac30d549ee82ecb038b0",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/etcd:3.5.24-0"
+          ],
+          "config": "sha256:8cb12dd0c3e42c6d0175d09a060358cbb68a3ecc2ba4dbb00327c7d760e1425d"
+        }
+      ]
+    },
+    {
+      "archive": "kube-apiserver-v1.32.13.tar",
+      "bytes": 29081088,
+      "sha256": "a7fc88a4020e8163bf20f9f441c3d19b8784e14307c810ba6631ea46511f2076",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/kube-apiserver:v1.32.13"
+          ],
+          "config": "sha256:1ca64cd86eb37dd8ce56c72688055644b2303b93d583de8594592e5dadf9283e"
+        }
+      ]
+    },
+    {
+      "archive": "kube-controller-manager-v1.32.13.tar",
+      "bytes": 26667008,
+      "sha256": "3704e02d0feb6d3c8e7fb9bfd6929fe26109e7a6ee87046eb712d3d2d384cc4a",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/kube-controller-manager:v1.32.13"
+          ],
+          "config": "sha256:59a2147964ea7a7ea0546ae0fb62d43cd0f2c6e4ec24150737d1a122dc2b0e06"
+        }
+      ]
+    },
+    {
+      "archive": "kube-proxy-v1.32.13.tar",
+      "bytes": 31055872,
+      "sha256": "85ccaf4e064bd4dc94721fa9343eb74a46e1c6a3d6dea19cd69c73999b0590b7",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/kube-proxy:v1.32.13"
+          ],
+          "config": "sha256:e9078246da34672da2b6033904e921cc0db84ded4b76411ca6bc41b55c9b2a36"
+        }
+      ]
+    },
+    {
+      "archive": "kube-scheduler-v1.32.13.tar",
+      "bytes": 21080576,
+      "sha256": "0b1ed9fe7b2a3dcd5ca787d016beeb78d928e86f4d4ff992d8d1d8356e2d933e",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/kube-scheduler:v1.32.13"
+          ],
+          "config": "sha256:2fab0ac6a3f2b587f6a041ea510d2c9a7cc1ab5d124fe5f8a1358c730817eb41"
+        }
+      ]
+    },
+    {
+      "archive": "kube-vip-v0.8.9.tar",
+      "bytes": 17516032,
+      "sha256": "c4ff6eeff2c27cf023c587f18935d956d671fe469fcd08aca5c728d19e920c9e",
+      "images": [
+        {
+          "tags": [
+            "ghcr.io/kube-vip/kube-vip:v0.8.9"
+          ],
+          "config": "sha256:22f88dde2caa48a53bafa7fa937fc27b56fbd3fc886b34e61b5ff6a537e2a931"
+        }
+      ]
+    },
+    {
+      "archive": "pause-3.10.tar",
+      "bytes": 321024,
+      "sha256": "7840d59ba53a0c00b4848fa9e441459fbd5bf326f56eb3d1817e88ed6757064c",
+      "images": [
+        {
+          "tags": [
+            "registry.k8s.io/pause:3.10"
+          ],
+          "config": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136"
+        }
+      ]
+    },
+    {
+      "archive": "rook-ceph-v1.20.6.tar",
+      "bytes": 560649728,
+      "sha256": "c6e527cc1ee4c36e73f384efdf9a97e877bdba0a5b8623abc70a47d6adac255d",
+      "images": [
+        {
+          "tags": [
+            "docker.io/rook/ceph:v1.20.6"
+          ],
+          "config": "sha256:37b35859f85bbbf92b05ba87597108be64d1c4239bb2044f6fc5bcab6a06d8cb"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+cubeNode:
+  network:
+    # Restored to false: the false conflict came from upstream node-init's host
+    # scan, now replaced by the corrected cube-cidr-guard init container
+    # (ignores cube-dev/cube-* only). This flag still guards the Service/Pod
+    # CIDR preflight and must stay false.
+    cidrSkipConflictCheck: false
+agentoneBudget:
+  # CubeMaster validates requests strictly below this threshold.
+  maxCPUPerSandbox: 2001m
+cubeS3lvol:
+  enabled: true
+  cacheMB: 65536
+  s3:
+    existingSecret: cube-s3lvol-ceph
+    endpoint: http://ceph-rgw.ceph-csi.svc.cluster.local
+    bucket: cube-s3lvol
+    region: us-east-1
+    pathStyle: true

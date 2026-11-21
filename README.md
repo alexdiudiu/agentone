@@ -1,41 +1,48 @@
-# Agent One
+# AgentOne
 
-Agent One 是面向企业级 Agent 运行平台的验证项目。开发者围绕 Agent 配置能力、发布版本和调用服务，管理员维护 Provider、沙箱模板和固定能力服务。当前验证环境为可信内网、单机、低并发部署。
+AgentOne 面向企业与开发者提供 Agent 构建、接入、版本发布和运行管理。支持配置式 Standard Loop 与 BYO；目标包括客户自定义镜像接入，以及模型、工具、知识和记忆治理。
 
-## 当前版本
+## 当前主线（2026-11-21 仓库基线）
 
-**v0.4.0-rc.1** 已部署到[内网控制台](http://192.168.12.215:18180/console/v2/)，数据库 schema 为 22，保留原账户与数据。根目录 `VERSION` 记录稳定基线 v0.3.0，候选包在打包时写入候选版本标识。
+当前主线是 **四节点集群版**，不是原单机实验室。Kubernetes 1.32 编排 Container、CubeSandbox microVM 和 KubeVirt VM，持久文件、块和对象存储来自独立 cephadm 管理的 Ceph。
 
-- **开发者**可使用配置式 Standard Loop 或代码式 BYO Agent，选择 Harness 能力，复用已版本化的 Harness 定义，将发布版本部署为稳定 Endpoint。已有会话继续使用创建时绑定的部署版本。
-- **管理员**可维护 Provider 和模板。平台支持 VM、MicroVM、Container，按能力和模板分配主沙箱与 Browser、代码等子沙箱。运行详情展示执行、调用和资源回收状态。
-- **资源装配**支持版本化 Skills、带引用出处的文档知识检索、显式长期 Memory 引用及受控业务 MCP。知识检索采用有界词法匹配，业务 MCP 使用固定只读测试政策。Skills 自动装载适用于 Standard Loop。
-- **生命周期**覆盖 Agent 下线和删除、会话关闭和清理，并保留资源归属检查、回收及 Memory 与知识删除后的恢复保护。
+Batch A 已交付主功能闭环：草稿、不可变版本、发布、Deployment/Endpoint、固定版本会话、执行、Workspace 文件历史、真实模型连接、基础用量和控制台。交付报告记录镜像 `agentone/phase1:batch-a-v12`；本次仓库整理未连接集群或重新验收，不能据此宣称工作区与线上镜像逐字节一致。
 
-594 项工程回归、19 项隔离 DOM 测试以及真实 VM 和模型任务已通过。真实浏览器的双角色和窄屏验收仍待完成，正式 v0.4.0 尚未发布。组织与租户 IAM、SSO、流量治理及计费暂缓。
+- 产品和范围依据：[产品目标与功能基线](docs/cluster/AgentOne-产品目标与功能基线.md)。
+- 当前状态：[Batch A 验收报告](docs/cluster/BatchA-验收报告.md)、[试用说明](docs/cluster/BatchA-试用说明.md)。
+- 内网试用入口：<http://172.16.3.14:30088/>，备用 <http://172.16.3.15:30088/>；`.11` NodePort 偶发超时仍需定位。令牌从节点 root 私有文件领取，不写入仓库。
+- 后续方向：客户应用/最终用户隔离与旧版能力恢复。Batch B 须形成规格和验收清单，不因文档出现某能力就视为已实现。
 
-## 本地预览与测试
+当前仅适合受控内部试用：单实例 PostgreSQL；单租户起点；无完整多租户 IAM/SSO、计费或 HA/DR/SLO 承诺。microVM 为 proxy-only，不承诺 VPC 二层或 guest 本地 DNS；VM 根盘为临时 containerDisk。网络安全遗留、模型 Key 轮换和产品层故障恢复演练的关闭状态须以实际证据为准。
 
-在仓库根目录运行。预览会使用临时数据库与合成数据，供体验页面和角色流程。
+## 先读这些
 
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r provider/requirements.txt httpx==0.28.1
-python -m validation.v04_resources_preview
-```
+1. [开发规则](AGENTS.md)（Claude 同时读取 [CLAUDE.md](CLAUDE.md)）。
+2. [当前集群文档索引](docs/cluster/README.md)。
+3. [仓库基线与目录边界](docs/cluster/仓库基线与目录边界.md)。
+4. [当前/历史测试入口](tests/README.md)。
 
-打开[本地预览控制台](http://127.0.0.1:18236/console/v2/)。预览使用合成账户 `developer` 和 `operator`，密码为 `v03-local-preview-password`。预览不启动真实沙箱或发送模型请求。
+## 代码与部署入口
 
-```bash
-PYTHONPATH=. python validation/v04_tests.py
-npm ci --prefix validation/ui
-npm test --prefix validation/ui
-```
+| 路径 | 定位 |
+| --- | --- |
+| `agentone/` | 当前集群 API、产品、Worker、运行时、网络控制与 Web |
+| `provider/task_ledger.py` | 当前仍使用的 PostgreSQL 账本；不能随旧 Provider 归档 |
+| `provider/` 其他模块、`console/` | 单机产品实现和待复用模块，不能默认当作集群入口 |
+| `deploy/phase1/` | 当前平台构建、部署、备份和验收入口；目录名不表示只支持 P1 |
+| `deploy/phase3/` | 当前 VPC/netd、隔离和统一代理清单；不能被平台升级漏掉 |
+| `deploy/cluster/` | 集群基础设施、独立 Ceph/CSI 和 Cube 本地 fork |
+| `docs/cluster/` | 集群产品基线、架构、进展、交付和仓库交接 |
+| `tests/` | 当前与历史测试共存，按测试索引选择，勿混报 |
 
-## 版本文档
+平台操作见 [部署说明](deploy/phase1/README.md)。Cube 只走 `deploy/cluster/deploy-cube.sh`，CSI 只走 `deploy/cluster/cephadm/apply-csi.sh`。不要递归 apply 整个 deploy 目录；其中包含历史方案、Rook 和一次性磁盘准备脚本。
 
-- [v0.4 规划与实施状态](docs/v0.4/版本规划与实施状态.md)
-- [v0.4 真实运行与候选部署记录](docs/v0.4/V4-6-真实运行与候选部署记录.md)
-- [v0.3 稳定基线与文档索引](docs/v0.3/README.md)
-- [v0.2 历史体验与运维手册](docs/v0.2/Agent-One-v0.2.0-体验与运维手册.md)
-- [v0.1 历史固化记录](docs/releases/Agent-One-v0.1.0-版本固化记录.md)
+## 历史参考
+
+根 `VERSION` 的 `0.3.0` 保留给旧版打包流程，不是集群版版本号。集群状态按部署清单、镜像、交付报告和 Git 基线追踪，待统一版本策略后再迁移。
+
+- [旧单机 README 快照](docs/legacy/README-single-node-v04.md)
+- [旧版产品资料](docs/product-guide/README.md)
+- [旧服务器记录](SERVER-NOTES.md)
+
+旧版 v0.3.0/v0.4.0-rc.1 的功能和测试数属于历史证据，不能代替当前集群验收。

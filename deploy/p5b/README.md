@@ -1,3 +1,5 @@
+> 历史单机部署参考：不是四节点集群的升级入口。当前部署见 [平台说明](../../deploy/phase1/README.md) 与 [集群索引](../../docs/cluster/README.md)。旧脚本按原环境保留，不能对当前节点直接执行。
+
 # P5B CSV Report Agent
 
 Business reference Agent requested by the user, with its own loop and local tool in `examples/csv-report-agent/agent.py`. No third-party framework; upload immutable source using stdlib-v1. Agent uses only bound model and Memory; CSV statistics execute locally in guest when requested by the model.

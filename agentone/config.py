@@ -1,0 +1,86 @@
+"""Environment configuration for the Phase 1 platform."""
+import os
+import socket
+
+
+def _int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+DB_DSN = os.environ.get("AGENTONE_DB_DSN", "")
+RUNTIME_NAMESPACE = os.environ.get("AGENTONE_RUNTIME_NAMESPACE", "agentone-runtime")
+LEASE_SECONDS = _int("AGENTONE_LEASE_SECONDS", 60)
+HEARTBEAT_SECONDS = max(5, LEASE_SECONDS // 3)
+TASK_TIMEOUT_SECONDS = _int("AGENTONE_TASK_TIMEOUT_SECONDS", 300)
+VM_BOOT_SECONDS = _int("AGENTONE_VM_BOOT_SECONDS", 150)
+MAX_OUTPUT_BYTES = _int("AGENTONE_MAX_OUTPUT_BYTES", 65536)
+WORKER_ID = os.environ.get("AGENTONE_WORKER_ID") or socket.gethostname()
+ADMIN_USER = os.environ.get("AGENTONE_ADMIN_USER", "admin")
+ADMIN_TOKEN = os.environ.get("AGENTONE_ADMIN_TOKEN", "")
+# Workload credentials: HMAC key for per-task data API tokens.  Falls back to
+# the admin token so the API and worker share a secret without extra wiring.
+WORKLOAD_KEY = os.environ.get("AGENTONE_WORKLOAD_KEY") or ADMIN_TOKEN
+WORKLOAD_TOKEN_TTL = _int("AGENTONE_WORKLOAD_TOKEN_TTL", 900)
+DATA_API_URL = os.environ.get(
+    "AGENTONE_DATA_API_URL",
+    "http://agentone-api.agentone-system.svc.cluster.local:80",
+)
+
+CONTAINER_IMAGE = os.environ.get(
+    "AGENTONE_CONTAINER_IMAGE",
+    "docker.m.daocloud.io/library/busybox:1.37.0",
+)
+
+CUBE_API_URL = os.environ.get(
+    "CUBE_API_URL", "http://cube-api.cube-system.svc.cluster.local:3000"
+)
+CUBE_SANDBOX_DOMAIN = os.environ.get("CUBE_SANDBOX_DOMAIN", "cube.agentone.test")
+CUBE_PROXY_NODE_IP = os.environ.get("CUBE_PROXY_NODE_IP", "172.16.3.11")
+CUBE_PROXY_PORT = _int("CUBE_PROXY_PORT_HTTP", 30080)
+S3_ENDPOINT = os.environ.get(
+    "S3_ENDPOINT", "http://ceph-rgw.ceph-csi.svc.cluster.local"
+)
+S3_ACCESS_KEY = os.environ.get("AWS_ACCESS_KEY_ID", "")
+S3_SECRET_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+FILES_STORAGE_CLASS = os.environ.get("AGENTONE_FILES_STORAGE_CLASS", "cephfs-rwx")
+
+CUBE_TEMPLATE_ID = os.environ.get(
+    "CUBE_TEMPLATE_ID", "tpl-7b9d9fccb83c4b9b8e070f92"
+)
+
+# Unified egress: agents have no direct internet.  Every runtime is handed the
+# allow-listing proxy (Squid) through HTTP(S)_PROXY; traffic to cluster and
+# node-local ranges bypasses it.  Containers/VMs use the ClusterIP Service;
+# microVMs use the node NodePort because their network may not route ClusterIPs.
+EGRESS_PROXY = os.environ.get(
+    "AGENTONE_EGRESS_PROXY",
+    "http://agentone-egress-proxy.agentone-system.svc.cluster.local:3128",
+)
+EGRESS_PROXY_MICROVM = os.environ.get(
+    "AGENTONE_EGRESS_PROXY_MICROVM",
+    "http://%s:%s" % (CUBE_PROXY_NODE_IP, os.environ.get("AGENTONE_EGRESS_NODEPORT", "31280")),
+)
+# microVM egress is forced through the same Squid: Cube's per-sandbox policy
+# allows only the node NodePort and the DNS resolvers, and denies the rest.
+# Only the proxy NodePort is allowed; the guest does not resolve names itself
+# (HTTP(S) proxies carry the host name), so public DNS is not opened either.
+CUBE_EGRESS_ALLOW = os.environ.get(
+    "AGENTONE_CUBE_EGRESS_ALLOW", "%s/32" % CUBE_PROXY_NODE_IP).split(",")
+EGRESS_NO_PROXY = os.environ.get(
+    "AGENTONE_EGRESS_NO_PROXY",
+    "localhost,127.0.0.1,.svc,.cluster.local,10.96.0.0/12,10.244.0.0/16,"
+    "10.64.0.0/12,172.16.3.0/24,172.16.3.11",
+)
+
+
+# Batch A product execution image (Python available in every runtime).
+AGENT_IMAGE = os.environ.get("AGENTONE_AGENT_IMAGE", "agentone/phase1:p3-hardening-v4")
+MODEL_BASE_URL = os.environ.get("AGENTONE_MODEL_BASE_URL", "")
+MODEL_NAME = os.environ.get("AGENTONE_MODEL_NAME", "")
+MODEL_KEY = os.environ.get("AGENTONE_MODEL_KEY", "")
+DATA_API_URL_MICROVM = os.environ.get(
+    "AGENTONE_DATA_API_URL_MICROVM",
+    "http://%s:30088" % CUBE_PROXY_NODE_IP)

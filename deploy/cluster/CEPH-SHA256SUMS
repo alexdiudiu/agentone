@@ -1,0 +1,9 @@
+c6e527cc1ee4c36e73f384efdf9a97e877bdba0a5b8623abc70a47d6adac255d  rook-ceph-v1.20.6.tar
+477f296f471239f16ff221f9bed03b14c1b7c672bea3cf610cc1a9b97cd2fcc0  ceph-v20.2.4.tar
+593c412c1de91bcf39d0434e603226e9fd579d0782e9fa5c1c9312785b9f7b87  ceph-csi-operator-v1.0.4.tar
+63694bf11be75bc017294a136ffffe562c6bcfd71ae50bc38c41bfac2178aaa3  cephcsi-v3.17.0.tar
+2c5bdaf4071568cbfe0c209d77ade6eb7adfeebd264fb4b80ae32a341d0400b5  csi-provisioner-v6.2.0.tar
+11277e9197ad8ba8c73bae1eb9923169167d4dafb8a053e2f1c1a3af6609c501  csi-attacher-v4.12.0.tar
+5ba7bbaaf502d2fe1e14c080ffbd78905a66af293a3a1ff56b5769aaa12a66d4  csi-resizer-v2.1.0.tar
+8b701ef71879af77607a7b20cba18853de35461e56ba4933f025e0472b73c821  csi-snapshotter-v8.5.0.tar
+0f5f48d9bbeb8b7cdd2791433d38b544330b21b586c87dc2b0d8f4865eb23f12  csi-node-driver-registrar-v2.17.0.tar

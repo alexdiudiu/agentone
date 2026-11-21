@@ -1,0 +1,184 @@
+{
+  "status": "deployment authorized by user; executing staged bootstrap",
+  "ceph_replica_size": 2,
+  "nodes": [
+    {
+      "hostname": "ebn0001",
+      "management_ip": "172.16.3.11",
+      "storage_ip": "10.34.3.11",
+      "roles": [
+        "worker",
+        "storage",
+        "control-plane",
+        "etcd"
+      ],
+      "memory_bytes": 268856377344,
+      "logical_cpus": 40,
+      "physical_cores": 20,
+      "devices_proposed_not_approved": {
+        "sdb": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05373ac0029f66748607b1235",
+          "purpose": "cube-local-xfs"
+        },
+        "sdc": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05373ac0029f667b066a68a12",
+          "purpose": "container-local-xfs"
+        },
+        "sdd": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05373ac0029f668216d671697",
+          "purpose": "ceph-osd"
+        },
+        "sde": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05373ac0029f668cf77be4b41",
+          "purpose": "ceph-osd"
+        },
+        "sdf": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05373ac0029f8f35f04337ab4",
+          "purpose": "ceph-osd"
+        }
+      }
+    },
+    {
+      "hostname": "ebn0002",
+      "management_ip": "172.16.3.12",
+      "storage_ip": "10.34.3.12",
+      "roles": [
+        "worker",
+        "storage",
+        "control-plane",
+        "etcd"
+      ],
+      "memory_bytes": 201210671104,
+      "logical_cpus": 40,
+      "physical_cores": 20,
+      "devices_proposed_not_approved": {
+        "sdb": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05449000029f665e4abdfd811",
+          "purpose": "cube-local-xfs"
+        },
+        "sdc": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05449000029f66649b1dd8c93",
+          "purpose": "container-local-xfs"
+        },
+        "sdd": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05449000029f666c6b9555b21",
+          "purpose": "ceph-osd"
+        },
+        "sde": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05449000029f66762c29d0902",
+          "purpose": "ceph-osd"
+        },
+        "sdf": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da05449000029f669c8e73d558d",
+          "purpose": "ceph-osd"
+        }
+      }
+    },
+    {
+      "hostname": "ebn0003",
+      "management_ip": "172.16.3.14",
+      "storage_ip": "10.34.3.14",
+      "roles": [
+        "worker",
+        "storage",
+        "control-plane",
+        "etcd"
+      ],
+      "memory_bytes": 235033518080,
+      "logical_cpus": 40,
+      "physical_cores": 20,
+      "devices_proposed_not_approved": {
+        "sdb": {
+          "by_id": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f66609b9ea5930",
+          "purpose": "cube-local-xfs"
+        },
+        "sdc": {
+          "by_id": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f66677c082053b",
+          "purpose": "container-local-xfs"
+        },
+        "sdd": {
+          "by_id": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f666f5c7fce122",
+          "purpose": "ceph-osd"
+        },
+        "sde": {
+          "by_id": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f6681ed9b446a5",
+          "purpose": "ceph-osd"
+        },
+        "sdf": {
+          "by_id": "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f668e7e5a8b316",
+          "purpose": "ceph-osd"
+        }
+      }
+    },
+    {
+      "hostname": "hci0001",
+      "management_ip": "172.16.3.15",
+      "storage_ip": "10.34.3.15",
+      "roles": [
+        "worker",
+        "storage"
+      ],
+      "memory_bytes": 235033526272,
+      "logical_cpus": 40,
+      "physical_cores": 20,
+      "devices_proposed_not_approved": {
+        "sdb": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da0536ab30029f6660ac56d8a7b",
+          "purpose": "cube-local-xfs"
+        },
+        "sdc": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da0536ab30029f66673cba9db63",
+          "purpose": "container-local-xfs"
+        },
+        "sdd": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034aa348",
+          "purpose": "ceph-osd"
+        },
+        "sde": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034af42d",
+          "purpose": "ceph-osd"
+        },
+        "sdf": {
+          "by_id": "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034b83a3",
+          "purpose": "ceph-osd"
+        }
+      }
+    }
+  ],
+  "kubernetes_version_requested": "1.32",
+  "kubernetes_patch_proposed": "1.32.13",
+  "api_vip": "172.16.3.16",
+  "api_port": 6443,
+  "ntp": {
+    "type": "public",
+    "pool_proposed": "cn.pool.ntp.org"
+  },
+  "vpc_network": {
+    "parent": "bond_virt",
+    "vlan_min": 200,
+    "vlan_max": 4000,
+    "allocation": "one VLAN per VPC",
+    "status": "design; VLAN and subnet lifecycle not yet implemented"
+  },
+  "ceph_min_size": 2,
+  "dns_servers": [
+    "223.5.5.5",
+    "223.6.6.6"
+  ],
+  "network_design": {
+    "pod_cidr": "10.244.0.0/16",
+    "service_cidr": "10.96.0.0/16",
+    "cube_cidr": "10.240.0.0/16",
+    "vpc_subnet_pool": "10.64.0.0/12",
+    "vpc_prefix_length": 24,
+    "overlapping_vpc_cidrs": false,
+    "vpc_gateway_host_offset": 1,
+    "workload_host_offsets": [
+      10,
+      250
+    ],
+    "review_status": "implementation choices delegated; field checks pending"
+  },
+  "storage_orchestrator": "cephadm outside Kubernetes",
+  "rook_status": "user requested full cleanup; in progress"
+}

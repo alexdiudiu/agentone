@@ -1,3 +1,5 @@
+> 历史记录（单机实验室）：本文旧服务器、网络、模板、服务和阶段状态仅作追溯，不代表当前四节点集群。当前入口见 [README](README.md) 和 [集群文档](docs/cluster/README.md)。不要将旧地址、凭据位置或命令用于当前部署。
+
 # 192.168.12.215
 
 SSH user: root. Password is not stored in this file.

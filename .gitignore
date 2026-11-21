@@ -9,3 +9,16 @@ dependencies/*.zip
 .playwright-cli/
 
 validation/ui/node_modules/
+
+# Local development state and private operator configuration.
+.venv/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+cube-runtime.values.yaml
+runtime-values.yaml
+admin-token
+trial-accounts.json
+agentone.dump
+*.keyring

@@ -1,0 +1,20 @@
+{
+  "service_type": "rgw",
+  "service_id": "agentone",
+  "placement": {
+    "hosts": [
+      "ebn0003",
+      "hci0001"
+    ]
+  },
+  "networks": [
+    "10.34.3.0/24"
+  ],
+  "spec": {
+    "rgw_realm": "agentone",
+    "rgw_zonegroup": "agentone",
+    "rgw_zone": "agentone",
+    "rgw_frontend_port": 8080
+  },
+  "only_bind_port_on_networks": true
+}

@@ -1,0 +1,140 @@
+global:
+  imageRegistry: cube-sandbox-cn.tencentcloudcr.com
+  env:
+  - name: CUBE_S3_ENDPOINT
+    value: http://ceph-rgw.ceph-csi.svc.cluster.local
+  - name: CUBE_S3_BUCKET
+    value: cube-artifacts
+  - name: CUBE_S3_USE_PATH_STYLE
+    value: 'true'
+  - name: CUBE_S3_ACCESS_KEY_ID
+    valueFrom:
+      secretKeyRef:
+        name: cube-ceph-s3
+        key: s3-access-key-id
+  - name: CUBE_S3_SECRET_ACCESS_KEY
+    valueFrom:
+      secretKeyRef:
+        name: cube-ceph-s3
+        key: s3-secret-access-key
+placement:
+  controlPlane:
+    nodeSelector:
+      cube.tencent.com/cube-control: 'true'
+    tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: cube.tencent.com/control
+      operator: Equal
+      value: 'true'
+      effect: NoSchedule
+    - key: cube.tencent.com/compute
+      operator: Equal
+      value: 'true'
+      effect: NoSchedule
+  compute:
+    nodeSelector:
+      cube.tencent.com/cube-node: 'true'
+    tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: cube.tencent.com/control
+      operator: Equal
+      value: 'true'
+      effect: NoSchedule
+    - key: cube.tencent.com/compute
+      operator: Equal
+      value: 'true'
+      effect: NoSchedule
+agentoneBudget:
+  maxSandboxesPerNode: 3
+  maxCPUPerSandbox: '2'
+  maxMemoryPerSandbox: 16Gi
+persistence:
+  storageClassName: ceph-rbd
+minio:
+  enabled: false
+volumeS3:
+  endpoint: http://ceph-rgw.ceph-csi.svc.cluster.local
+  existingSecret: cube-ceph-s3
+  bucket: cube-artifacts
+  region: us-east-1
+  pathStyle: true
+controlPlane:
+  master:
+    replicas: 2
+    persistence:
+      enabled: false
+    deploymentStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxUnavailable: 0
+        maxSurge: 1
+  artifactStore:
+    s3Backed: true
+  templateCenter:
+    replicas: 1
+    colocateWithMaster: false
+  api:
+    replicas: 2
+    sandboxDomain: cube.agentone.test
+cubeOps:
+  s3:
+    endpoint: http://ceph-rgw.ceph-csi.svc.cluster.local
+    existingSecret: cube-ceph-s3
+    bucket: cube-ops
+    pathStyle: true
+cubeProxy:
+  advertiseIP: 172.16.3.16
+  domain: cube.agentone.test
+  # Phase 1: expose CubeProxy on fixed NodePorts so the SDK can use
+  # IPOverrideTransport (CUBE_PROXY_NODE_IP + CUBE_PROXY_PORT_HTTP) without
+  # DNS or an Ingress controller.
+  service:
+    type: NodePort
+    nodePorts:
+      http: 30080
+      https: 30443
+      grpc: 30090
+  ingress:
+    enabled: false
+  tls:
+    mode: selfSigned
+cubeNode:
+  pvmGuestKernel:
+    enabled: false
+  hostNetwork: true
+  network:
+    cidr: 10.240.0.0/16
+    mtu: '1500'
+    ethName: bond_mgmt
+    autoDetectEthName: false
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 52Gi
+cubeEgress:
+  network:
+    tproxyOnIP: 10.240.0.1
+bootstrap:
+  pvmHostKernel:
+    enabled: false
+  nodeInit:
+    chmodKVM: false
+    writeUdevRule: false
+    dataCubelet:
+      path: /data/cubelet
+      loopback:
+        enabled: false
+mysql:
+  persistence:
+    storageClassName: ceph-rbd
+redis:
+  persistence:
+    storageClassName: ceph-rbd
+helmTest:
+  enabled: false

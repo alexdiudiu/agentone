@@ -1,0 +1,75 @@
+{
+  "service_type": "osd",
+  "service_id": "agentone-ebn0001",
+  "placement": {
+    "hosts": [
+      "ebn0001"
+    ]
+  },
+  "spec": {
+    "data_devices": {
+      "paths": [
+        "/dev/disk/by-id/wwn-0x61866da05373ac0029f668216d671697",
+        "/dev/disk/by-id/wwn-0x61866da05373ac0029f668cf77be4b41",
+        "/dev/disk/by-id/wwn-0x61866da05373ac0029f8f35f04337ab4"
+      ]
+    }
+  }
+}
+---
+{
+  "service_type": "osd",
+  "service_id": "agentone-ebn0002",
+  "placement": {
+    "hosts": [
+      "ebn0002"
+    ]
+  },
+  "spec": {
+    "data_devices": {
+      "paths": [
+        "/dev/disk/by-id/wwn-0x61866da05449000029f666c6b9555b21",
+        "/dev/disk/by-id/wwn-0x61866da05449000029f66762c29d0902",
+        "/dev/disk/by-id/wwn-0x61866da05449000029f669c8e73d558d"
+      ]
+    }
+  }
+}
+---
+{
+  "service_type": "osd",
+  "service_id": "agentone-ebn0003",
+  "placement": {
+    "hosts": [
+      "ebn0003"
+    ]
+  },
+  "spec": {
+    "data_devices": {
+      "paths": [
+        "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f666f5c7fce122",
+        "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f6681ed9b446a5",
+        "/dev/disk/by-id/wwn-0x6509a4c0a9694d0029f668e7e5a8b316"
+      ]
+    }
+  }
+}
+---
+{
+  "service_type": "osd",
+  "service_id": "agentone-hci0001",
+  "placement": {
+    "hosts": [
+      "hci0001"
+    ]
+  },
+  "spec": {
+    "data_devices": {
+      "paths": [
+        "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034aa348",
+        "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034af42d",
+        "/dev/disk/by-id/wwn-0x61866da0536ab30029f96a77034b83a3"
+      ]
+    }
+  }
+}

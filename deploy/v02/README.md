@@ -1,3 +1,5 @@
+> 历史单机部署参考：不是四节点集群的升级入口。当前部署见 [平台说明](../../deploy/phase1/README.md) 与 [集群索引](../../docs/cluster/README.md)。旧脚本按原环境保留，不能对当前节点直接执行。
+
 # v0.2 候选验证
 
 `Candidate.Dockerfile`仅复用服务器已固化P5B镜像并复制当前Provider/样例/验证源码，不下载依赖。`rehearse_c1.py --image <immutable-candidate-tag>`由服务器root执行，固定解析image ID；检查空闲后短暂停原Console/Provider，保存最新应用数据、SQLite一致快照、私有配置及compose部署文件到新建0700演练目录，使用独立空数据和真实VM broker完成验证，再清理候选并恢复先前运行服务。它不替换生产数据库或更改VM/Cube服务。

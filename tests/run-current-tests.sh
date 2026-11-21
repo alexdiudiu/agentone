@@ -1,0 +1,39 @@
+#!/bin/bash
+# Local unit checks or explicitly selected PostgreSQL integration tests.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+cd "${here}/.."
+mode="${1:-local}"
+if [ "$#" -gt 1 ]; then
+  echo "usage: $0 [local|postgres]" >&2
+  exit 2
+fi
+case "$mode" in
+  local)
+    # An inherited live DSN must never enable DB tests during local checks.
+    unset LEDGER_DSN
+    selected=(
+      tests/test_api_data_scope.py tests/test_batch_a_validation.py
+      tests/test_egress_proxy.py tests/test_netd_boundaries.py
+      tests/test_vpc_vm_identity.py tests/test_workload_credentials.py
+      tests/test_task_ledger.py tests/test_phase1_recovery.py
+    )
+    ;;
+  postgres)
+    if [ -z "${LEDGER_DSN:-}" ]; then
+      echo "LEDGER_DSN must point to a dedicated *_test database; no DSN was printed" >&2
+      exit 2
+    fi
+    # Each suite also queries current_database() and enforces *_test in code.
+    selected=(
+      tests/test_task_ledger.py tests/test_phase1_recovery.py
+      tests/test_vpc_lifecycle.py tests/test_batch_a_product.py
+    )
+    ;;
+  *)
+    echo "usage: $0 [local|postgres]" >&2
+    exit 2
+    ;;
+esac
+export PYTHONPATH="${PWD}${PYTHONPATH:+:${PYTHONPATH}}"
+exec "${PYTHON:-python3}" -m pytest -q "${selected[@]}"

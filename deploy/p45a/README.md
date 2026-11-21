@@ -1,3 +1,5 @@
+> 历史单机部署参考：不是四节点集群的升级入口。当前部署见 [平台说明](../../deploy/phase1/README.md) 与 [集群索引](../../docs/cluster/README.md)。旧脚本按原环境保留，不能对当前节点直接执行。
+
 # P4.5A1 接入与 Workspace 运行说明
 
 本阶段是 BYO 接入基础能力，受限格式为标准库 Python 单文件，不是任意 Python 环境。LangGraph、真实模型、MCP 和 Memory 未在本阶段验收。

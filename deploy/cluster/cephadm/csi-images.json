@@ -1,0 +1,26 @@
+[
+  {
+    "file": "cephcsi-v3.15.1.tar",
+    "sha256": "bc3184de92c0f6aa635553f371f0a7360f7c1d0f50c66950fe8611a349ab1a46"
+  },
+  {
+    "file": "csi-node-driver-registrar-v2.13.0.tar",
+    "sha256": "f9b3834f1aff78b69a0ab81ede386aff894783ea97fe355f18b4be999a08db20"
+  },
+  {
+    "file": "csi-provisioner-v5.1.0.tar",
+    "sha256": "1d0e5fd5d73439db3bca120eb0f8106549da896bc68ec29dbc23796ae4a3f0ab"
+  },
+  {
+    "file": "csi-attacher-v4.8.0.tar",
+    "sha256": "7b59b4fee24395a450a095cbf42d55afb77f545a4c3a67d8e1e17037b5c3cffc"
+  },
+  {
+    "file": "csi-resizer-v1.13.1.tar",
+    "sha256": "47e18871880d91fb9d54daf4f8874acc0b7c94f766fcaacbc65f8404efcbb97d"
+  },
+  {
+    "file": "csi-snapshotter-v8.2.0.tar",
+    "sha256": "d0e2ce41370356559cbae63a65c729b45483a8d6d4d528e0aac10b8e5a9182a3"
+  }
+]

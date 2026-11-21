@@ -1,3 +1,5 @@
+> 历史单机部署参考：不是四节点集群的升级入口。当前部署见 [平台说明](../../deploy/phase1/README.md) 与 [集群索引](../../docs/cluster/README.md)。旧脚本按原环境保留，不能对当前节点直接执行。
+
 # P4.5B2/B3/B4 运行说明
 
 Provider v0.8.0/schema5 将 MCP、真实模型与 Session 小切片合并为一个发布。Guest 网络策略与 VM 1 CPU/768MiB/4GiB 均维持。服务只在 localhost:18100；仅可信 Worker 启动固定 MCP stdio 程序，无新监听端口。
