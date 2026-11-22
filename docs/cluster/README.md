@@ -17,6 +17,10 @@
 | [控制台下一版评估与设计建议](控制台下一版评估与设计建议-2026-11-21.md) | 四份材料对照、AgentKit/AgentRun 对标、信息架构、五条旅程、API 映射与分批建议；评估稿，未改产品 |
 | [控制台产品化设计与实施计划](控制台产品化-设计与实施计划-2026-11-21.md) | 修订持久化核验、四页视觉设计、前端结构/构建、API 缺口、兼容与回退；P0–P3 合并批次 |
 | [控制台产品化验收证据](../../evidence/console-productization/2026-11-21/README.md) | v32 真实浏览器、修订持久化、入口兼容与边界 |
+| [v32 用户验收包](用户验收包-v32-T01-T10.md) | T01–T10、账户/应用/固定答案/记录表；私密账户文件不入库 |
+| [v33 预览方案](v33-预览方案-Mem0-Qdrant-BGE.md) | Mem0/Qdrant/BGE-M3 版本锁定、预算、迁移删除回退；未部署 |
+| [warm pool 实验方案](warm-pool-实验方案.md) | Cube 0.7.3 机制核验与池契约；未实现 |
+| [性能基线](../../evidence/performance/2026-11-22/baseline-cube.json) | v32 低负载 Cube/Container 端到端样本；相位点待补 |
 
 Batch B（客户应用/最终用户隔离及 Agent 能力恢复）已在既定边界内完成；控制台产品化 P0–P3 已部署 v32：WP1 客户应用、WP2 Memory/Skills/Knowledge/固定 MCP 核心、WP3 BYO Container/固定代码/固定 Browser 工具均已实现、部署 v32 并验收。未开启下一批。
 

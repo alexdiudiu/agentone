@@ -30,6 +30,7 @@ APP_ID = os.environ.get('AGENTONE_APP_ID') or ''
 APP_TOKEN = os.environ.get('AGENTONE_APP_TOKEN') or ''
 DEPLOYMENT = os.environ.get('AGENTONE_DEPLOYMENT_ID') or ''
 PORT = int(os.environ.get('PORT', '8081'))
+HOST = os.environ.get('HOST', '127.0.0.1')
 DEMO_USERS = ('alice', 'bob')
 SESSIONS = {}   # demo user -> AgentOne session id
 
@@ -225,8 +226,8 @@ def main():
         ('AGENTONE_DEPLOYMENT_ID', DEPLOYMENT)) if not value]
     if missing:
         raise SystemExit('missing env: ' + ', '.join(missing))
-    print('batch B demo listening on http://127.0.0.1:%d' % PORT)
-    ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()
+    print('batch B demo listening on http://%s:%d' % (HOST, PORT))
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 
 if __name__ == '__main__':
