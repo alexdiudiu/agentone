@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS agent_drafts (
   dependency_profile TEXT NOT NULL DEFAULT 'stdlib-v1',
   runtime_kind TEXT NOT NULL,
   model_connection_id TEXT,
+  capabilities JSONB NOT NULL DEFAULT '{}'::jsonb,
+  image_ref TEXT,
+  image_digest TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(agent_id)
 );
@@ -38,6 +41,9 @@ CREATE TABLE IF NOT EXISTS agent_versions (
   dependency_profile TEXT NOT NULL DEFAULT 'stdlib-v1',
   runtime_kind TEXT NOT NULL,
   model_connection_id TEXT,
+  capabilities JSONB NOT NULL DEFAULT '{}'::jsonb,
+  image_ref TEXT,
+  image_digest TEXT,
   debug BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(agent_id, seq)
@@ -63,12 +69,52 @@ CREATE TABLE IF NOT EXISTS agent_deployments (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS agent_service_revisions (
+  id TEXT PRIMARY KEY,
+  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id),
+  owner_id TEXT NOT NULL REFERENCES platform_users(id),
+  generation INT NOT NULL,
+  publication_id TEXT NOT NULL REFERENCES agent_publications(id),
+  version_id TEXT NOT NULL REFERENCES agent_versions(id),
+  previous_revision_id TEXT REFERENCES agent_service_revisions(id),
+  action TEXT NOT NULL,
+  actor_user_id TEXT REFERENCES platform_users(id),
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(deployment_id, generation)
+);
+CREATE INDEX IF NOT EXISTS agent_service_revisions_deployment
+  ON agent_service_revisions(deployment_id, generation DESC);
+CREATE TABLE IF NOT EXISTS customer_applications (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES platform_users(id),
+  name TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS application_credentials (
+  id TEXT PRIMARY KEY,
+  application_id TEXT NOT NULL REFERENCES customer_applications(id),
+  label TEXT NOT NULL DEFAULT '',
+  token_hash TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS application_deployments (
+  application_id TEXT NOT NULL REFERENCES customer_applications(id),
+  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(application_id, deployment_id)
+);
 CREATE TABLE IF NOT EXISTS agent_sessions (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES platform_agents(id),
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
   deployment_id TEXT NOT NULL REFERENCES agent_deployments(id),
   version_id TEXT NOT NULL REFERENCES agent_versions(id),
+  application_id TEXT,
+  end_user_id TEXT,
   title TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'ACTIVE',
   revision INT NOT NULL DEFAULT 1,
@@ -79,6 +125,8 @@ CREATE TABLE IF NOT EXISTS agent_turns (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES agent_sessions(id),
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
+  application_id TEXT,
+  end_user_id TEXT,
   seq INT NOT NULL,
   input_text TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'QUEUED',
@@ -98,6 +146,8 @@ CREATE TABLE IF NOT EXISTS agent_executions (
   runtime_kind TEXT NOT NULL,
   runtime_ref TEXT,
   version_id TEXT NOT NULL,
+  application_id TEXT,
+  end_user_id TEXT,
   state TEXT NOT NULL DEFAULT 'QUEUED',
   model_calls INT NOT NULL DEFAULT 0,
   input_tokens INT NOT NULL DEFAULT 0,
@@ -141,6 +191,8 @@ CREATE TABLE IF NOT EXISTS model_connections (
 CREATE TABLE IF NOT EXISTS usage_events (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
+  application_id TEXT,
+  end_user_id TEXT,
   agent_id TEXT,
   session_id TEXT,
   execution_id TEXT,
@@ -153,6 +205,8 @@ CREATE TABLE IF NOT EXISTS usage_events (
 CREATE TABLE IF NOT EXISTS audit_events (
   id TEXT PRIMARY KEY,
   owner_id TEXT,
+  application_id TEXT,
+  end_user_id TEXT,
   actor TEXT,
   action TEXT NOT NULL,
   resource TEXT,
@@ -168,6 +222,30 @@ ALTER TABLE session_files ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 
 -- Migration for databases created before debug snapshots were separated from
 -- publishable versions.
 ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS debug BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_drafts ADD COLUMN IF NOT EXISTS capabilities JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS capabilities JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_drafts ADD COLUMN IF NOT EXISTS image_ref TEXT;
+ALTER TABLE agent_drafts ADD COLUMN IF NOT EXISTS image_digest TEXT;
+ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS image_ref TEXT;
+ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS image_digest TEXT;
+-- Batch B: optional customer-application/end-user scope. Null keeps the
+-- Batch A owner-only path and workspace prefix unchanged.
+ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS application_id TEXT;
+ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS end_user_id TEXT;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS application_id TEXT;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS end_user_id TEXT;
+ALTER TABLE agent_executions ADD COLUMN IF NOT EXISTS application_id TEXT;
+ALTER TABLE agent_executions ADD COLUMN IF NOT EXISTS end_user_id TEXT;
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS application_id TEXT;
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS end_user_id TEXT;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS application_id TEXT;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS end_user_id TEXT;
+CREATE INDEX IF NOT EXISTS agent_sessions_app_user
+  ON agent_sessions(application_id, end_user_id, created_at);
+CREATE INDEX IF NOT EXISTS application_credentials_app
+  ON application_credentials(application_id, state);
+CREATE INDEX IF NOT EXISTS application_deployments_app
+  ON application_deployments(application_id);
 -- One execution row per ledger job: retries/requeues reuse it instead of
 -- accumulating duplicate usage rows.
 CREATE UNIQUE INDEX IF NOT EXISTS agent_executions_job ON agent_executions(job_id);
@@ -211,13 +289,28 @@ class ProductStore:
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
+            # Existing deployments predate the revision ledger.  Record one
+            # explicit baseline; do not invent historical switches.
+            con.run("""
+                INSERT INTO agent_service_revisions(
+                    id,deployment_id,owner_id,generation,publication_id,version_id,
+                    previous_revision_id,action,actor_user_id,reason)
+                SELECT 'rev-base-' || d.id, d.id, d.owner_id, d.generation,
+                       d.publication_id, d.active_version_id, NULL,
+                       'MIGRATED_BASELINE', NULL, 'schema migration baseline'
+                  FROM agent_deployments d
+                 WHERE NOT EXISTS (
+                       SELECT 1 FROM agent_service_revisions r
+                        WHERE r.deployment_id=d.id)
+            """)
 
     # ------------------------------------------------------------- drafts
     def get_draft(self, owner, agent_id):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,agent_id,owner_id,mode,system_prompt,source,source_sha256,
-                          dependency_profile,runtime_kind,model_connection_id,updated_at
+                          dependency_profile,runtime_kind,model_connection_id,
+                          capabilities,image_ref,image_digest,updated_at
                      FROM agent_drafts WHERE agent_id=:a AND owner_id=:o""",
                 a=agent_id, o=owner)
             return self._draft_row(rows[0]) if rows else None
@@ -228,12 +321,14 @@ class ProductStore:
                 'mode': row[3], 'system_prompt': row[4], 'source': row[5],
                 'source_sha256': row[6], 'dependency_profile': row[7],
                 'runtime_kind': row[8], 'model_connection_id': row[9],
-                'updated_at': row[10]}
+                'capabilities': row[10], 'image_ref': row[11],
+                'image_digest': row[12], 'updated_at': row[13]}
 
     def save_draft(self, owner, agent_id, mode, runtime_kind, system_prompt='',
                    source='', dependency_profile='stdlib-v1',
-                   model_connection_id=None):
-        if mode not in (MODE_CONFIGURED, MODE_BYO):
+                   model_connection_id=None, capabilities=None,
+                   image_ref=None, image_digest=None):
+        if mode not in (MODE_CONFIGURED, MODE_BYO, 'byo_image'):
             raise ProductError('invalid mode')
         if runtime_kind not in ('container', 'cube', 'vm'):
             raise ProductError('runtime_kind=container|cube|vm required')
@@ -241,6 +336,12 @@ class ProductStore:
             source = ''
             if not (system_prompt or '').strip():
                 raise ProductError('configured agent requires instructions')
+        elif mode == 'byo_image':
+            source = ''
+            if runtime_kind != 'container':
+                raise ProductError('BYO image currently supports container only')
+            if not image_ref or not image_digest:
+                raise ProductError('BYO image requires image_ref and image_digest')
         else:
             if not (source or '').strip():
                 raise ProductError('BYO agent requires source')
@@ -252,25 +353,32 @@ class ProductStore:
                 raise ProductError('agent not found')
             rows = con.run(
                 """INSERT INTO agent_drafts(id,agent_id,owner_id,mode,system_prompt,source,
-                       source_sha256,dependency_profile,runtime_kind,model_connection_id,updated_at)
-                   VALUES(:i,:a,:o,:m,:s,:src,:h,:d,:r,:mc,now())
+                       source_sha256,dependency_profile,runtime_kind,model_connection_id,
+                       capabilities,image_ref,image_digest,updated_at)
+                   VALUES(:i,:a,:o,:m,:s,:src,:h,:d,:r,:mc,(:cap)::jsonb,
+                          :img,:dig,now())
                    ON CONFLICT(agent_id) DO UPDATE SET mode=excluded.mode,
                      system_prompt=excluded.system_prompt, source=excluded.source,
                      source_sha256=excluded.source_sha256,
                      dependency_profile=excluded.dependency_profile,
                      runtime_kind=excluded.runtime_kind,
-                     model_connection_id=excluded.model_connection_id, updated_at=now()
+                     model_connection_id=excluded.model_connection_id,
+                     capabilities=excluded.capabilities,
+                     image_ref=excluded.image_ref,
+                     image_digest=excluded.image_digest, updated_at=now()
                    RETURNING id""",
                 i=_id(), a=agent_id, o=owner, m=mode, s=system_prompt,
                 src=source, h=digest, d=dependency_profile, r=runtime_kind,
-                mc=model_connection_id)
+                mc=model_connection_id, cap=json.dumps(capabilities or {}),
+                img=image_ref, dig=image_digest)
             return rows[0][0]
 
     # ------------------------------------------------------------- versions
     def create_version(self, owner, agent_id, mode, runtime_kind, system_prompt,
                        source='', dependency_profile='stdlib-v1',
-                       model_connection_id=None, debug=False):
-        if mode not in (MODE_CONFIGURED, MODE_BYO):
+                       model_connection_id=None, debug=False, capabilities=None,
+                       image_ref=None, image_digest=None):
+        if mode not in (MODE_CONFIGURED, MODE_BYO, 'byo_image'):
             raise ProductError('invalid mode')
         if runtime_kind not in ('container', 'cube', 'vm'):
             raise ProductError('runtime_kind=container|cube|vm required')
@@ -278,6 +386,12 @@ class ProductStore:
             if not (system_prompt or '').strip():
                 raise ProductError('configured agent requires instructions')
             source = ''
+        elif mode == 'byo_image':
+            source = ''
+            if runtime_kind != 'container':
+                raise ProductError('BYO image currently supports container only')
+            if not image_ref or not image_digest:
+                raise ProductError('BYO image requires image_ref and image_digest')
         else:
             if not (source or '').strip():
                 raise ProductError('BYO agent requires source')
@@ -296,30 +410,38 @@ class ProductStore:
             vid = _id()
             con.run(
                 """INSERT INTO agent_versions(id,agent_id,owner_id,seq,mode,system_prompt,
-                       source,source_sha256,dependency_profile,runtime_kind,model_connection_id,debug)
-                   VALUES(:i,:a,:o,:seq,:m,:s,:src,:h,:d,:r,:mc,:dbg)""",
+                       source,source_sha256,dependency_profile,runtime_kind,
+                       model_connection_id,capabilities,image_ref,image_digest,
+                       debug)
+                   VALUES(:i,:a,:o,:seq,:m,:s,:src,:h,:d,:r,:mc,
+                          (:cap)::jsonb,:img,:dig,:dbg)""",
                 i=vid, a=agent_id, o=owner, seq=seq, m=mode, s=system_prompt,
                 src=source, h=digest, d=dependency_profile, r=runtime_kind,
-                mc=model_connection_id, dbg=bool(debug))
+                mc=model_connection_id, cap=json.dumps(capabilities or {}),
+                img=image_ref, dig=image_digest, dbg=bool(debug))
             return {'id': vid, 'seq': seq, 'source_sha256': digest}
 
     def list_versions(self, owner, agent_id):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,seq,mode,system_prompt,source,source_sha256,dependency_profile,
-                          runtime_kind,model_connection_id,debug,created_at
+                          runtime_kind,model_connection_id,capabilities,
+                          image_ref,image_digest,debug,created_at
                      FROM agent_versions WHERE agent_id=:a AND owner_id=:o ORDER BY seq""",
                 a=agent_id, o=owner)
             return [{'id': r[0], 'seq': r[1], 'mode': r[2], 'system_prompt': r[3],
                      'source': r[4], 'source_sha256': r[5], 'dependency_profile': r[6],
                      'runtime_kind': r[7], 'model_connection_id': r[8],
-                     'debug': r[9], 'created_at': r[10]} for r in rows]
+                     'capabilities': r[9], 'image_ref': r[10],
+                     'image_digest': r[11], 'debug': r[12],
+                     'created_at': r[13]} for r in rows]
 
     def get_version(self, owner, version_id):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,agent_id,owner_id,seq,mode,system_prompt,source,source_sha256,
-                          dependency_profile,runtime_kind,model_connection_id,debug
+                          dependency_profile,runtime_kind,model_connection_id,
+                          capabilities,image_ref,image_digest,debug
                      FROM agent_versions WHERE id=:i AND owner_id=:o""",
                 i=version_id, o=owner)
             if not rows:
@@ -329,7 +451,8 @@ class ProductStore:
                     'mode': r[4], 'system_prompt': r[5], 'source': r[6],
                     'source_sha256': r[7], 'dependency_profile': r[8],
                     'runtime_kind': r[9], 'model_connection_id': r[10],
-                    'debug': r[11]}
+                    'capabilities': r[11], 'image_ref': r[12],
+                    'image_digest': r[13], 'debug': r[14]}
 
     # ---------------------------------------------------------- publications
     def publish(self, owner, agent_id, version_id):
@@ -371,7 +494,10 @@ class ProductStore:
         version = self.create_version(
             owner, agent_id, draft['mode'], draft['runtime_kind'],
             draft['system_prompt'], draft['source'], draft['dependency_profile'],
-            draft['model_connection_id'], debug=True)
+            draft['model_connection_id'], debug=True,
+            capabilities=draft.get('capabilities') or {},
+            image_ref=draft.get('image_ref'),
+            image_digest=draft.get('image_digest'))
         with self.ledger._tx() as con:
             pid = _id()
             con.run("""INSERT INTO agent_publications(id,agent_id,owner_id,version_id,state)
@@ -407,8 +533,16 @@ class ProductStore:
                    VALUES(:i,:a,:o,:n,:p,:v,:h)""",
                 i=did, a=agent_id, o=owner, n=name, p=publication_id,
                 v=rows[0][0], h=_sha(token))
+            rid = _id()
+            con.run(
+                """INSERT INTO agent_service_revisions(
+                       id,deployment_id,owner_id,generation,publication_id,version_id,
+                       previous_revision_id,action,actor_user_id,reason)
+                   VALUES(:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'')""",
+                i=rid, d=did, o=owner, p=publication_id, v=rows[0][0], a=owner)
             return {'id': did, 'publication_id': publication_id,
-                    'version_id': rows[0][0], 'endpoint_token': token}
+                    'version_id': rows[0][0], 'endpoint_token': token,
+                    'revision_id': rid, 'generation': 1}
 
     def list_deployments(self, owner, agent_id=None):
         with self.ledger._tx() as con:
@@ -442,6 +576,24 @@ class ProductStore:
                     'generation': r[6], 'state': r[7], 'created_at': r[8],
                     'updated_at': r[9]}
 
+    def list_service_revisions(self, owner, deployment_id):
+        if not self.get_deployment(owner, deployment_id):
+            raise ProductError('deployment not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT r.id,r.generation,r.publication_id,r.version_id,
+                          r.previous_revision_id,r.action,r.actor_user_id,r.reason,
+                          r.created_at,v.seq
+                     FROM agent_service_revisions r
+                     LEFT JOIN agent_versions v ON v.id=r.version_id
+                    WHERE r.deployment_id=:d AND r.owner_id=:o
+                    ORDER BY r.generation DESC""", d=deployment_id, o=owner)
+            return [{'id': r[0], 'generation': r[1], 'publication_id': r[2],
+                     'version_id': r[3], 'previous_revision_id': r[4],
+                     'action': r[5], 'actor_user_id': r[6],
+                     'reason': r[7], 'created_at': r[8], 'version_seq': r[9]}
+                    for r in rows]
+
     def deployment_by_token(self, deployment_id, token):
         if not token:
             return None
@@ -456,72 +608,278 @@ class ProductStore:
             return {'id': r[0], 'agent_id': r[1], 'owner_id': r[2],
                     'active_version_id': r[3], 'state': r[4]}
 
-    def switch_deployment(self, owner, deployment_id, publication_id):
+    def switch_deployment(self, owner, deployment_id, publication_id,
+                          actor_id=None, reason=''):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT version_id FROM agent_publications
-                    WHERE id=:p AND owner_id=:o AND state='ONLINE'
-                      AND agent_id=(SELECT agent_id FROM agent_deployments WHERE id=:d)""",
+                """SELECT d.generation,p.version_id,d.agent_id
+                     FROM agent_deployments d
+                     JOIN agent_publications p
+                       ON p.id=:p AND p.owner_id=:o AND p.state='ONLINE'
+                      AND p.agent_id=d.agent_id
+                    WHERE d.id=:d AND d.owner_id=:o
+                    FOR UPDATE OF d""",
                 p=publication_id, o=owner, d=deployment_id)
             if not rows:
                 raise ProductError('online publication not found for this deployment')
-            vid = rows[0][0]
+            generation, vid, _agent = rows[0]
+            previous = con.run(
+                """SELECT id FROM agent_service_revisions
+                    WHERE deployment_id=:d ORDER BY generation DESC LIMIT 1""",
+                d=deployment_id)
+            previous_id = previous[0][0] if previous else None
+            next_gen = int(generation) + 1
+            rid = _id()
+            con.run(
+                """INSERT INTO agent_service_revisions(
+                       id,deployment_id,owner_id,generation,publication_id,version_id,
+                       previous_revision_id,action,actor_user_id,reason)
+                   VALUES(:i,:d,:o,:g,:p,:v,:prev,'SWITCH',:a,:r)""",
+                i=rid, d=deployment_id, o=owner, g=next_gen, p=publication_id,
+                v=vid, prev=previous_id, a=actor_id, r=str(reason or '')[:500])
             con.run(
                 """UPDATE agent_deployments SET publication_id=:p, active_version_id=:v,
-                       generation=generation+1, updated_at=now()
+                       generation=:g, updated_at=now()
                     WHERE id=:d AND owner_id=:o""",
-                p=publication_id, v=vid, d=deployment_id, o=owner)
-            return vid
+                p=publication_id, v=vid, g=next_gen, d=deployment_id, o=owner)
+            return {'version_id': vid, 'revision_id': rid, 'generation': next_gen}
+
+    # ------------------------------------------------------ applications
+    def create_application(self, owner, name):
+        name = str(name or '').strip()
+        if not name or len(name.encode()) > 120:
+            raise ProductError('application name required (<=120 bytes)')
+        with self.ledger._tx() as con:
+            aid = _id()
+            con.run(
+                """INSERT INTO customer_applications(id,owner_id,name)
+                   VALUES(:i,:o,:n)""", i=aid, o=owner, n=name)
+            return {'id': aid, 'name': name, 'state': 'ACTIVE'}
+
+    def list_applications(self, owner):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,name,state,created_at FROM customer_applications
+                    WHERE owner_id=:o ORDER BY created_at""", o=owner)
+            return [{'id': r[0], 'name': r[1], 'state': r[2],
+                     'created_at': r[3]} for r in rows]
+
+    def get_application(self, owner, application_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,owner_id,name,state FROM customer_applications
+                    WHERE id=:i AND owner_id=:o""", i=application_id, o=owner)
+            if not rows:
+                return None
+            r = rows[0]
+            return {'id': r[0], 'owner_id': r[1], 'name': r[2], 'state': r[3]}
+
+    def issue_application_credential(self, owner, application_id, label='',
+                                     ttl_seconds=0):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        token = secrets.token_urlsafe(32)
+        cid = _id()
+        ttl = int(ttl_seconds or 0)
+        with self.ledger._tx() as con:
+            con.run(
+                """INSERT INTO application_credentials(id,application_id,label,
+                       token_hash,expires_at)
+                   VALUES(:i,:a,:l,:h,
+                     CASE WHEN :ttl > 0 THEN now() + make_interval(secs => :ttl)
+                          ELSE NULL END)""",
+                i=cid, a=application_id, l=str(label or '')[:80],
+                h=_sha(token), ttl=ttl)
+        return {'id': cid, 'token': token, 'expires_in': ttl}
+
+    def list_application_credentials(self, owner, application_id):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,label,state,expires_at,created_at
+                     FROM application_credentials WHERE application_id=:a
+                    ORDER BY created_at""", a=application_id)
+            return [{'id': r[0], 'label': r[1], 'state': r[2],
+                     'expires_at': r[3], 'created_at': r[4]} for r in rows]
+
+    def revoke_application_credential(self, owner, application_id, credential_id):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """UPDATE application_credentials SET state='REVOKED'
+                    WHERE id=:c AND application_id=:a AND state='ACTIVE'
+                   RETURNING id""", c=credential_id, a=application_id)
+            return bool(rows)
+
+    def bind_application_deployment(self, owner, application_id, deployment_id):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        with self.ledger._tx() as con:
+            dep = con.run(
+                """SELECT 1 FROM agent_deployments
+                    WHERE id=:d AND owner_id=:o AND state='ACTIVE'""",
+                d=deployment_id, o=owner)
+            if not dep:
+                raise ProductError('deployment not found or not active')
+            con.run(
+                """INSERT INTO application_deployments(application_id,deployment_id)
+                   VALUES(:a,:d) ON CONFLICT DO NOTHING""",
+                a=application_id, d=deployment_id)
+            return True
+
+    def unbind_application_deployment(self, owner, application_id, deployment_id):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """DELETE FROM application_deployments
+                    WHERE application_id=:a AND deployment_id=:d RETURNING 1""",
+                a=application_id, d=deployment_id)
+            return bool(rows)
+
+    def list_application_deployments(self, owner, application_id):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT d.id,d.name,d.agent_id,d.active_version_id,d.state
+                     FROM application_deployments ad
+                     JOIN agent_deployments d ON d.id=ad.deployment_id
+                    WHERE ad.application_id=:a AND d.owner_id=:o
+                    ORDER BY ad.created_at""", a=application_id, o=owner)
+            return [{'id': r[0], 'name': r[1], 'agent_id': r[2],
+                     'active_version_id': r[3], 'state': r[4]} for r in rows]
+
+    def application_by_token(self, token, deployment_id):
+        """Resolve a server-side application credential scoped to a deployment."""
+        if not token:
+            return None
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT a.id,a.owner_id,a.name,c.id
+                     FROM application_credentials c
+                     JOIN customer_applications a ON a.id=c.application_id
+                     JOIN application_deployments ad
+                       ON ad.application_id=a.id AND ad.deployment_id=:d
+                     JOIN agent_deployments d ON d.id=ad.deployment_id
+                    WHERE c.token_hash=:h AND c.state='ACTIVE'
+                      AND a.state='ACTIVE' AND d.state='ACTIVE'
+                      AND (c.expires_at IS NULL OR c.expires_at > now())""",
+                h=_sha(token), d=deployment_id)
+            if not rows:
+                return None
+            r = rows[0]
+            return {'application_id': r[0], 'owner_id': r[1],
+                    'application_name': r[2], 'credential_id': r[3],
+                    'deployment_id': deployment_id}
 
     # -------------------------------------------------------------- sessions
-    def create_session(self, owner, deployment_id, title=''):
+    def create_session(self, owner, deployment_id, title='',
+                       application_id=None, end_user_id=None):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT agent_id,active_version_id,state FROM agent_deployments
                     WHERE id=:d AND owner_id=:o""", d=deployment_id, o=owner)
             if not rows or rows[0][2] != 'ACTIVE':
                 raise ProductError('deployment is not active')
+            if application_id:
+                bound = con.run(
+                    """SELECT 1 FROM application_deployments
+                        WHERE application_id=:a AND deployment_id=:d""",
+                    a=application_id, d=deployment_id)
+                if not bound:
+                    raise ProductError('deployment is not bound to the application')
             if not self.check_quota(owner, 'sessions_per_agent', agent_id=rows[0][0]):
                 raise ProductError('session quota exceeded')
             sid = _id()
             con.run(
-                """INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,version_id,title)
-                   VALUES(:i,:a,:o,:d,:v,:t)""",
+                """INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,
+                       version_id,application_id,end_user_id,title)
+                   VALUES(:i,:a,:o,:d,:v,:app,:eu,:t)""",
                 i=sid, a=rows[0][0], o=owner, d=deployment_id,
-                v=rows[0][1], t=title or '新会话')
+                v=rows[0][1], app=application_id, eu=end_user_id,
+                t=title or '新会话')
             return {'id': sid, 'agent_id': rows[0][0], 'version_id': rows[0][1],
-                    'deployment_id': deployment_id, 'revision': 1, 'state': 'ACTIVE'}
+                    'deployment_id': deployment_id, 'revision': 1,
+                    'state': 'ACTIVE', 'application_id': application_id,
+                    'end_user_id': end_user_id}
 
     def get_session(self, owner, session_id):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,agent_id,owner_id,deployment_id,version_id,title,state,
-                          revision,created_at,closed_at FROM agent_sessions
-                    WHERE id=:i AND owner_id=:o""", i=session_id, o=owner)
+                          revision,created_at,closed_at,application_id,end_user_id
+                     FROM agent_sessions WHERE id=:i AND owner_id=:o""",
+                i=session_id, o=owner)
             if not rows:
                 return None
             r = rows[0]
             return {'id': r[0], 'agent_id': r[1], 'owner_id': r[2],
                     'deployment_id': r[3], 'version_id': r[4], 'title': r[5],
                     'state': r[6], 'revision': r[7], 'created_at': r[8],
-                    'closed_at': r[9]}
+                    'closed_at': r[9], 'application_id': r[10],
+                    'end_user_id': r[11]}
+
+    def get_endpoint_session(self, owner, session_id, application_id=None,
+                             end_user_id=None):
+        """Scope an endpoint session to an app/end-user, or to legacy owner scope."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,agent_id,owner_id,deployment_id,version_id,title,state,
+                          revision,created_at,closed_at,application_id,end_user_id
+                     FROM agent_sessions
+                    WHERE id=:i AND owner_id=:o
+                      AND (application_id IS NOT DISTINCT FROM CAST(:app AS TEXT))
+                      AND (end_user_id IS NOT DISTINCT FROM CAST(:eu AS TEXT))""",
+                i=session_id, o=owner, app=application_id, eu=end_user_id)
+            if not rows:
+                return None
+            r = rows[0]
+            return {'id': r[0], 'agent_id': r[1], 'owner_id': r[2],
+                    'deployment_id': r[3], 'version_id': r[4], 'title': r[5],
+                    'state': r[6], 'revision': r[7], 'created_at': r[8],
+                    'closed_at': r[9], 'application_id': r[10],
+                    'end_user_id': r[11]}
 
     def list_sessions(self, owner, agent_id=None):
         with self.ledger._tx() as con:
             if agent_id:
                 rows = con.run(
                     """SELECT id,agent_id,deployment_id,version_id,title,state,revision,
-                              created_at,closed_at FROM agent_sessions
+                              created_at,closed_at,application_id,end_user_id
+                         FROM agent_sessions
                         WHERE owner_id=:o AND agent_id=:a ORDER BY created_at DESC""",
                     o=owner, a=agent_id)
             else:
                 rows = con.run(
                     """SELECT id,agent_id,deployment_id,version_id,title,state,revision,
-                              created_at,closed_at FROM agent_sessions
+                              created_at,closed_at,application_id,end_user_id
+                         FROM agent_sessions
                         WHERE owner_id=:o ORDER BY created_at DESC LIMIT 200""", o=owner)
             return [{'id': r[0], 'agent_id': r[1], 'deployment_id': r[2],
                      'version_id': r[3], 'title': r[4], 'state': r[5],
-                     'revision': r[6], 'created_at': r[7], 'closed_at': r[8]}
+                     'revision': r[6], 'created_at': r[7], 'closed_at': r[8],
+                     'application_id': r[9], 'end_user_id': r[10]}
+                    for r in rows]
+
+    def list_application_sessions(self, owner, application_id, end_user_id=None):
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,agent_id,deployment_id,version_id,title,state,revision,
+                          created_at,closed_at,application_id,end_user_id
+                     FROM agent_sessions
+                    WHERE owner_id=:o AND application_id=:a
+                      AND (CAST(:eu AS TEXT) IS NULL OR end_user_id=:eu)
+                    ORDER BY created_at DESC LIMIT 500""",
+                o=owner, a=application_id, eu=end_user_id)
+            return [{'id': r[0], 'agent_id': r[1], 'deployment_id': r[2],
+                     'version_id': r[3], 'title': r[4], 'state': r[5],
+                     'revision': r[6], 'created_at': r[7], 'closed_at': r[8],
+                     'application_id': r[9], 'end_user_id': r[10]}
                     for r in rows]
 
     def close_session(self, owner, session_id):
@@ -545,10 +903,12 @@ class ProductStore:
     def create_turn(self, owner, session_id, input_text):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT state FROM agent_sessions WHERE id=:i AND owner_id=:o""",
+                """SELECT state,application_id,end_user_id FROM agent_sessions
+                    WHERE id=:i AND owner_id=:o""",
                 i=session_id, o=owner)
             if not rows or rows[0][0] != 'ACTIVE':
                 raise ProductError('session is not active')
+            app, eu = rows[0][1], rows[0][2]
             con.run("SELECT pg_advisory_xact_lock(hashtext(:s))", s=session_id)
             active = con.run(
                 """SELECT 1 FROM agent_turns WHERE session_id=:s
@@ -560,9 +920,11 @@ class ProductStore:
             seq = rows[0][0]
             tid = _id()
             con.run(
-                """INSERT INTO agent_turns(id,session_id,owner_id,seq,input_text,state)
-                   VALUES(:i,:s,:o,:n,:x,'QUEUED')""",
-                i=tid, s=session_id, o=owner, n=seq, x=input_text)
+                """INSERT INTO agent_turns(id,session_id,owner_id,application_id,
+                       end_user_id,seq,input_text,state)
+                   VALUES(:i,:s,:o,:app,:eu,:n,:x,'QUEUED')""",
+                i=tid, s=session_id, o=owner, app=app, eu=eu, n=seq,
+                x=input_text)
             return {'id': tid, 'seq': seq, 'state': 'QUEUED'}
 
     def attach_turn_job(self, turn_id, job_id):
@@ -585,7 +947,8 @@ class ProductStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,session_id,owner_id,seq,input_text,state,job_id,
-                          assistant_message,result,checkpoint,error
+                          assistant_message,result,checkpoint,error,
+                          application_id,end_user_id
                      FROM agent_turns WHERE id=:i""", i=turn_id)
             if not rows:
                 return None
@@ -593,7 +956,8 @@ class ProductStore:
             return {'id': r[0], 'session_id': r[1], 'owner_id': r[2], 'seq': r[3],
                     'input': r[4], 'state': r[5], 'job_id': r[6],
                     'assistant_message': r[7], 'result': r[8],
-                    'checkpoint': r[9], 'error': r[10]}
+                    'checkpoint': r[9], 'error': r[10],
+                    'application_id': r[11], 'end_user_id': r[12]}
 
     def finish_turn(self, turn_id, state, assistant_message=None, result=None,
                     checkpoint=None, error=None):
@@ -791,14 +1155,16 @@ class ProductStore:
             return cid
 
     def record_usage(self, owner, kind, quantity=1, unit='count', agent_id=None,
-                     session_id=None, execution_id=None, detail=None):
+                     session_id=None, execution_id=None, detail=None,
+                     application_id=None, end_user_id=None):
         with self.ledger._tx() as con:
             con.run(
-                """INSERT INTO usage_events(id,owner_id,agent_id,session_id,execution_id,
-                       kind,quantity,unit,detail)
-                   VALUES(:i,:o,:a,:s,:e,:k,:q,:u,(:d)::jsonb)""",
-                i=_id(), o=owner, a=agent_id, s=session_id, e=execution_id,
-                k=kind, q=quantity, u=unit, d=json.dumps(detail or {}))
+                """INSERT INTO usage_events(id,owner_id,application_id,end_user_id,
+                       agent_id,session_id,execution_id,kind,quantity,unit,detail)
+                   VALUES(:i,:o,:app,:eu,:a,:s,:e,:k,:q,:u,(:d)::jsonb)""",
+                i=_id(), o=owner, app=application_id, eu=end_user_id, a=agent_id,
+                s=session_id, e=execution_id, k=kind, q=quantity, u=unit,
+                d=json.dumps(detail or {}))
 
     def usage(self, owner):
         with self.ledger._tx() as con:
@@ -813,13 +1179,15 @@ class ProductStore:
                     'recent': [{'kind': r[0], 'quantity': r[1], 'unit': r[2],
                                 'detail': r[3], 'created_at': r[4]} for r in recent]}
 
-    def audit(self, owner, actor, action, resource=None, detail=None):
+    def audit(self, owner, actor, action, resource=None, detail=None,
+              application_id=None, end_user_id=None):
         with self.ledger._tx() as con:
             con.run(
-                """INSERT INTO audit_events(id,owner_id,actor,action,resource,detail)
-                   VALUES(:i,:o,:a,:ac,:r,(:d)::jsonb)""",
-                i=_id(), o=owner, a=actor, ac=action, r=resource,
-                d=json.dumps(detail or {}))
+                """INSERT INTO audit_events(id,owner_id,application_id,end_user_id,
+                       actor,action,resource,detail)
+                   VALUES(:i,:o,:app,:eu,:a,:ac,:r,(:d)::jsonb)""",
+                i=_id(), o=owner, app=application_id, eu=end_user_id, a=actor,
+                ac=action, r=resource, d=json.dumps(detail or {}))
 
     def recent_audit(self, owner=None, limit=100):
         with self.ledger._tx() as con:
@@ -840,23 +1208,29 @@ class ProductStore:
     def turn_by_job(self, job_id):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,session_id,owner_id,seq,input_text,state,job_id
+                """SELECT id,session_id,owner_id,seq,input_text,state,job_id,
+                          application_id,end_user_id
                      FROM agent_turns WHERE job_id=:j""", j=job_id)
             if not rows:
                 return None
             r = rows[0]
             return {'id': r[0], 'session_id': r[1], 'owner_id': r[2],
-                    'seq': r[3], 'input': r[4], 'state': r[5], 'job_id': r[6]}
+                    'seq': r[3], 'input': r[4], 'state': r[5], 'job_id': r[6],
+                    'application_id': r[7], 'end_user_id': r[8]}
 
     def create_execution(self, turn, job_id, runtime_kind, version_id):
         with self.ledger._tx() as con:
             eid = _id()
             rows = con.run(
-                """INSERT INTO agent_executions(id,turn_id,job_id,runtime_kind,version_id,state)
-                   VALUES(:i,:t,:j,:k,:v,'RUNNING')
+                """INSERT INTO agent_executions(id,turn_id,job_id,runtime_kind,
+                       version_id,application_id,end_user_id,state)
+                   SELECT :i,t.id,:j,:k,:v,t.application_id,t.end_user_id,'RUNNING'
+                     FROM agent_turns t WHERE t.id=:t
                    ON CONFLICT (job_id) DO UPDATE SET
                      turn_id=excluded.turn_id, runtime_kind=excluded.runtime_kind,
-                     version_id=excluded.version_id, state='RUNNING',
+                     version_id=excluded.version_id,
+                     application_id=excluded.application_id,
+                     end_user_id=excluded.end_user_id, state='RUNNING',
                      updated_at=now()
                    RETURNING id""",
                 i=eid, t=turn['id'], j=job_id, k=runtime_kind, v=version_id)
@@ -866,7 +1240,8 @@ class ProductStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,turn_id,job_id,runtime_kind,runtime_ref,version_id,state,
-                          model_calls,input_tokens,output_tokens
+                          model_calls,input_tokens,output_tokens,
+                          application_id,end_user_id
                      FROM agent_executions WHERE job_id=:j""", j=job_id)
             if not rows:
                 return None
@@ -874,7 +1249,8 @@ class ProductStore:
             return {'id': r[0], 'turn_id': r[1], 'job_id': r[2],
                     'runtime_kind': r[3], 'runtime_ref': r[4], 'version_id': r[5],
                     'state': r[6], 'model_calls': r[7], 'input_tokens': r[8],
-                    'output_tokens': r[9]}
+                    'output_tokens': r[9], 'application_id': r[10],
+                    'end_user_id': r[11]}
 
     def update_execution(self, job_id, runtime_ref=None, state=None,
                          model_calls=0, input_tokens=0, output_tokens=0):
@@ -910,7 +1286,8 @@ class ProductStore:
     def check_quota(self, owner, key, increment=1, **ctx):
         limits = {'agents': 20, 'versions_per_agent': 20, 'sessions_per_agent': 50,
                   'turns_per_session': 100, 'files_per_session': 64,
-                  'session_bytes': 8388608}
+                  'session_bytes': 8388608,
+                  'application_turns_per_minute': 60}
         with self.ledger._tx() as con:
             if key == 'agents':
                 rows = con.run("SELECT count(*) FROM platform_agents WHERE user_id=:o AND deleted_at IS NULL", o=owner)
@@ -929,6 +1306,12 @@ class ProductStore:
             elif key == 'session_bytes':
                 rows = con.run("SELECT COALESCE(SUM(bytes),0) FROM session_files WHERE session_id=:s AND deleted=FALSE",
                                s=ctx.get('session_id'))
+            elif key == 'application_turns_per_minute':
+                rows = con.run(
+                    """SELECT count(*) FROM usage_events
+                        WHERE application_id=:a AND kind='turn'
+                          AND created_at > now() - interval '1 minute'""",
+                    a=ctx.get('application_id'))
             else:
                 return True
             return int(rows[0][0]) + increment <= limits[key]

@@ -28,7 +28,8 @@ def sign(key, payload):
 
 
 def issue(key, tenant, agent_id, job_id, ttl=None, prefixes=None,
-          resources=("objects", "files")):
+          resources=("objects", "files"), application_id=None,
+          end_user_id=None):
     if not key:
         raise ValueError("workload token key is not configured")
     if not job_id:
@@ -45,6 +46,10 @@ def issue(key, tenant, agent_id, job_id, ttl=None, prefixes=None,
         "exp": int(time.time()) + int(ttl),
         "iat": int(time.time()),
     }
+    if application_id:
+        payload["app"] = application_id
+    if end_user_id:
+        payload["eu"] = end_user_id
     return sign(key, payload)
 
 

@@ -1,0 +1,120 @@
+{
+  "ok": true,
+  "base": "http://172.16.3.14:30088",
+  "deployment": "d730419e-3c27-4cd1-b329-8b22b400b781",
+  "application_a": "7a79abbc-5de4-4540-ab12-7325fdda1061",
+  "application_b": "2713708f-28e0-4ea6-b0b4-d975083e5293",
+  "steps": [
+    {
+      "name": "application-created-and-bound",
+      "ok": true,
+      "detail": {
+        "deployment": "d730419e-3c27-4cd1-b329-8b22b400b781",
+        "apps": [
+          "7a79abbc-5de4-4540-ab12-7325fdda1061",
+          "2713708f-28e0-4ea6-b0b4-d975083e5293"
+        ]
+      }
+    },
+    {
+      "name": "app-credential-cannot-use-management-api",
+      "ok": true,
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "missing-end-user-assertion-401",
+      "ok": true,
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "bad-end-user-signature-401",
+      "ok": true,
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "unbound-deployment-401",
+      "ok": true,
+      "detail": {
+        "status": 401
+      }
+    },
+    {
+      "name": "app-user-sessions-created",
+      "ok": true,
+      "detail": {
+        "sessions": [
+          "437b1825-eded-4a1e-baa8-999bf50b172a",
+          "e10f0ba7-bd8a-4676-a5b1-8e2dd5a8e93c",
+          "770ef2a7-9a82-4fd6-82b4-1767fa73c829"
+        ]
+      }
+    },
+    {
+      "name": "session-scope-cross-user-denied",
+      "ok": true,
+      "detail": {
+        "same": 200,
+        "cross_user": 404
+      }
+    },
+    {
+      "name": "session-scope-cross-app-same-user-denied",
+      "ok": true,
+      "detail": {
+        "cross_app": 404
+      }
+    },
+    {
+      "name": "workspace-upload",
+      "ok": true,
+      "detail": {
+        "status": 200
+      }
+    },
+    {
+      "name": "workspace-owner-sees-file",
+      "ok": true,
+      "detail": {
+        "files": [
+          "data.csv"
+        ]
+      }
+    },
+    {
+      "name": "other-app-same-user-no-file",
+      "ok": true,
+      "detail": {
+        "items": []
+      }
+    },
+    {
+      "name": "real-turn-succeeded",
+      "ok": true,
+      "detail": {
+        "state": "SUCCEEDED",
+        "error": null
+      }
+    },
+    {
+      "name": "report-download",
+      "ok": true,
+      "detail": {
+        "bytes": 83
+      }
+    },
+    {
+      "name": "revoked-credential-401",
+      "ok": true,
+      "detail": {
+        "revoke": 200,
+        "after": 401
+      }
+    }
+  ]
+}

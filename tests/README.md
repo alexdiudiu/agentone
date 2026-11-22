@@ -23,6 +23,21 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
 
 - `batch_a_accept.py`：Batch A API/三运行时，`--preflight-only` 为运行时预检，仍会创建真实资源。
 - `batch_a_browser_accept.js`：真实浏览器双角色/窄屏，需要可访问入口和私密测试凭据。
+- `batch_a_worker_recovery.py`：慢 BYO Turn + 删除 worker Pod，验证账本/产品/运行时收敛与不重复产物/用量。
+- `batch_b_accept.py`：应用凭据、最终用户签名、跨应用/跨用户 Session/Workspace 隔离与真实 Turn。
+- `run_batch_b_pg_tests.sh`：在 API Pod 内对 `agentone_test` 运行 Batch B WP1/WP2 集成测试，使用当前工作区代码但不部署。
+- `batch_c_accept.py`：BYO Agent 真实能力闭环（Memory/Skill/Knowledge/固定 MCP）。
+- `batch_d_accept.py`：WP3 BYO Container 镜像契约、真实 Turn/Artifact、release、运行中取消与清理。
+- `batch_d_code_tool.py`：WP3 固定代码工具真实运行、沙箱字段、取消与 Pod 清理。
+- `batch_d_code_model.py`：真实模型经标准 Loop 调用 `code_run`，验证授权、结果回传、report 与工具 Job。
+- `batch_d_browser_tool.py`：Browser 固定镜像/目标 allowlist/内部+外部真实导航/截图下载目录/取消与清理。
+- `batch_d_browser_model.py`：真实模型经标准 Loop 调用 `browser_open`。
+- `batch_b_browser_accept.js`：Playwright 真实浏览器控制台 + 双应用参考客户端、文件/Memory/版本固定/移动端。
+- `console_productization_accept.js`：新控制台真实浏览器主流程（智能体版本→服务修订→会话→客户应用凭据），需要 admin token。
+- `batch_a_worker_recovery.py`：慢 BYO Turn 运行中删除 worker，验证失败/释放/无重复产物与用量。
+- `batch_b_tool_recovery.py`：代码工具运行中删除 worker，验证 Job/释放/Pod 收敛。
+- `batch_b_revocation.py`：应用 Turn 运行中撤销凭据 + 取消，验证 401/终态/释放/无未提交产物。
+- `tests/test_batch_c_capabilities.py`：WP2 PostgreSQL 集成测试（Memory CAS/隔离、Skills 版本、Knowledge 可见性、真实 MCP）。
 - `p3_accept.py`、`p3_hardening_accept.py`、`p3_spoof.py`、`p3_files_credentials.py`：网络、身份和数据授权。
 - `p3_drill*.sh`：故障演练，须先阅读脚本并确认现场和恢复路径。
 - `netd_linux_acceptance.py`：仅隔离 Linux 网络命名空间；不得直接操作宿主业务链路。
@@ -39,3 +54,4 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 旧版已报告的 5 failed/9 errors 为特定环境的历史对照，不是永久豁免：修改相关模块后应重新比较基线，并报告新回归。无差别运行整个 tests 目录会混合两代环境依赖，结果必须按组解释。
 
 新增 Batch B 测试时同步维护分组入口和验收范围；不要通过改默认 pytest 收集来静默隐藏旧测试。
+参考客户端在 `examples/batch_b_customer_app/`；演示登录不是生产账户系统。

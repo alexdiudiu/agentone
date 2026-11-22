@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentOne 智能体平台</title>
+<link rel="stylesheet" href="/next/styles.css">
+</head>
+<body>
+<section id="login" class="login-wrap">
+  <div class="login-card">
+    <div class="row" style="margin-bottom:14px"><div class="logo">A</div><div><b style="font-size:18px">AgentOne</b><div class="small muted">智能体平台控制台</div></div></div>
+    <h1>登录控制台</h1>
+    <p class="small muted">使用平台预建的访问令牌登录。当前为单区域、单租户受控版本。</p>
+    <form id="login-form">
+      <div class="field"><label>访问令牌</label><input id="login-token" class="input" type="password" autocomplete="current-password" required></div>
+      <button class="btn primary" style="width:100%;justify-content:center" type="submit">登录</button>
+      <div id="login-error" class="small" style="color:var(--danger);margin-top:8px"></div>
+    </form>
+    <div class="notice" style="margin-top:16px">当前未启用组织/IAM、计费、多区域和工单。控制台只展示真实可用的资源与状态。</div>
+  </div>
+</section>
+
+<div id="app" class="shell hidden">
+  <aside>
+    <div class="brand"><div class="logo">A</div><div><b>AgentOne</b><small>智能体平台控制台</small></div></div>
+    <div class="workspace"><strong>默认项目</strong><span>单租户部署</span></div>
+    <div class="navgroup">工作台</div>
+    <nav>
+      <button class="navitem" data-route="overview"><span class="ico">▦</span><span class="label">概览</span></button>
+      <button class="navitem" data-route="agents"><span class="ico">◈</span><span class="label">智能体</span></button>
+      <button class="navitem" data-route="services"><span class="ico">◫</span><span class="label">智能体服务</span></button>
+      <button class="navitem" data-route="sessions"><span class="ico">◌</span><span class="label">会话与执行</span></button>
+      <button class="navitem" data-route="capabilities"><span class="ico">✦</span><span class="label">能力</span></button>
+      <button class="navitem" data-route="apps"><span class="ico">▤</span><span class="label">客户接入</span></button>
+      <button class="navitem" data-route="usage"><span class="ico">▥</span><span class="label">用量与审计</span></button>
+    </nav>
+    <div class="navgroup" id="admin-group">管理</div>
+    <nav id="admin-nav"><button class="navitem" data-route="admin"><span class="ico">⌘</span><span class="label">管理控制台</span></button></nav>
+    <div class="sidefoot">
+      <div class="small" style="color:#98a2b3">AgentOne 智能体平台 · 控制台</div>
+      <div class="user"><div class="avatar" id="user-avatar">A</div><div><b id="who">-</b><span id="role">-</span></div></div>
+      <button class="btn small" id="logout">退出登录</button>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><span>控制台</span><span>/</span><span>默认项目</span><span>/</span><b id="crumb">概览</b></div>
+      <div class="top-actions"><span class="region">默认区域 · 单区域</span><span class="badge gray">单租户受控版</span><span id="model-badge" class="small muted"></span></div>
+    </header>
+    <main id="view" class="content"></main>
+    <footer class="mockfoot">AgentOne 智能体平台 · 当前为单区域/单租户受控版本；未启用的公共云能力不进入主导航。</footer>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<script type="module" src="/next/app.js"></script>
+</body>
+</html>

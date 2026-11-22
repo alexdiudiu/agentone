@@ -1,0 +1,58 @@
+{
+  "ok": true,
+  "base": "http://172.16.3.14:30088",
+  "steps": [
+    {
+      "name": "entries",
+      "ok": true,
+      "detail": {
+        "root": 200,
+        "next": 200,
+        "classic": 200
+      }
+    },
+    {
+      "name": "login",
+      "ok": true,
+      "detail": {
+        "user": "console-accept-mwqlzu0b"
+      }
+    },
+    {
+      "name": "agent-version-service",
+      "ok": true,
+      "detail": {
+        "revision": "r1"
+      }
+    },
+    {
+      "name": "session-turn",
+      "ok": true,
+      "detail": {
+        "state": "SUCCEEDED"
+      }
+    },
+    {
+      "name": "service-revision-switch",
+      "ok": true,
+      "detail": {
+        "generation": 2
+      }
+    },
+    {
+      "name": "application-credential",
+      "ok": true,
+      "detail": {
+        "one_time_modal": true
+      }
+    },
+    {
+      "name": "mobile",
+      "ok": true,
+      "detail": {
+        "overflow": false
+      }
+    }
+  ],
+  "errors": []
+}

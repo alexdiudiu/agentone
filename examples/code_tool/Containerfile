@@ -1,0 +1,6 @@
+FROM docker.m.daocloud.io/library/python:3.12-slim
+RUN groupadd -g 65534 sandbox 2>/dev/null || true \
+ && useradd -u 65534 -g 65534 -M -s /usr/sbin/nologin sandbox 2>/dev/null || true
+WORKDIR /tmp
+USER 65534
+ENTRYPOINT ["python3", "-I", "-B"]

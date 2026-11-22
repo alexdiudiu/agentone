@@ -239,7 +239,8 @@ IAM/租户/组织/SSO、细粒度 RBAC/审计；配额/计量/计费；HA/多副
 
 - 代码实施记录：`docs/cluster/BatchA-实施进展.md`、`docs/cluster/部署执行记录.md` 同日条目。
 - 已完成：产品对象/PostgreSQL 持久化、owner 隔离、不可变版本与 Session 固定、Deployment/Endpoint、Session/Turn/Execution、Workspace/Artifact 与文件版本、配置式与 BYO 主路径、模型代理与短期凭证、控制台主路径、基础配额/审计、恢复收口。
-- 已部署：`agentone/phase1:batch-a-v12` 四节点，api/worker/reconciler 0 重启；入口 `http://172.16.3.14:30088/`。
+- 已部署：`agentone/phase1:batch-a-v32` 四节点，api/worker/reconciler 0 重启；入口 `http://172.16.3.14:30088/`。v16–v18 含 Batch B WP1 客户应用/最终用户隔离与 WP2 Memory/Skills/Knowledge/固定 MCP 核心；v26 含 WP3 BYO Container、固定代码工具与固定 Browser 工具。
 - 已验收：三运行时预检（container 3.12.16 / microVM 3.12.12 / VM 3.10.12）、PostgreSQL 集成 6/6、API 完整验收（配置式 3 轮、BYO、v2 切换、owner 隔离、配额、Endpoint、取消、三运行时）；真实浏览器双角色/窄屏验收已通过（见 `BatchA-验收报告.md` §6）。
 - 未完成：旧 provider/console 红色基线未修复；microVM proxy-only、VM ephemeral 根盘、单模型连接等限制保留。
 - 证据口径见 `BatchA-验收报告.md` 与 `evidence/batch-a/2026-11-21/`。
+- **Batch B**：规格 `BatchB-技术规格.md`；WP1 客户应用/最终用户隔离、WP2 Memory/Skills/Knowledge/固定 MCP 核心、WP3 BYO Container/固定代码工具/固定 Browser 工具均已实现、部署 v26/v32 并完成验收；Batch B 在单租户、BYO 仅 Container、固定 MCP/工具 allowlist 边界内完成（`BatchB-实施报告.md`）。

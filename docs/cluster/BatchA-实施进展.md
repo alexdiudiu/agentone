@@ -1,7 +1,7 @@
 # Batch A 实施进展：Agent 服务最小闭环
 
 日期：2026-11-21
-状态：**已部署 v12（四节点）；API 完整验收、三运行时预检、PostgreSQL 集成、真实浏览器双角色/窄屏验收全部通过**。
+状态：**Batch A v12 全量验收通过；Batch B 已在 v26 完成（WP1/WP2 核心、WP3 BYO Container/固定代码/固定 Browser 工具）。**
 依据：`docs/cluster/AgentOne-产品目标与功能基线.md` §9（Batch A 冻结范围）。
 
 ## 1. 已实现（代码）
@@ -36,7 +36,7 @@
 
 ### 部署与验收资产
 
-- `deploy/phase1/platform.yaml`：镜像 `agentone/phase1:batch-a-v12`；`agentone-model` 为可选 Secret 引用，未配置时 API 仍可启动。
+- `deploy/phase1/platform.yaml`：当前镜像 `agentone/phase1:batch-a-v26`；`agentone-model` 为可选 Secret 引用，未配置时 API 仍可启动。
 - `deploy/phase1/backup-before-batch-a.sh`：部署前保存旧 Deployment/ConfigMap、镜像引用、Secret 名称、PostgreSQL custom dump 和回退说明，不打印 Secret。
 - `deploy/phase1/verify-image.sh`：在每个节点以 `imagePullPolicy=Never` 运行一次不可变镜像，拒绝“只 apply 清单”。
 - `deploy/phase1/create-secrets.sh`：已有 DB DSN 默认拒绝覆盖，需 `--update-db-dsn`；已有管理员令牌不轮换。
@@ -49,7 +49,7 @@
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| 镜像构建与四节点导入 | **已完成** | `agentone/phase1:batch-a-v12` 构建、四节点导入，`verify-image.sh` 4/4 通过 |
+| 镜像构建与四节点导入 | **已完成** | `agentone/phase1:batch-a-v21` 构建、四节点导入，`verify-image.sh` 4/4 通过 |
 | 部署前备份/回退 | **已执行** | `/root/agentone-backups/20261121-131800`；迁移为增量，回退优先恢复旧 Deployment/ConfigMap，数据库只恢复到新库验证 |
 | 镜像分发校验 | **已通过** | v12 四节点 4/4 |
 | 三运行时 Python 预检 | **已通过** | container 3.12.16 / microVM 3.12.12 / VM 3.10.12；csv/decimal/json/pathlib/urllib 与 Workspace 提交通过；`evidence/batch-a/2026-11-21/preflight.json` |
@@ -69,9 +69,9 @@
 # 节点侧
 cd /root/agentone-build
 ./deploy/phase1/backup-before-batch-a.sh
-./deploy/phase1/build-image.sh agentone/phase1:batch-a-v12
+./deploy/phase1/build-image.sh agentone/phase1:batch-a-v21
 # 其余三节点导入 tar + tag；控制节点校验每个节点本地镜像
-./deploy/phase1/verify-image.sh agentone/phase1:batch-a-v12
+./deploy/phase1/verify-image.sh agentone/phase1:batch-a-v21
 
 kubectl apply -f deploy/phase1/platform.yaml
 AGENTONE_MODEL_BASE_URL=... AGENTONE_MODEL_NAME=... AGENTONE_MODEL_KEY=... \

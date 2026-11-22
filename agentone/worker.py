@@ -87,13 +87,20 @@ class Worker:
 
     def _data_credentials(self, job, payload):
         """Short-lived, session/agent-scoped token for the platform data API."""
+        if payload.get("kind") in ("code_tool", "browser_tool"):
+            # Tool sandboxes get no platform data credential: their input is
+            # the submitted source/target and their output is stdout.
+            return {}
         agent_id = payload.get("agent_id")
         if not agent_id or not config.WORKLOAD_KEY:
             return {}
         prefix = payload.get("data_prefix") or ("agents/%s/" % agent_id)
         token = workload_token.issue(
             config.WORKLOAD_KEY, job["tenant"], agent_id, job["id"],
-            ttl=config.WORKLOAD_TOKEN_TTL, prefixes=[prefix])
+            ttl=config.WORKLOAD_TOKEN_TTL, prefixes=[prefix],
+            resources=("objects", "files", "tools"),
+            application_id=payload.get("application_id"),
+            end_user_id=payload.get("end_user_id"))
         url = (config.DATA_API_URL_MICROVM
                if payload.get("runtime_kind") == "cube" else config.DATA_API_URL)
         return {"data_token": token, "data_prefix": prefix, "data_url": url}
@@ -130,7 +137,9 @@ class Worker:
         fence = job["fence_token"]
         payload = payload_of(job)
         kind = payload.get("runtime_kind") or "container"
-        adapter = get_runtime(kind, payload)
+        is_agent_turn = payload.get("kind") in ("agent_turn", "byo_image_turn")
+        driver = "byo_image" if payload.get("kind") == "byo_image_turn" else kind
+        adapter = get_runtime(driver, payload)
         self.ledger.start(job_id, self.worker_id, fence)
 
         stop, lost = threading.Event(), threading.Event()
@@ -172,19 +181,65 @@ class Worker:
             if payload.get("kind") == "agent_turn":
                 command = self._agent_turn_command()
                 create_spec["command"] = command
+            if payload.get("kind") == "browser_tool":
+                create_spec["browser_env"] = {
+                    "BROWSER_URL": str(payload.get("url") or ""),
+                    "BROWSER_ACTION": str(payload.get("action") or "inspect"),
+                    "BROWSER_ALLOW": ",".join(config.BROWSER_ALLOW),
+                    "BROWSER_NO_PROXY": ",".join(config.BROWSER_NO_PROXY),
+                    "BROWSER_PROXY": config.EGRESS_PROXY,
+                    "BROWSER_TIMEOUT": str(config.BROWSER_TOOL_TIMEOUT_SECONDS),
+                    "BROWSER_DOWNLOAD_DIR": "/tmp/downloads",
+                    "BROWSER_MAX_DOWNLOAD_BYTES": str(config.BROWSER_MAX_DOWNLOAD_BYTES),
+                    "BROWSER_MAX_TEXT_BYTES": str(config.BROWSER_MAX_TEXT_BYTES),
+                    "BROWSER_VIEWPORT": config.BROWSER_VIEWPORT,
+                    "HOME": "/tmp",
+                    "XDG_CONFIG_HOME": "/tmp",
+                    "TMPDIR": "/tmp",
+                }
+                create_spec["command"] = (
+                    "python3 -I -B /opt/browser/browser_runner.py")
             if kind == "vm" and create_spec.get("vpc_id"):
                 create_spec.update(self._vm_vpc_identity(
                     job["tenant"], create_spec["vpc_id"],
                     create_spec.get("agent_id") or job_id))
             ref = adapter.create(job_id, job["tenant"], create_spec)
             self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
-            if payload.get("kind") == "agent_turn":
+            if is_agent_turn:
                 self.product.update_execution(job_id, runtime_ref=ref)
-            result = adapter.run(ref, command, config.TASK_TIMEOUT_SECONDS)
+            cancel_watch = threading.Event()
+            if is_agent_turn and hasattr(adapter, "cancel"):
+                turn_id = payload.get("turn_id")
+
+                def watch_cancel():
+                    # A user cancel is a product decision; the platform must
+                    # tell the customer loop instead of only waiting it out.
+                    while not cancel_watch.wait(2):
+                        try:
+                            turn = self.product.get_turn(turn_id)
+                        except Exception:
+                            return
+                        if turn and turn.get("state") == "CANCELLED":
+                            try:
+                                adapter.cancel(ref, turn_id)
+                            except Exception:
+                                log.exception("cancel signal failed for %s", job_id)
+                            return
+
+                threading.Thread(target=watch_cancel, daemon=True).start()
+            timeout = (config.BROWSER_TOOL_TIMEOUT_SECONDS
+                       if payload.get("tool_kind") == "browser"
+                       else config.CODE_TOOL_TIMEOUT_SECONDS
+                       if payload.get("tool_kind") == "code"
+                       else config.TASK_TIMEOUT_SECONDS)
+            try:
+                result = adapter.run(ref, command, timeout)
+            finally:
+                cancel_watch.set()
             if lost.is_set():
                 log.warning("lease lost during %s; leaving cleanup to reconciler", job_id)
                 return
-            if payload.get("kind") == "agent_turn":
+            if is_agent_turn:
                 turn = self.product.get_turn(payload.get("turn_id"))
                 if not turn or turn.get("state") != "SUCCEEDED":
                     raise RuntimeError((turn or {}).get("error") or "agent turn did not complete")
@@ -211,7 +266,7 @@ class Worker:
                     self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
                 except LedgerError:
                     pass
-            if payload.get("kind") == "agent_turn":
+            if is_agent_turn:
                 try:
                     if ref:
                         log.error("agent turn runtime logs: %s", adapter.logs(ref)[-2000:])
@@ -412,7 +467,7 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
     A database error never leads to deletion, and a live job is never touched.
     """
     factory = adapter_factory or get_runtime
-    for kind in ("container", "cube"):
+    for kind in ("container", "cube", "byo_image"):
         try:
             adapter = factory(kind, {})
             managed = adapter.list_managed()

@@ -84,3 +84,35 @@ MODEL_KEY = os.environ.get("AGENTONE_MODEL_KEY", "")
 DATA_API_URL_MICROVM = os.environ.get(
     "AGENTONE_DATA_API_URL_MICROVM",
     "http://%s:30088" % CUBE_PROXY_NODE_IP)
+
+# Batch B WP3: only explicitly allowlisted BYO image repositories (the version
+# still stores and executes an immutable sha256 digest).
+BYO_IMAGE_ALLOW = tuple(
+    item.strip() for item in os.environ.get(
+        "AGENTONE_BYO_IMAGE_ALLOW",
+        "docker.io/agentone/byo-image-agent:wp3-v1").split(",") if item.strip())
+
+# Batch B WP3: fixed, pre-imported code tool image.  Callers submit Python
+# source only; the image, sandbox settings and resource limits are platform
+# owned and not caller-selectable.
+CODE_TOOL_IMAGE = os.environ.get(
+    "AGENTONE_CODE_TOOL_IMAGE", "docker.io/agentone/code-tool:wp3-v1")
+CODE_TOOL_TIMEOUT_SECONDS = _int("AGENTONE_CODE_TOOL_TIMEOUT_SECONDS", 60)
+CODE_TOOL_MAX_BYTES = _int("AGENTONE_CODE_TOOL_MAX_BYTES", 20000)
+
+# Batch B WP3: fixed Chromium image and a server-side target allowlist.  The
+# image is pre-imported (imagePullPolicy=Never via the runtime adapter); only
+# http/https on 80/443 with an allowlisted host is accepted.
+BROWSER_TOOL_IMAGE = os.environ.get(
+    "AGENTONE_BROWSER_TOOL_IMAGE", "docker.io/agentone/browser-tool:wp3-v2")
+BROWSER_TOOL_TIMEOUT_SECONDS = _int("AGENTONE_BROWSER_TOOL_TIMEOUT_SECONDS", 45)
+BROWSER_MAX_DOWNLOAD_BYTES = _int("AGENTONE_BROWSER_MAX_DOWNLOAD_BYTES", 5 * 1024 * 1024)
+BROWSER_MAX_TEXT_BYTES = _int("AGENTONE_BROWSER_MAX_TEXT_BYTES", 8000)
+BROWSER_VIEWPORT = os.environ.get("AGENTONE_BROWSER_VIEWPORT", "640,480")
+BROWSER_ALLOW = tuple(
+    item.strip().lower() for item in os.environ.get(
+        "AGENTONE_BROWSER_ALLOW", "pypi.org,github.com").split(",") if item.strip())
+BROWSER_NO_PROXY = tuple(
+    item.strip().lower() for item in os.environ.get(
+        "AGENTONE_BROWSER_NO_PROXY",
+        ".svc,.cluster.local,localhost,127.0.0.1").split(",") if item.strip())

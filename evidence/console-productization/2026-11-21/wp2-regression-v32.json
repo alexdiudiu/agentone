@@ -1,0 +1,156 @@
+{
+  "ok": true,
+  "base": "http://172.16.3.14:30088",
+  "version": "25515eff-f4ee-4277-bd9b-bc440777cb7e",
+  "deployment": "a05a5a4e-61d7-4de0-8d10-c29ba741f7e2",
+  "session": "2015f8e4-d84d-4599-b86e-e9fad08e96be",
+  "steps": [
+    {
+      "name": "skill-and-knowledge-created",
+      "ok": true,
+      "detail": {
+        "skill": "75880a3f-6b86-450c-9e96-f510f8f9ba49",
+        "knowledge": "58efb2da-305b-48ec-b533-985b21e9dbe7"
+      }
+    },
+    {
+      "name": "capabilities-frozen-in-draft",
+      "ok": true,
+      "detail": {
+        "capabilities": {
+          "mcp": {
+            "tools": [
+              "runtime_info",
+              "workspace_rules"
+            ],
+            "service": "runtime-docs-v1",
+            "catalog_sha256": "72ec81043dff084b60a6fdd19ecec726705aae5a4f965822de62ab1fcd4c7594"
+          },
+          "tools": {
+            "code": false,
+            "browser": false
+          },
+          "memory": {
+            "session": true,
+            "long_term": true
+          },
+          "skill_version_ids": [
+            "46dd54d4-55ac-4126-ab11-e02adbda5b7c"
+          ],
+          "knowledge_version_ids": [
+            "b1615224-8198-42d3-b2b9-9407c27f6e55"
+          ]
+        }
+      }
+    },
+    {
+      "name": "capability-turn-succeeded",
+      "ok": true,
+      "detail": {
+        "state": "SUCCEEDED",
+        "error": null
+      }
+    },
+    {
+      "name": "memory-session-cas",
+      "ok": true,
+      "detail": {
+        "put": {
+          "key": "greeting",
+          "scope": "session",
+          "revision": 1
+        },
+        "get": {
+          "item": {
+            "key": "greeting",
+            "scope": "session",
+            "value": "hello",
+            "revision": 1
+          }
+        },
+        "update": {
+          "key": "greeting",
+          "scope": "session",
+          "revision": 2
+        }
+      }
+    },
+    {
+      "name": "memory-long-term",
+      "ok": true,
+      "detail": {
+        "longterm": {
+          "key": "style",
+          "scope": "long_term",
+          "revision": 1
+        }
+      }
+    },
+    {
+      "name": "knowledge-search-with-citation",
+      "ok": true,
+      "detail": {
+        "hits": [
+          {
+            "score": 1,
+            "title": "Approval policy",
+            "excerpt": "Refunds require approval.",
+            "paragraph": 0,
+            "version_id": "b1615224-8198-42d3-b2b9-9407c27f6e55",
+            "document_id": "58efb2da-305b-48ec-b533-985b21e9dbe7",
+            "version_seq": 1,
+            "content_sha256": "e63c26186b698f598ee7c349df78e64c1ebb8df71b1b3f522e47c5ff03f50ab7",
+            "citation_sha256": "ea5a3832d452661c578b21681e93e8cd724d480bcb42124ae8d5c92f569e62f8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fixed-mcp-real-call",
+      "ok": true,
+      "detail": {
+        "mcp": {
+          "tool": "runtime_info",
+          "result": {
+            "cpu": 1,
+            "kind": "container",
+            "network": "none",
+            "byo_agent": false,
+            "memory_mb": 512
+          },
+          "call_id": "ae8f5707-b85c-49ac-87d5-65f7d8754c04"
+        }
+      }
+    },
+    {
+      "name": "skill-content-in-runtime-context",
+      "ok": true,
+      "detail": {
+        "skills": [
+          "analyst-1f98aa82"
+        ]
+      }
+    },
+    {
+      "name": "execution-carries-version",
+      "ok": true,
+      "detail": {
+        "version": "25515eff-f4ee-4277-bd9b-bc440777cb7e",
+        "execution": {
+          "id": "718f1159-9fa7-473a-bdef-f9380178a56b",
+          "turn_id": "8e359f00-ecb8-42e2-8f2b-0c7fea8b755b",
+          "job_id": "5455a188-0459-4a3f-994d-3323a7c0aae5",
+          "runtime_kind": "container",
+          "runtime_ref": "agentone-task-5455a18804594a3f",
+          "version_id": "25515eff-f4ee-4277-bd9b-bc440777cb7e",
+          "state": "SUCCEEDED",
+          "model_calls": 0,
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "application_id": null,
+          "end_user_id": null
+        }
+      }
+    }
+  ]
+}

@@ -40,6 +40,7 @@ class BatchAProductTests(unittest.TestCase):
                 con.run("""DELETE FROM session_files WHERE session_id IN
                              (SELECT id FROM agent_sessions WHERE owner_id=:o)""", o=owner)
                 con.run("DELETE FROM agent_sessions WHERE owner_id=:o", o=owner)
+                con.run("DELETE FROM agent_service_revisions WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_deployments WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_publications WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_versions WHERE owner_id=:o", o=owner)

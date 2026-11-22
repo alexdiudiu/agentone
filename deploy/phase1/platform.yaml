@@ -63,9 +63,19 @@ data:
   AGENTONE_DATA_API_URL: http://agentone-api.agentone-system.svc.cluster.local:80
   AGENTONE_WORKLOAD_TOKEN_TTL: "900"
   AGENTONE_CUBE_EGRESS_ALLOW: 172.16.3.11/32
-  AGENTONE_AGENT_IMAGE: agentone/phase1:batch-a-v12
+  AGENTONE_AGENT_IMAGE: agentone/phase1:batch-a-v32
   AGENTONE_DATA_API_URL_MICROVM: http://172.16.3.11:30088
   AGENTONE_CONTAINER_IMAGE: docker.m.daocloud.io/library/busybox:1.37.0
+  AGENTONE_BYO_IMAGE_ALLOW: docker.io/agentone/byo-image-agent:wp3-v2
+  AGENTONE_CODE_TOOL_IMAGE: docker.io/agentone/code-tool:wp3-v1
+  AGENTONE_CODE_TOOL_TIMEOUT_SECONDS: "60"
+  AGENTONE_CODE_TOOL_MAX_BYTES: "20000"
+  AGENTONE_BROWSER_TOOL_IMAGE: docker.io/agentone/browser-tool:wp3-v2
+  AGENTONE_BROWSER_TOOL_TIMEOUT_SECONDS: "45"
+  AGENTONE_BROWSER_ALLOW: pypi.org,github.com,agentone-api.agentone-system.svc.cluster.local
+  AGENTONE_BROWSER_VIEWPORT: "640,480"
+  AGENTONE_BROWSER_MAX_DOWNLOAD_BYTES: "5242880"
+  AGENTONE_BROWSER_MAX_TEXT_BYTES: "8000"
   CUBE_API_URL: http://cube-api.cube-system.svc.cluster.local:3000
   CUBE_SANDBOX_DOMAIN: cube.agentone.test
   CUBE_PROXY_NODE_IP: 172.16.3.11
@@ -109,7 +119,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: api
-        image: agentone/phase1:batch-a-v12
+        image: agentone/phase1:batch-a-v32
         imagePullPolicy: IfNotPresent
         ports: [{containerPort: 8080}]
         envFrom:
@@ -166,7 +176,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: worker
-        image: agentone/phase1:batch-a-v12
+        image: agentone/phase1:batch-a-v32
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "agentone.worker", "worker"]
         envFrom:
@@ -203,7 +213,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: reconciler
-        image: agentone/phase1:batch-a-v12
+        image: agentone/phase1:batch-a-v32
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "agentone.worker", "reconciler"]
         envFrom:

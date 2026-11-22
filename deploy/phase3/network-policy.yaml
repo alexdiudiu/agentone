@@ -10,7 +10,14 @@ spec:
     matchLabels:
       agentone.io/managed: "true"
   policyTypes: [Ingress, Egress]
-  ingress: []
+  ingress:
+  # Worker/API may call the BYO image's /healthz and /v1/turns contract.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: agentone-system
+    ports:
+    - {protocol: TCP, port: 8080}
   egress:
   - to:
     - namespaceSelector:

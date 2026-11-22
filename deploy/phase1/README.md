@@ -1,7 +1,7 @@
 # 当前 AgentOne 平台部署
 
 `phase1` 为保留的路径名；本目录已承载 Batch A 平台，不表示仅支持 P1。
-当前交付记录为 `batch-a-v12`。构建必须显式指定新版本，已部署 tag 不得复用。
+当前交付记录为 `batch-a-v32`。构建必须显式指定新版本，已部署 tag 不得复用。
 本文是人工操作说明，不是可直接整段重跑的自动脚本。基础设施与网络分别见
 `deploy/cluster/README.md` 和 `deploy/phase3/README.md`；不要递归 apply deploy 目录。
 
@@ -15,16 +15,16 @@ Batch A 使用同一镜像承载 api/worker/reconciler，控制台入口改为 `
 
 # 1. 构建并分发（在任一节点；其余节点导入同一个 tar）
 cd /root/agentone-build
-./deploy/phase1/build-image.sh agentone/phase1:batch-a-v12
+./deploy/phase1/build-image.sh agentone/phase1:batch-a-v32
 # 构建节点也统一 tag（podman 本地可能是 localhost/...）
-ctr -n k8s.io images tag localhost/agentone/phase1:batch-a-v12 \
-  docker.io/agentone/phase1:batch-a-v12 2>/dev/null || true
+ctr -n k8s.io images tag localhost/agentone/phase1:batch-a-v32 \
+  docker.io/agentone/phase1:batch-a-v32 2>/dev/null || true
 # 其余节点：
-ctr -n k8s.io images import /root/agentone_phase1_batch-a-v12.tar
-ctr -n k8s.io images tag localhost/agentone/phase1:batch-a-v12 \
-  docker.io/agentone/phase1:batch-a-v12
+ctr -n k8s.io images import /root/agentone_phase1_batch-a-v32.tar
+ctr -n k8s.io images tag localhost/agentone/phase1:batch-a-v32 \
+  docker.io/agentone/phase1:batch-a-v32
 # 在控制节点验证每个节点都能本地运行该不可变 tag（不拉取 registry）
-./deploy/phase1/verify-image.sh agentone/phase1:batch-a-v12
+./deploy/phase1/verify-image.sh agentone/phase1:batch-a-v32
 
 # 2. 命名空间/ConfigMap/Deployment（先把命名空间建出来）
 kubectl apply -f deploy/phase1/platform.yaml
@@ -94,7 +94,7 @@ microVM 仅通过统一代理出网，不承诺 VPC 二层与 guest
 使用独立版本，不因平台升级而自动更换。
 
 使用 `create-model-secret.sh` 前先检查既有 Secret；`--force` 只用于明确授权的轮换。
-文中的 `batch-a-v12` 是交付示例，不是允许用新代码重建并覆盖 v12 的指令。
+文中的 `batch-a-v32` 是交付示例，不是允许用新代码重建并覆盖 v12 的指令。
 
 ## 回滚
 
@@ -122,3 +122,17 @@ kubectl delete -f deploy/phase1/platform.yaml
 - Batch A 的 `agentone-model` Secret 是可选引用：未配置时 API 可启动，但 Turn 调用模型会返回 503，控制台显示未配置。
 - 模型凭据只由 API 持有；guest 只拿短期工作负载令牌调用 `/api/runtime/model`，镜像与沙箱内没有 provider key。
 - 如果 API 不能直连 provider，设置 `AGENTONE_MODEL_PROXY`（默认空）为统一出口代理，并把 provider 域名加入 `agentone-system/agentone-egress-proxy` 的允许列表后 `rollout restart`。
+
+## WP3 本地镜像（BYO / 固定代码工具 / 固定 Browser 工具）
+
+WP3 的 BYO 示例镜像、代码工具镜像与 Browser 工具镜像不需要 registry：在构建节点 `podman build`，
+`podman save` 后把 tar 分发到四节点 `ctr -n k8s.io images import`，并统一补
+`docker.io/agentone/...` tag。`platform.yaml` 中：
+
+- `AGENTONE_BYO_IMAGE_ALLOW`：只允许列出的 BYO 仓库；Agent Version 另存 sha256
+  config digest，Pod Ready 后按 `image_id` 校验。
+- `AGENTONE_CODE_TOOL_IMAGE`：固定 `code-tool:wp3-v1`；调用方只提交源码。Browser 工具使用 `browser-tool:wp3-v2`（Chromium 130），目标 allowlist 与动作固定。
+- 工具 Pod 需要 `/tmp` emptyDir 和只读根文件系统；Browser 另需 `/dev/shm`，见
+  `agentone/runtime.py` 的 `tool_kind=code|browser` 分支。
+
+Browser 工具镜像与 runner 已固定；不得在节点上临时安装浏览器或扩大 allowlist。

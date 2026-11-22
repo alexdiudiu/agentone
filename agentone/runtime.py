@@ -149,6 +149,19 @@ class ContainerRuntime:
                 "%s/vpc-%s" % (self.namespace, spec["vpc_id"]))
         if spec.get("agent_id"):
             labels["agentone.io/agent"] = str(spec["agent_id"])
+        is_code_tool = spec.get("tool_kind") == "code"
+        is_browser_tool = spec.get("tool_kind") == "browser"
+        is_sandbox_tool = is_code_tool or is_browser_tool
+        volumes = None
+        mounts = None
+        if is_sandbox_tool:
+            volumes = [self._client.V1Volume(
+                name="tmp", empty_dir=self._client.V1EmptyDirVolumeSource())]
+            mounts = [self._client.V1VolumeMount(name="tmp", mount_path="/tmp")]
+        if is_browser_tool:
+            volumes.append(self._client.V1Volume(
+                name="shm", empty_dir=self._client.V1EmptyDirVolumeSource()))
+            mounts.append(self._client.V1VolumeMount(name="shm", mount_path="/dev/shm"))
         body = V1Pod(
             metadata=self._client.V1ObjectMeta(
                 name="agentone-task-" + job_id.replace("-", "")[:16],
@@ -180,20 +193,43 @@ class ContainerRuntime:
                         key="cube.tencent.com/control",
                         operator="Exists", effect="NoSchedule"),
                 ],
-                active_deadline_seconds=config.TASK_TIMEOUT_SECONDS + 300,
+                active_deadline_seconds=(
+                    (config.BROWSER_TOOL_TIMEOUT_SECONDS + 60
+                     if is_browser_tool else config.CODE_TOOL_TIMEOUT_SECONDS + 60)
+                    if is_sandbox_tool else config.TASK_TIMEOUT_SECONDS + 300),
+                volumes=volumes,
                 containers=[
                     self._client.V1Container(
                         name="task",
                         image=spec.get("image") or self.image,
+                        image_pull_policy=("Never" if is_browser_tool else None),
                         command=["sh", "-c", spec["command"]],
                         env=[
                             self._client.V1EnvVar(name=k, value=v)
-                            for k, v in {**_proxy_env(), **_data_env(spec)}.items()
+                            for k, v in {**_proxy_env(), **_data_env(spec),
+                                         **((spec.get("browser_env") or {})
+                                            if is_browser_tool else {})}.items()
                         ],
+                        volume_mounts=mounts,
                         resources=self._client.V1ResourceRequirements(
-                            requests={"cpu": "100m", "memory": "64Mi"},
-                            limits={"cpu": "1", "memory": "512Mi"},
+                            requests=({"cpu": "300m", "memory": "512Mi"}
+                                      if is_browser_tool
+                                      else {"cpu": "100m", "memory": "64Mi"}),
+                            limits=({"cpu": "1", "memory": "1Gi"}
+                                    if is_browser_tool
+                                    else {"cpu": "1", "memory": "512Mi"}),
                         ),
+                        security_context=(
+                            self._client.V1SecurityContext(
+                                run_as_non_root=True,
+                                run_as_user=65534,
+                                run_as_group=65534,
+                                allow_privilege_escalation=False,
+                                read_only_root_filesystem=True,
+                                capabilities=self._client.V1Capabilities(drop=["ALL"]),
+                                seccomp_profile=self._client.V1SeccompProfile(
+                                    type="RuntimeDefault"),
+                            ) if is_sandbox_tool else None),
                     )
                 ],
             ),
@@ -486,6 +522,9 @@ class CubeRuntime:
 
 def get_runtime(kind, spec=None):
     spec = spec or {}
+    if kind == "byo_image" or spec.get("kind") == "byo_image_turn":
+        from .http_runtime import HttpContainerRuntime
+        return HttpContainerRuntime()
     if kind == "cube":
         return CubeRuntime()
     if kind == "vm":

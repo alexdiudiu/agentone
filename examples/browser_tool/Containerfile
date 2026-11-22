@@ -1,0 +1,5 @@
+FROM mcr.microsoft.com/playwright/python:v1.48.0-jammy@sha256:6bbd515848db4042068571135979b6ee6d330a794b28e037e3a6ccd7f2abfa26
+COPY browser_runner.py /opt/browser/browser_runner.py
+WORKDIR /tmp
+USER 65534
+ENTRYPOINT ["python3", "-I", "-B", "/opt/browser/browser_runner.py"]

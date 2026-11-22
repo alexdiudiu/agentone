@@ -1,0 +1,5 @@
+FROM docker.m.daocloud.io/library/python:3.12-slim
+WORKDIR /app
+COPY server.py /app/server.py
+EXPOSE 8080
+CMD ["python3", "-I", "-B", "/app/server.py"]

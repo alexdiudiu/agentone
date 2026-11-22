@@ -1,12 +1,17 @@
 """Minimal HTTP API + console for the Phase 1 platform."""
+import base64
+import hmac
 import json
 import logging
 import re
+import time
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from provider.task_ledger import Ledger
 
 from . import config
+from .capabilities import CapabilityError, CapabilityStore
 from . import workload_token
 from .files import FileWorkspace
 from . import model as model_client
@@ -118,6 +123,65 @@ $('token').value=TOKEN; toggleKind(); refresh(); setInterval(refresh,3000);
 </script></body></html>"""
 
 
+def _browser_target(url):
+    """Validate a Browser target against the server-side allowlist."""
+    if not isinstance(url, str) or not url or len(url.encode()) > 2048:
+        raise ValueError('url required (<=2048 bytes)')
+    if not url.isascii() or any(ord(ch) < 33 or ord(ch) == 127 for ch in url):
+        raise ValueError('url must be printable ASCII')
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise ValueError('invalid url')
+    if parts.scheme not in ('http', 'https'):
+        raise ValueError('only http/https is supported')
+    if parts.username or parts.password or not parts.hostname:
+        raise ValueError('url must not contain credentials')
+    if port not in (None, 80, 443):
+        raise ValueError('only ports 80/443 are supported')
+    host = parts.hostname.lower().rstrip('.')
+    allowed = False
+    for item in config.BROWSER_ALLOW:
+        item = item.lower().lstrip('.').rstrip('.')
+        if host == item or host.endswith('.' + item):
+            allowed = True
+            break
+    if not allowed:
+        raise ValueError('target not allowed')
+    return url
+
+
+def _browser_tool_payload(url, action, **extra):
+    payload = {
+        "kind": "browser_tool",
+        "tool_kind": "browser",
+        "runtime_kind": "container",
+        "image": config.BROWSER_TOOL_IMAGE,
+        "command": "python3 -I -B /opt/browser/browser_runner.py",
+        "url": _browser_target(url),
+        "action": action,
+    }
+    payload.update(extra)
+    return payload
+
+
+def _code_tool_payload(code, **extra):
+    """Fixed image + fixed sandbox; the caller supplies Python source only."""
+    encoded = base64.b64encode(code.encode()).decode()
+    command = ("python3 -I -B -c 'import base64;exec(compile("
+               "base64.b64decode(\"%s\"),\"<code>\",\"exec\"))'" % encoded)
+    payload = {
+        "kind": "code_tool",
+        "tool_kind": "code",
+        "runtime_kind": "container",
+        "image": config.CODE_TOOL_IMAGE,
+        "command": command,
+    }
+    payload.update(extra)
+    return payload
+
+
 def _job_view(job):
     payload = payload_of(job)
     result = job.get("result") or {}
@@ -128,6 +192,7 @@ def _job_view(job):
             result = {}
     return {
         "id": job["id"],
+        "kind": job.get("kind"),
         "agent_id": payload.get("agent_id"),
         "runtime_kind": job.get("runtime_kind") or payload.get("runtime_kind"),
         "state": job["state"],
@@ -144,6 +209,7 @@ def _job_view(job):
 class Handler(BaseHTTPRequestHandler):
     ledger = None
     store = None
+    capabilities = None
     server_version = "agentone/1"
 
     def log_message(self, fmt, *args):
@@ -331,6 +397,33 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"result": self.files.delete(principal["tenant"], path)})
 
     # ---------------------------------------------------------- endpoint API
+    END_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")
+    END_USER_WINDOW = 300
+
+    def _application_principal(self, deployment_id, token):
+        app = self.product.application_by_token(token, deployment_id)
+        if not app:
+            return None
+        end_user = (self.headers.get("X-AgentOne-End-User") or "").strip()
+        stamp = (self.headers.get("X-AgentOne-Timestamp") or "").strip()
+        signature = (self.headers.get("X-AgentOne-Signature") or "").strip()
+        if not self.END_USER_RE.match(end_user) or not stamp.isdigit() or not signature:
+            return None
+        try:
+            ts = int(stamp)
+        except ValueError:
+            return None
+        if abs(int(time.time()) - ts) > self.END_USER_WINDOW:
+            return None
+        message = "%s:%s:%s" % (app["application_id"], end_user, ts)
+        expected = hmac.new(token.encode(), message.encode(), "sha256").hexdigest()
+        if not hmac.compare_digest(signature.lower(), expected):
+            return None
+        app = dict(app)
+        app.update({'kind': 'application', 'end_user_id': end_user,
+                    'id': deployment_id})
+        return app
+
     def _endpoint_auth(self):
         header = self.headers.get("Authorization") or ""
         if not header.startswith("Bearer "):
@@ -338,19 +431,49 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/v1/endpoints/([0-9a-f-]+)(/.*)?$", self.path.split("?", 1)[0])
         if not match:
             return None
-        return self.product.deployment_by_token(match.group(1), header[7:].strip())
+        deployment_id, token = match.group(1), header[7:].strip()
+        app = self._application_principal(deployment_id, token)
+        if app:
+            return app
+        dep = self.product.deployment_by_token(deployment_id, token)
+        if not dep:
+            return None
+        dep = dict(dep)
+        dep.update({'kind': 'deployment', 'application_id': None,
+                    'end_user_id': None})
+        return dep
 
     def _endpoint_get(self):
         dep = self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
-        match = re.match(r"^/v1/endpoints/([0-9a-f-]+)/sessions/([0-9a-f-]+)$",
-                         self.path.split("?", 1)[0])
+        path = self.path.split("?", 1)[0]
+        match = re.match(
+            r"^/v1/endpoints/[0-9a-f-]+/sessions/([0-9a-f-]+)(.*)$", path)
         if not match:
             return self._send(404, {"error": "not found"})
-        session = self.product.get_session(dep["owner_id"], match.group(2))
+        session = self.product.get_endpoint_session(
+            dep["owner_id"], match.group(1), dep.get("application_id"),
+            dep.get("end_user_id"))
         if not session or session["deployment_id"] != dep["id"]:
             return self._send(404, {"error": "session not found"})
+        suffix = match.group(2)
+        if suffix == "/files":
+            return self._send(200, {"items": self.product.list_files(
+                dep["owner_id"], session["id"])})
+        fm = re.match(r"^/files/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})$", suffix)
+        if fm:
+            if not self.product.file(dep["owner_id"], session["id"],
+                                     fm.group(1)):
+                return self._send(404, {"error": "file not found"})
+            data = self._read_workspace(
+                dep["owner_id"], session["agent_id"], session["id"],
+                fm.group(1), application_id=session.get("application_id"),
+                end_user_id=session.get("end_user_id"))
+            return self._send(200, data.encode() if isinstance(data, str) else data,
+                              "application/octet-stream")
+        if suffix:
+            return self._send(404, {"error": "not found"})
         return self._send(200, {"session": session,
                                 "turns": self.product.list_turns(dep["owner_id"], session["id"])})
 
@@ -361,18 +484,73 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         base = re.match(r"^/v1/endpoints/([0-9a-f-]+)(.*)$", self.path.split("?", 1)[0])
         rest = base.group(2) if base else ""
+        actor = ("app:%s:%s" % (dep["application_id"], dep["end_user_id"])
+                 if dep.get("kind") == "application" else "endpoint")
         if rest == "/sessions":
             try:
-                session = self.product.create_session(dep["owner_id"], dep["id"],
-                                                      str(body.get("title") or "endpoint session"))
-                self.product.audit(dep["owner_id"], "endpoint", "session.create",
-                                   "session:" + session["id"])
+                session = self.product.create_session(
+                    dep["owner_id"], dep["id"],
+                    str(body.get("title") or "endpoint session"),
+                    application_id=dep.get("application_id"),
+                    end_user_id=dep.get("end_user_id"))
+                self.product.audit(dep["owner_id"], actor, "session.create",
+                                   "session:" + session["id"],
+                                   application_id=dep.get("application_id"),
+                                   end_user_id=dep.get("end_user_id"))
                 return self._send(201, session)
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
+        fm = re.match(r"^/sessions/([0-9a-f-]+)/files$", rest)
+        if fm:
+            session = self.product.get_endpoint_session(
+                dep["owner_id"], fm.group(1), dep.get("application_id"),
+                dep.get("end_user_id"))
+            if not session or session["deployment_id"] != dep["id"]:
+                return self._send(404, {"error": "session not found"})
+            name = str(body.get("name") or "")
+            if not self.SAFE_FILE.match(name) or ".." in name:
+                return self._send(400, {"error": "invalid file name"})
+            import base64 as _b64
+            try:
+                raw = _b64.b64decode(str(body.get("content_b64") or ""),
+                                     validate=True)
+            except Exception:
+                return self._send(400, {"error": "invalid file content"})
+            if len(raw) > self.MAX_WORKSPACE_FILE:
+                return self._send(400, {"error": "file exceeds %d bytes"
+                                        % self.MAX_WORKSPACE_FILE})
+            existing = self.product.file(dep["owner_id"], session["id"], name)
+            if existing is None and not self.product.check_quota(
+                    dep["owner_id"], "files_per_session",
+                    session_id=session["id"]):
+                return self._send(429, {"error": "file quota exceeded"})
+            increment = len(raw) - (existing["bytes"] if existing else 0)
+            if increment > 0 and not self.product.check_quota(
+                    dep["owner_id"], "session_bytes", increment=increment,
+                    session_id=session["id"]):
+                return self._send(429, {"error": "workspace quota exceeded"})
+            meta = self.product.commit_file(dep["owner_id"], session["id"],
+                                            name, raw, artifact=False)
+            self._write_workspace(
+                dep["owner_id"], session["agent_id"], session["id"], name, raw,
+                application_id=session.get("application_id"),
+                end_user_id=session.get("end_user_id"))
+            self._write_workspace(
+                dep["owner_id"], session["agent_id"], session["id"], name, raw,
+                version=meta["version"],
+                application_id=session.get("application_id"),
+                end_user_id=session.get("end_user_id"))
+            self.product.audit(dep["owner_id"], actor, "file.upload",
+                               "session:" + session["id"], {"name": name},
+                               application_id=dep.get("application_id"),
+                               end_user_id=dep.get("end_user_id"))
+            return self._send(200, meta)
+
         match = re.match(r"^/sessions/([0-9a-f-]+)/turns$", rest)
         if match:
-            session = self.product.get_session(dep["owner_id"], match.group(1))
+            session = self.product.get_endpoint_session(
+                dep["owner_id"], match.group(1), dep.get("application_id"),
+                dep.get("end_user_id"))
             if not session or session["deployment_id"] != dep["id"]:
                 return self._send(404, {"error": "session not found"})
             text_input = str(body.get("input") or "")
@@ -384,11 +562,18 @@ class Handler(BaseHTTPRequestHandler):
             if not self.product.check_quota(dep["owner_id"], "turns_per_session",
                                             session_id=session["id"]):
                 return self._send(429, {"error": "turn quota exceeded"})
+            if dep.get("application_id") and not self.product.check_quota(
+                    dep["owner_id"], "application_turns_per_minute",
+                    application_id=dep["application_id"]):
+                return self._send(429, {"error": "application turn rate limit exceeded"})
             try:
                 turn = self.product.create_turn(dep["owner_id"], session["id"], text_input)
                 try:
-                    job_id = self._enqueue_turn({"id": dep["owner_id"], "username": "endpoint"},
-                                                agent, session, turn["id"])
+                    job_id = self._enqueue_turn(
+                        {"id": dep["owner_id"], "username": actor,
+                         "application_id": dep.get("application_id"),
+                         "end_user_id": dep.get("end_user_id")},
+                        agent, session, turn["id"])
                 except ProductError as exc:
                     self.product.finish_turn(turn["id"], "FAILED", error=str(exc)[:500])
                     raise
@@ -411,32 +596,48 @@ class Handler(BaseHTTPRequestHandler):
             raise ProductError("agent not found")
         return agent
 
-    def _session_prefix(self, agent_id, session_id):
+    def _session_prefix(self, agent_id, session_id, application_id=None,
+                        end_user_id=None):
+        if application_id and end_user_id:
+            return ("apps/%s/users/%s/agents/%s/sessions/%s"
+                    % (application_id, end_user_id, agent_id, session_id))
+        if application_id or end_user_id:
+            raise ProductError("application session requires app and end user")
         return "agents/%s/sessions/%s" % (agent_id, session_id)
 
-    def _workspace_path(self, agent_id, session_id, name):
+    def _workspace_path(self, agent_id, session_id, name, application_id=None,
+                        end_user_id=None):
         if not self.SAFE_FILE.match(str(name or "")) or ".." in name:
             raise ProductError("invalid file name")
-        return self._session_prefix(agent_id, session_id) + "/" + name
+        return (self._session_prefix(agent_id, session_id, application_id,
+                                     end_user_id) + "/" + name)
 
-    def _versioned_workspace_path(self, agent_id, session_id, name, version):
+    def _versioned_workspace_path(self, agent_id, session_id, name, version,
+                                  application_id=None, end_user_id=None):
         if not self.SAFE_FILE.match(str(name or "")) or ".." in name:
             raise ProductError("invalid file name")
-        return (self._session_prefix(agent_id, session_id)
+        return (self._session_prefix(agent_id, session_id, application_id,
+                                     end_user_id)
                 + "/versions/%d/" % int(version) + name)
 
-    def _read_workspace(self, owner, agent_id, session_id, name, version=None):
+    def _read_workspace(self, owner, agent_id, session_id, name, version=None,
+                        application_id=None, end_user_id=None):
         if version is None:
-            path = self._workspace_path(agent_id, session_id, name)
+            path = self._workspace_path(agent_id, session_id, name,
+                                        application_id, end_user_id)
         else:
-            path = self._versioned_workspace_path(agent_id, session_id, name, version)
+            path = self._versioned_workspace_path(
+                agent_id, session_id, name, version, application_id, end_user_id)
         return self.files.read(owner, path)
 
-    def _write_workspace(self, owner, agent_id, session_id, name, data, version=None):
+    def _write_workspace(self, owner, agent_id, session_id, name, data,
+                         version=None, application_id=None, end_user_id=None):
         if version is None:
-            path = self._workspace_path(agent_id, session_id, name)
+            path = self._workspace_path(agent_id, session_id, name,
+                                        application_id, end_user_id)
         else:
-            path = self._versioned_workspace_path(agent_id, session_id, name, version)
+            path = self._versioned_workspace_path(
+                agent_id, session_id, name, version, application_id, end_user_id)
         result = self.files.write(owner, path,
                                   data.decode("utf-8") if isinstance(data, bytes) else data)
         if "OK" not in str(result):
@@ -452,14 +653,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.product.check_quota(user["id"], "turns_per_session",
                                         session_id=session["id"]):
             raise ProductError("turn quota exceeded")
+        byo_image = version.get("mode") == "byo_image"
         payload = {
-            "kind": "agent_turn",
+            "kind": "byo_image_turn" if byo_image else "agent_turn",
             "agent_id": agent["id"],
             "session_id": session["id"],
             "turn_id": turn_id,
             "version_id": version["id"],
             "runtime_kind": version["runtime_kind"],
-            "data_prefix": self._session_prefix(agent["id"], session["id"]) + "/",
+            "application_id": session.get("application_id"),
+            "end_user_id": session.get("end_user_id"),
+            "data_prefix": self._session_prefix(
+                agent["id"], session["id"], session.get("application_id"),
+                session.get("end_user_id")) + "/",
         }
         spec = agent.get("spec") or {}
         if isinstance(spec, str):
@@ -469,7 +675,10 @@ class Handler(BaseHTTPRequestHandler):
                 spec = {}
         if spec.get("vpc_id"):
             payload["vpc_id"] = spec["vpc_id"]
-        if version["runtime_kind"] == "container":
+        if byo_image:
+            payload["image"] = version.get("image_ref")
+            payload["image_digest"] = version.get("image_digest")
+        elif version["runtime_kind"] == "container":
             payload["image"] = config.AGENT_IMAGE
         else:
             if version["runtime_kind"] == "cube" and spec.get("template"):
@@ -483,9 +692,13 @@ class Handler(BaseHTTPRequestHandler):
                                       version["runtime_kind"], version["id"])
         self.product.record_usage(user["id"], "turn", 1, "turn",
                                   agent_id=agent["id"], session_id=session["id"],
-                                  execution_id=job_id)
+                                  execution_id=job_id,
+                                  application_id=session.get("application_id"),
+                                  end_user_id=session.get("end_user_id"))
         self.product.audit(user["id"], user["username"], "turn.enqueue",
-                           "turn:" + turn_id, {"job": job_id})
+                           "turn:" + turn_id, {"job": job_id},
+                           application_id=session.get("application_id"),
+                           end_user_id=session.get("end_user_id"))
         return job_id
 
     def _job_context(self, principal):
@@ -493,7 +706,9 @@ class Handler(BaseHTTPRequestHandler):
         turn = self.product.turn_by_job(job)
         if not turn or turn["state"] not in ("QUEUED", "RUNNING", "RECOVERING"):
             raise ProductError("turn is not active")
-        session = self.product.get_session(turn["owner_id"], turn["session_id"])
+        session = self.product.get_endpoint_session(
+            turn["owner_id"], turn["session_id"], turn.get("application_id"),
+            turn.get("end_user_id"))
         if not session:
             raise ProductError("session missing")
         version = self.product.get_version(session["owner_id"], session["version_id"])
@@ -530,10 +745,14 @@ class Handler(BaseHTTPRequestHandler):
             meta = self.product.commit_file(turn["owner_id"], session["id"],
                                             name, raw, artifact=artifact)
             self._write_workspace(turn["owner_id"], session["agent_id"],
-                                  session["id"], name, raw)
+                                  session["id"], name, raw,
+                                  application_id=session.get("application_id"),
+                                  end_user_id=session.get("end_user_id"))
             self._write_workspace(turn["owner_id"], session["agent_id"],
                                   session["id"], name, raw,
-                                  version=meta["version"])
+                                  version=meta["version"],
+                                  application_id=session.get("application_id"),
+                                  end_user_id=session.get("end_user_id"))
 
     def _raw_body(self, limit):
         length = int(self.headers.get("Content-Length") or 0)
@@ -556,7 +775,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html", "/ui", "/ui/"):
             try:
                 from pathlib import Path
-                html = (Path(__file__).with_name("web") / "index.html").read_text()
+                html = (Path(__file__).with_name("web") / "console" / "index.html").read_text()
             except Exception:
                 return self._send(500, {"error": "ui not available"})
             return self._send(200, html.encode(), "text/html; charset=utf-8")
@@ -564,6 +783,46 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, CONSOLE.encode(), "text/html; charset=utf-8")
         if self.path == "/health":
             return self._send(200, {"status": "ok"})
+        if self.path in ("/classic", "/classic/"):
+            try:
+                from pathlib import Path as _Path
+                html = (_Path(__file__).with_name("web") / "index.html").read_text()
+            except Exception:
+                return self._send(500, {"error": "classic console unavailable"})
+            return self._send(200, html.encode(), "text/html; charset=utf-8")
+        if self.path in ("/next", "/next/") or self.path.startswith("/next/"):
+            try:
+                from pathlib import Path as _Path
+                root = (_Path(__file__).with_name("web") / "console").resolve()
+                if self.path in ("/next", "/next/"):
+                    file = root / "index.html"
+                else:
+                    rel = self.path[len("/next/"):]
+                    if not rel or ".." in rel.split("/"):
+                        return self._send(404, {"error": "not found"})
+                    file = (root / rel).resolve()
+                    if root not in file.parents and file != root:
+                        return self._send(404, {"error": "not found"})
+                if not file.is_file():
+                    return self._send(404, {"error": "not found"})
+                ctype = {
+                    ".html": "text/html; charset=utf-8",
+                    ".css": "text/css; charset=utf-8",
+                    ".js": "application/javascript; charset=utf-8",
+                    ".json": "application/json; charset=utf-8",
+                    ".png": "image/png", ".svg": "image/svg+xml",
+                }.get(file.suffix, "application/octet-stream")
+                return self._send(200, file.read_bytes(), ctype)
+            except Exception:
+                return self._send(500, {"error": "console unavailable"})
+        if self.path in ("/browser-demo", "/browser-demo/slow"):
+            if self.path.endswith("/slow"):
+                time.sleep(15)
+            page = (b"<!doctype html><html><head><meta charset=\"utf-8\">"
+                    b"<title>AgentOne Browser Demo</title></head><body>"
+                    b"<h1>AgentOne Browser Demo</h1><p>controlled browser target"
+                    b"</p><a href=\"/health\">health</a></body></html>")
+            return self._send(200, page, "text/html; charset=utf-8")
 
         if self.path.startswith("/v1/endpoints/"):
             return self._endpoint_get()
@@ -591,6 +850,21 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._send(500, {"error": "bootstrap unavailable"})
             return self._send(200, code.encode(), "text/plain; charset=utf-8")
+        match = re.match(r"^/api/runtime/tools/(code|browser)/([0-9a-f-]+)$",
+                         self.path)
+        if match:
+            if principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            if "tools" not in (principal.get("resources") or []):
+                return self._send(403, {"error": "tool resource not granted"})
+            job = self.ledger.get(match.group(2))
+            if not job or job["tenant"] != principal["tenant"]:
+                return self._send(404, {"error": "tool job not found"})
+            payload = payload_of(job)
+            if payload.get("agent_id") != principal.get("agent"):
+                return self._send(404, {"error": "tool job not found"})
+            return self._send(200, _job_view(job))
+
         if self.path == "/api/runtime/context":
             if principal["kind"] != "workload":
                 return self._send(403, {"error": "workload credential required"})
@@ -610,8 +884,10 @@ class Handler(BaseHTTPRequestHandler):
             file_bytes = 0
             for item in self.product.turn_files(session["id"]):
                 try:
-                    content = self._read_workspace(turn["owner_id"], session["agent_id"],
-                                                   session["id"], item["name"])
+                    content = self._read_workspace(
+                        turn["owner_id"], session["agent_id"], session["id"],
+                        item["name"], application_id=session.get("application_id"),
+                        end_user_id=session.get("end_user_id"))
                 except Exception:
                     continue
                 raw = str(content).encode()
@@ -625,6 +901,10 @@ class Handler(BaseHTTPRequestHandler):
                        "input": turn["input"], "history": history,
                        "checkpoint": checkpoint, "files": files,
                        "execution": job, "version_id": version["id"],
+                       "capabilities": self.capabilities.runtime_context(
+                           turn["owner_id"], version.get("capabilities") or {}),
+                       "application_id": session.get("application_id"),
+                       "end_user_id": session.get("end_user_id"),
                        "workspace": {"path": "/tmp/agentone-workspace",
                                      "revision": session["revision"]}}
             return self._send(200, payload)
@@ -659,6 +939,13 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/api/agents/([0-9a-f-]+)/deployments$", self.path)
         if match:
             return self._send(200, {"items": self.product.list_deployments(user["id"], match.group(1))})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/revisions$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.product.list_service_revisions(
+                    user["id"], match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
         match = re.match(r"^/api/deployments/([0-9a-f-]+)$", self.path)
         if match:
             d = self.product.get_deployment(user["id"], match.group(1))
@@ -670,6 +957,51 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "deployment not found"})
             return self._send(200, {"items": [s for s in self.product.list_sessions(user["id"])
                                               if s["deployment_id"] == match.group(1)]})
+        if self.path == "/api/skills":
+            return self._send(200, {"items": self.capabilities.list_skills(user["id"])})
+        match = re.match(r"^/api/skills/([0-9a-f-]+)/versions$", self.path)
+        if match:
+            return self._send(200, {"items": self.capabilities.list_skill_versions(
+                user["id"], match.group(1))})
+        if self.path == "/api/knowledge":
+            return self._send(200, {"items": self.capabilities.list_documents(user["id"])})
+        match = re.match(r"^/api/knowledge/([0-9a-f-]+)/versions$", self.path)
+        if match:
+            return self._send(200, {"items": self.capabilities.list_knowledge_versions(
+                user["id"], match.group(1))})
+        if self.path == "/api/mcp/service":
+            service = self.capabilities.mcp_service()
+            return self._send(200, service) if service else self._send(404, {"error": "not found"})
+        if self.path == "/api/applications":
+            return self._send(200, {"items": self.product.list_applications(user["id"])})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)$", self.path)
+        if match:
+            app = self.product.get_application(user["id"], match.group(1))
+            return self._send(200, app) if app else self._send(404, {"error": "application not found"})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/credentials$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.product.list_application_credentials(
+                    user["id"], match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/deployments$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.product.list_application_deployments(
+                    user["id"], match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/sessions$", self.path)
+        if match:
+            try:
+                end_user = (self.path.split("?", 1)[1] if "?" in self.path else "")
+                from urllib.parse import parse_qs, urlsplit
+                end_user = (parse_qs(urlsplit(self.path).query).get("end_user") or [None])[0]
+                return self._send(200, {"items": self.product.list_application_sessions(
+                    user["id"], match.group(1), end_user)})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
         if self.path == "/api/sessions":
             return self._send(200, {"items": self.product.list_sessions(user["id"])})
         if self.path == "/api/deployments":
@@ -708,9 +1040,10 @@ class Handler(BaseHTTPRequestHandler):
                                              match.group(2), version)
             if not meta:
                 return self._send(404, {"error": "file version not found"})
-            data = self._read_workspace(user["id"], session["agent_id"],
-                                        session["id"], match.group(2),
-                                        version=version)
+            data = self._read_workspace(
+                user["id"], session["agent_id"], session["id"], match.group(2),
+                version=version, application_id=session.get("application_id"),
+                end_user_id=session.get("end_user_id"))
             return self._send(200, data.encode() if isinstance(data, str) else data,
                               "application/octet-stream")
         match = re.match(r"^/api/sessions/([0-9a-f-]+)/files/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})$", self.path)
@@ -718,7 +1051,10 @@ class Handler(BaseHTTPRequestHandler):
             s = self.product.get_session(user["id"], match.group(1))
             if not s or not self.product.file(user["id"], s["id"], match.group(2)):
                 return self._send(404, {"error": "file not found"})
-            data = self._read_workspace(user["id"], s["agent_id"], s["id"], match.group(2))
+            data = self._read_workspace(
+                user["id"], s["agent_id"], s["id"], match.group(2),
+                application_id=s.get("application_id"),
+                end_user_id=s.get("end_user_id"))
             return self._send(200, data.encode() if isinstance(data, str) else data,
                               "application/octet-stream")
         match = re.match(r"^/api/turns/([0-9a-f-]+)$", self.path)
@@ -815,11 +1151,170 @@ class Handler(BaseHTTPRequestHandler):
                 config.WORKLOAD_KEY, principal["tenant"], principal["agent"],
                 principal["payload"]["j"], ttl=config.WORKLOAD_TOKEN_TTL,
                 prefixes=principal["prefixes"],
-                resources=principal["resources"])
+                resources=principal["resources"],
+                application_id=principal["payload"].get("app"),
+                end_user_id=principal["payload"].get("eu"))
             return self._send(200, {
                 "token": token, "expires_in": config.WORKLOAD_TOKEN_TTL,
                 "prefix": principal["prefixes"][0],
                 "data_url": config.DATA_API_URL})
+
+        if self.path == "/api/runtime/tools/code":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            if "tools" not in (principal.get("resources") or []):
+                return self._send(403, {"error": "tool resource not granted"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            caps = version.get("capabilities") or {}
+            if not (caps.get("tools") or {}).get("code"):
+                return self._send(403, {"error": "code tool not bound"})
+            body = self._body()
+            code = str(body.get("code") or "")
+            if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
+                return self._send(400, {"error": "code required and bounded"})
+            job_id = self.ledger.enqueue(
+                "code_tool",
+                _code_tool_payload(
+                    code, agent_id=principal.get("agent"),
+                    application_id=principal["payload"].get("app"),
+                    end_user_id=principal["payload"].get("eu")),
+                tenant=principal["tenant"])
+            self.product.audit(principal["tenant"], "workload", "tool.code.run",
+                               "job:" + job_id, {"agent": principal.get("agent")},
+                               application_id=principal["payload"].get("app"),
+                               end_user_id=principal["payload"].get("eu"))
+            return self._send(202, {"job_id": job_id, "state": "QUEUED"})
+
+        if self.path == "/api/runtime/tools/browser":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            if "tools" not in (principal.get("resources") or []):
+                return self._send(403, {"error": "tool resource not granted"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            caps = version.get("capabilities") or {}
+            if not (caps.get("tools") or {}).get("browser"):
+                return self._send(403, {"error": "browser tool not bound"})
+            body = self._body()
+            action = str(body.get("action") or "inspect")
+            if action not in ("inspect", "screenshot", "pdf"):
+                return self._send(400, {"error": "action=inspect|screenshot|pdf"})
+            try:
+                payload = _browser_tool_payload(
+                    str(body.get("url") or ""), action,
+                    agent_id=principal.get("agent"),
+                    application_id=principal["payload"].get("app"),
+                    end_user_id=principal["payload"].get("eu"))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            job_id = self.ledger.enqueue(
+                "browser_tool", payload, tenant=principal["tenant"])
+            self.product.audit(principal["tenant"], "workload", "tool.browser.run",
+                               "job:" + job_id, {"agent": principal.get("agent"),
+                                                 "action": action},
+                               application_id=principal["payload"].get("app"),
+                               end_user_id=principal["payload"].get("eu"))
+            return self._send(202, {"job_id": job_id, "state": "QUEUED"})
+
+        if self.path == "/api/runtime/memory":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            caps = version.get("capabilities") or {}
+            memory = caps.get("memory") or {}
+            body = self._body()
+            scope = str(body.get("scope") or "session")
+            if scope not in ("session", "long_term") or not memory.get(scope):
+                return self._send(403, {"error": "memory scope not bound"})
+            scope_ctx = {"owner_id": turn["owner_id"],
+                         "application_id": session.get("application_id"),
+                         "end_user_id": session.get("end_user_id"),
+                         "agent_id": session["agent_id"],
+                         "session_id": session["id"], "turn_id": turn["id"],
+                         "execution_id": job}
+            try:
+                action = str(body.get("action") or "get")
+                if action == "get":
+                    return self._send(200, {"item": self.capabilities.memory_get(
+                        scope_ctx, scope, str(body.get("key") or ""))})
+                if action == "list":
+                    return self._send(200, {"items": self.capabilities.memory_list(
+                        scope_ctx, scope)})
+                if action == "put":
+                    return self._send(200, self.capabilities.memory_put(
+                        scope_ctx, scope, str(body.get("key") or ""),
+                        str(body.get("value") or ""),
+                        body.get("expected_revision"),
+                        {"source": "runtime", "turn_id": turn["id"]}))
+                if action == "delete":
+                    return self._send(200, {"deleted": self.capabilities.memory_delete(
+                        scope_ctx, scope, str(body.get("key") or ""),
+                        body.get("expected_revision"))})
+                return self._send(400, {"error": "action=get|list|put|delete"})
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
+
+        if self.path == "/api/runtime/knowledge/search":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            caps = version.get("capabilities") or {}
+            ids = caps.get("knowledge_version_ids") or []
+            if not ids:
+                return self._send(403, {"error": "knowledge not bound"})
+            body = self._body()
+            try:
+                return self._send(200, {"items": self.capabilities.search_knowledge(
+                    turn["owner_id"], ids, str(body.get("query") or ""),
+                    session.get("application_id"), session.get("end_user_id"))})
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
+
+        if self.path == "/api/runtime/mcp":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            caps = version.get("capabilities") or {}
+            mcp = caps.get("mcp") or {}
+            body = self._body()
+            tool = str(body.get("tool") or "")
+            if not mcp or tool not in (mcp.get("tools") or []):
+                return self._send(403, {"error": "MCP tool not bound"})
+            scope_ctx = {"owner_id": turn["owner_id"],
+                         "application_id": session.get("application_id"),
+                         "end_user_id": session.get("end_user_id"),
+                         "agent_id": session["agent_id"],
+                         "session_id": session["id"], "turn_id": turn["id"],
+                         "execution_id": job}
+            try:
+                value = self.capabilities.mcp_call(
+                    scope_ctx, tool, body.get("arguments") or {})
+                self.product.audit(turn["owner_id"], "workload", "mcp.call",
+                                   "turn:" + turn["id"], {"tool": tool},
+                                   application_id=session.get("application_id"),
+                                   end_user_id=session.get("end_user_id"))
+                return self._send(200, value)
+            except CapabilityError as exc:
+                return self._send(503, {"error": str(exc)})
 
         if self.path == "/api/runtime/model":
             principal = self._principal()
@@ -894,6 +1389,32 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:
             return self._send(401, {"error": "unauthorized"})
 
+        if self.path == "/api/tools/code":
+            body = self._body()
+            code = str(body.get("code") or "")
+            if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
+                return self._send(400, {"error": "code required and bounded"})
+            job_id = self.ledger.enqueue(
+                "code_tool", _code_tool_payload(code), tenant=user["id"])
+            self.product.audit(user["id"], user["username"], "tool.code.run",
+                               "job:" + job_id)
+            return self._send(202, {"job_id": job_id, "state": "QUEUED"})
+
+        if self.path == "/api/tools/browser":
+            body = self._body()
+            action = str(body.get("action") or "inspect")
+            if action not in ("inspect", "screenshot", "pdf"):
+                return self._send(400, {"error": "action=inspect|screenshot|pdf"})
+            try:
+                payload = _browser_tool_payload(str(body.get("url") or ""), action)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            job_id = self.ledger.enqueue("browser_tool", payload,
+                                         tenant=user["id"])
+            self.product.audit(user["id"], user["username"], "tool.browser.run",
+                               "job:" + job_id, {"action": action})
+            return self._send(202, {"job_id": job_id, "state": "QUEUED"})
+
         if self.path == "/api/admin/users":
             if not self._is_admin(user):
                 return self._send(403, {"error": "admin required"})
@@ -924,16 +1445,32 @@ class Handler(BaseHTTPRequestHandler):
                 runtime_kind = str(body.get("runtime_kind") or agent["runtime_kind"])
                 if runtime_kind not in ("container", "cube", "vm"):
                     return self._send(400, {"error": "runtime_kind=container|cube|vm"})
+                capabilities = self.capabilities.normalize(
+                    user["id"], body.get("capabilities"))
+                image_ref = body.get("image_ref")
+                image_digest = body.get("image_digest")
+                if mode == 'byo_image':
+                    allowed = config.BYO_IMAGE_ALLOW
+                    if not image_ref or not image_digest:
+                        return self._send(400, {"error": "image_ref and image_digest required"})
+                    base_ref = str(image_ref).split('@', 1)[0]
+                    if base_ref not in allowed:
+                        return self._send(400, {"error": "image_ref not allowlisted"})
+                    if not re.match(r"^sha256:[0-9a-f]{64}$", str(image_digest)):
+                        return self._send(400, {"error": "image_digest must be sha256:..."})
+                    image_ref = base_ref
                 draft_id = self.product.save_draft(
                     user["id"], agent["id"], mode, runtime_kind,
                     system_prompt=str(body.get("system_prompt") or ""),
                     source=str(body.get("source") or ""),
                     dependency_profile=str(body.get("dependency_profile") or "stdlib-v1"),
-                    model_connection_id=body.get("model_connection_id"))
+                    model_connection_id=body.get("model_connection_id"),
+                    capabilities=capabilities, image_ref=image_ref,
+                    image_digest=image_digest)
                 self.product.audit(user["id"], user["username"], "draft.save",
                                    "agent:" + agent["id"], {"mode": mode})
                 return self._send(200, {"id": draft_id})
-            except ProductError as exc:
+            except (ProductError, CapabilityError) as exc:
                 return self._send(400, {"error": str(exc)})
 
         match = re.match(r"^/api/agents/([0-9a-f-]+)/debug$", self.path)
@@ -960,7 +1497,10 @@ class Handler(BaseHTTPRequestHandler):
                 version = self.product.create_version(
                     user["id"], agent["id"], draft["mode"], draft["runtime_kind"],
                     draft["system_prompt"], draft["source"],
-                    draft["dependency_profile"], draft["model_connection_id"])
+                    draft["dependency_profile"], draft["model_connection_id"],
+                    capabilities=draft.get("capabilities") or {},
+                    image_ref=draft.get("image_ref"),
+                    image_digest=draft.get("image_digest"))
                 self.product.audit(user["id"], user["username"], "version.create",
                                    "agent:" + agent["id"], {"version": version["id"]})
                 return self._send(201, version)
@@ -987,7 +1527,10 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1), str(body.get("publication_id") or ""),
                     str(body.get("name") or "service"))
                 self.product.audit(user["id"], user["username"], "deployment.create",
-                                   "agent:" + match.group(1), {"deployment": result["id"]})
+                                   "agent:" + match.group(1),
+                                   {"deployment": result["id"],
+                                    "revision": result.get("revision_id"),
+                                    "version": result.get("version_id")})
                 return self._send(201, result)
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
@@ -998,11 +1541,18 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 action = str(body.get("action") or "")
                 if action == "switch":
-                    version_id = self.product.switch_deployment(
-                        user["id"], match.group(1), str(body.get("publication_id") or ""))
-                    self.product.audit(user["id"], user["username"], "deployment.switch",
-                                       "deployment:" + match.group(1), {"version": version_id})
-                    return self._send(200, {"version_id": version_id})
+                    result = self.product.switch_deployment(
+                        user["id"], match.group(1),
+                        str(body.get("publication_id") or ""),
+                        actor_id=user["id"],
+                        reason=str(body.get("reason") or ""))
+                    self.product.audit(user["id"], user["username"],
+                                       "deployment.revision.switch",
+                                       "deployment:" + match.group(1),
+                                       {"version": result["version_id"],
+                                        "revision": result["revision_id"],
+                                        "generation": result["generation"]})
+                    return self._send(200, result)
                 return self._send(400, {"error": "action=switch required"})
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
@@ -1074,10 +1624,14 @@ class Handler(BaseHTTPRequestHandler):
                 meta = self.product.commit_file(user["id"], session["id"], name,
                                                 raw, artifact=False)
                 self._write_workspace(user["id"], session["agent_id"],
-                                      session["id"], name, raw)
+                                      session["id"], name, raw,
+                                      application_id=session.get("application_id"),
+                                      end_user_id=session.get("end_user_id"))
                 self._write_workspace(user["id"], session["agent_id"],
                                       session["id"], name, raw,
-                                      version=meta["version"])
+                                      version=meta["version"],
+                                      application_id=session.get("application_id"),
+                                      end_user_id=session.get("end_user_id"))
                 return self._send(200, meta)
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
@@ -1104,6 +1658,99 @@ class Handler(BaseHTTPRequestHandler):
             self.product.audit(user["id"], user["username"], "turn.cancel",
                                "turn:" + turn["id"])
             return self._send(200, {"state": "CANCELLED"})
+
+        if self.path == "/api/skills":
+            try:
+                body = self._body()
+                result = self.capabilities.create_skill(
+                    user["id"], body.get("name"), str(body.get("content") or ""))
+                self.product.audit(user["id"], user["username"], "skill.create",
+                                   "skill:" + result["id"])
+                return self._send(201, result)
+            except CapabilityError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/skills/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                body = self._body()
+                result = self.capabilities.update_skill(
+                    user["id"], match.group(1), str(body.get("content") or ""),
+                    int(body.get("expected_revision") or 0))
+                return self._send(200, result)
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
+        match = re.match(r"^/api/skills/([0-9a-f-]+)/publish$", self.path)
+        if match:
+            try:
+                result = self.capabilities.publish_skill(user["id"], match.group(1))
+                self.product.audit(user["id"], user["username"], "skill.publish",
+                                   "skill:" + match.group(1), result)
+                return self._send(201, result)
+            except CapabilityError as exc:
+                return self._send(400, {"error": str(exc)})
+        if self.path == "/api/knowledge":
+            try:
+                body = self._body()
+                result = self.capabilities.create_document(
+                    user["id"], body.get("title"), str(body.get("content") or ""),
+                    application_id=body.get("application_id"),
+                    end_user_id=body.get("end_user_id"))
+                self.product.audit(user["id"], user["username"], "knowledge.create",
+                                   "knowledge:" + result["id"])
+                return self._send(201, result)
+            except CapabilityError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/knowledge/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                body = self._body()
+                result = self.capabilities.update_document(
+                    user["id"], match.group(1), str(body.get("content") or ""),
+                    int(body.get("expected_revision") or 0))
+                return self._send(200, result)
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
+        if self.path == "/api/applications":
+            body = self._body()
+            try:
+                app = self.product.create_application(user["id"],
+                                                      body.get("name"))
+                self.product.audit(user["id"], user["username"],
+                                   "application.create", "application:" + app["id"])
+                return self._send(201, app)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/credentials$", self.path)
+        if match:
+            try:
+                body = self._body()
+                ttl = int(body.get("ttl_seconds") or 0)
+                if ttl < 0 or ttl > 31536000:
+                    return self._send(400, {"error": "ttl_seconds out of range"})
+                cred = self.product.issue_application_credential(
+                    user["id"], match.group(1), str(body.get("label") or ""), ttl)
+                self.product.audit(user["id"], user["username"],
+                                   "application.credential.issue",
+                                   "application:" + match.group(1),
+                                   {"credential": cred["id"]})
+                return self._send(201, cred)
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/deployments$", self.path)
+        if match:
+            try:
+                body = self._body()
+                self.product.bind_application_deployment(
+                    user["id"], match.group(1), str(body.get("deployment_id") or ""))
+                self.product.audit(user["id"], user["username"],
+                                   "application.deployment.bind",
+                                   "application:" + match.group(1),
+                                   {"deployment": body.get("deployment_id")})
+                return self._send(201, {"bound": True})
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
 
         if self.path == "/api/agents":
             body = self._body()
@@ -1237,6 +1884,41 @@ class Handler(BaseHTTPRequestHandler):
                 if principal["kind"] == "user" else None)
         if user is None:
             return self._send(403, {"error": "workload credential cannot use this API"})
+        match = re.match(r"^/api/knowledge/([0-9a-f-]+)$", self.path)
+        if match:
+            if not self.capabilities.delete_document(user["id"], match.group(1)):
+                return self._send(404, {"error": "document not found"})
+            self.product.audit(user["id"], user["username"], "knowledge.delete",
+                               "knowledge:" + match.group(1))
+            return self._send(200, {"deleted": True})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/credentials/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                ok = self.product.revoke_application_credential(
+                    user["id"], match.group(1), match.group(2))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+            if not ok:
+                return self._send(404, {"error": "credential not found or revoked"})
+            self.product.audit(user["id"], user["username"],
+                               "application.credential.revoke",
+                               "application:" + match.group(1),
+                               {"credential": match.group(2)})
+            return self._send(200, {"state": "REVOKED"})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/deployments/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                ok = self.product.unbind_application_deployment(
+                    user["id"], match.group(1), match.group(2))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+            if not ok:
+                return self._send(404, {"error": "binding not found"})
+            self.product.audit(user["id"], user["username"],
+                               "application.deployment.unbind",
+                               "application:" + match.group(1),
+                               {"deployment": match.group(2)})
+            return self._send(200, {"bound": False})
         match = re.match(r"^/api/sessions/([0-9a-f-]+)$", self.path)
         if match:
             session = self.product.get_session(user["id"], match.group(1))
@@ -1266,7 +1948,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "file not found"})
             try:
                 self.files.delete(user["id"], self._workspace_path(
-                    session["agent_id"], session["id"], match.group(2)))
+                    session["agent_id"], session["id"], match.group(2),
+                    session.get("application_id"), session.get("end_user_id")))
             except Exception:
                 pass
             return self._send(200, {"deleted": True})
@@ -1313,6 +1996,8 @@ def main():
     Handler.vpcs.init()
     Handler.product = ProductStore(ledger)
     Handler.product.init()
+    Handler.capabilities = CapabilityStore(ledger)
+    Handler.capabilities.init()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     log.info("api listening on :8080")
     server.serve_forever()

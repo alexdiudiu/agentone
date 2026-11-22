@@ -21,7 +21,7 @@ th{color:var(--muted);font-weight:500}code,pre{background:#0b0e14;border-radius:
 .tabs button.active{background:var(--acc);border-color:var(--acc);color:#fff}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:820px){.grid{grid-template-columns:1fr}}
 </style></head><body>
-<header><h1>AgentOne · Batch A</h1><input id="token" type="password" placeholder="访问令牌" style="width:280px">
+<header><h1>AgentOne · Batch B</h1><input id="token" type="password" placeholder="访问令牌" style="width:280px">
 <button class="primary" onclick="login()">登录</button><span id="who" class="muted"></span>
 <button class="text" onclick="logout()">退出</button></header>
 <main>
@@ -42,6 +42,17 @@ th{color:var(--muted);font-weight:500}code,pre{background:#0b0e14;border-radius:
     <button onclick="loadSample()">载入 BYO 示例</button><button class="primary" onclick="saveDraft()">保存草稿</button><span id="draft-msg" class="muted"></span></div>
     <div id="configured-box"><label>系统指令</label><textarea id="system">You are a CSV analysis assistant. Use summarize_csv to obtain exact facts before answering. Then give a concise Chinese analysis and call write_file to save report.md.</textarea></div>
     <div id="byo-box" class="hidden"><label>Python 单文件（&lt;=30KB，需实现 execute(context, call)）</label><textarea id="source" style="min-height:180px"></textarea></div>
+    <div class="card"><h3>能力绑定（版本快照）</h3>
+      <label><input id="cap-mem-session" type="checkbox"> 会话 Memory</label>
+      <label><input id="cap-mem-long" type="checkbox"> 长期 Memory</label>
+      <div class="row"><div style="flex:1"><label>Skill Version IDs（逗号分隔，最多 3）</label><input id="cap-skills" style="width:100%"></div>
+      <div style="flex:1"><label>Knowledge Version IDs（逗号分隔，最多 4）</label><input id="cap-kn" style="width:100%"></div></div>
+      <label><input id="cap-mcp-runtime" type="checkbox"> 固定 MCP: runtime_info</label>
+      <label><input id="cap-mcp-workspace" type="checkbox"> 固定 MCP: workspace_rules</label>
+      <label><input id="cap-code-tool" type="checkbox"> 固定代码工具（Python 沙箱）</label>
+      <label><input id="cap-browser-tool" type="checkbox"> 固定 Browser 工具（Chromium）</label>
+      <span id="cap-msg" class="muted"></span>
+    </div>
     <div class="row" style="margin-top:10px"><button class="primary" onclick="createVersion()">发布为不可变版本</button>
     <button onclick="debugRun()">调试（本版本最新草稿）</button><span id="ver-msg" class="muted"></span></div>
     <h3>版本</h3><table><thead><tr><th>#</th><th>ID</th><th>方式</th><th>运行时</th><th>发布</th></tr></thead><tbody id="versions"></tbody></table>
@@ -66,6 +77,21 @@ th{color:var(--muted);font-weight:500}code,pre{background:#0b0e14;border-radius:
   </div>
 </section>
 
+<section id="tab-caps" class="tab hidden">
+  <div class="grid">
+    <div class="card"><h3>Skills</h3><div class="row"><input id="sk-name" placeholder="名称"><button class="primary" onclick="createSkill()">创建并发布 v1</button></div>
+      <textarea id="sk-content" placeholder="Skill 指令文本（不授予工具/网络权限）"></textarea>
+      <table><thead><tr><th>名称</th><th>版本</th><th>操作</th></tr></thead><tbody id="skills"></tbody></table><pre id="skill-out" class="hidden"></pre></div>
+    <div class="card"><h3>Knowledge（lexical-v1）</h3><div class="row"><input id="kn-title" placeholder="标题"><input id="kn-app" placeholder="application_id（可空）"><input id="kn-user" placeholder="end_user_id（私有，可空）"></div>
+      <textarea id="kn-content" placeholder="文档内容；空行分段"></textarea><div class="row"><button class="primary" onclick="createKnowledge()">创建并发布 v1</button></div>
+      <table><thead><tr><th>标题</th><th>可见性</th><th>操作</th></tr></thead><tbody id="knowledge"></tbody></table><pre id="kn-out" class="hidden"></pre></div>
+  </div>
+  <div class="card"><h3>固定 MCP（只读）</h3><pre id="mcp-service"></pre></div>
+</section>
+<section id="tab-apps" class="tab hidden">
+  <div class="card"><h3>客户应用</h3><div class="row"><input id="app-name" placeholder="应用名称"><button class="primary" onclick="createApp()">创建应用</button><span id="app-msg" class="muted"></span></div></div>
+  <div class="card"><table><thead><tr><th>名称</th><th>ID</th><th>操作</th></tr></thead><tbody id="apps"></tbody></table><pre id="app-out" class="hidden"></pre></div>
+</section>
 <section id="tab-usage" class="tab hidden"><div class="card"><h3>用量</h3><pre id="usage"></pre></div></section>
 
 <section id="tab-admin" class="tab hidden">
@@ -79,19 +105,21 @@ const $=id=>document.getElementById(id);let TOKEN=localStorage.getItem('a1_token
 const esc=v=>String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json','Authorization':'Bearer '+TOKEN,...(opts.headers||{})}});const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){d={raw:t}}if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 function show(msg){$('agent-msg').textContent=msg||''}
-function tabs(){const items=[['agents','Agents'],['sessions','会话与执行'],['usage','用量']];if(ME?.role==='admin')items.push(['admin','管理']);$('tabs').innerHTML=items.map(([k,l])=>`<button onclick="tab('${k}')" id="tabbtn-${k}">${l}</button>`).join('');}
-function tab(k){for(const s of document.querySelectorAll('.tab'))s.classList.add('hidden');$('tab-'+k)?.classList.remove('hidden');for(const b of document.querySelectorAll('.tabs button'))b.classList.remove('active');$('tabbtn-'+k)?.classList.add('active');if(k==='sessions')loadSessions();if(k==='usage')loadUsage();if(k==='admin')loadAdmin();}
+function tabs(){const items=[['agents','Agents'],['sessions','会话与执行'],['caps','能力'],['apps','应用'],['usage','用量']];if(ME?.role==='admin')items.push(['admin','管理']);$('tabs').innerHTML=items.map(([k,l])=>`<button onclick="tab('${k}')" id="tabbtn-${k}">${l}</button>`).join('');}
+function tab(k){for(const s of document.querySelectorAll('.tab'))s.classList.add('hidden');$('tab-'+k)?.classList.remove('hidden');for(const b of document.querySelectorAll('.tabs button'))b.classList.remove('active');$('tabbtn-'+k)?.classList.add('active');if(k==='sessions')loadSessions();if(k==='caps')loadCaps();if(k==='apps')loadApps();if(k==='usage')loadUsage();if(k==='admin')loadAdmin();}
 async function login(){TOKEN=$('token').value.trim();try{ME=await api('/api/me');localStorage.setItem('a1_token',TOKEN);$('who').textContent=ME.username+' · '+ME.role;$('app').classList.remove('hidden');$('login-hint').classList.add('hidden');tabs();tab('agents');await loadAgents();await loadModel();}catch(e){alert('登录失败：'+e.message)}}
 async function loadModel(){try{const m=await api('/api/model-status');const el=$('model-notice');el.classList.remove('hidden');if(m.configured){el.textContent='模型已连接：'+m.model;el.classList.remove('warn')}else{el.classList.add('warn');el.textContent='未配置真实模型（AGENTONE_MODEL_* Secret）；Turn 会在调用模型时失败。'}}catch(e){}}
 function logout(){localStorage.removeItem('a1_token');location.reload()}
 async function loadAgents(){try{const d=await api('/api/agents');$('agents').innerHTML=d.items.map(a=>`<tr><td>${esc(a.name)}</td><td>${esc(a.runtime_kind)}</td><td><code>${a.id}</code></td><td><button data-id="${a.id}" data-name="${esc(a.name)}" data-kind="${esc(a.runtime_kind)}" onclick="openAgentFrom(this)">编辑</button></td></tr>`).join('')||'<tr><td colspan=4 class=muted>还没有 Agent</td></tr>';}catch(e){show(e.message)}}
 function openAgentFrom(btn){openAgent(btn.dataset.id,btn.dataset.name,btn.dataset.kind)}
 async function createAgent(){try{const d=await api('/api/agents',{method:'POST',body:JSON.stringify({name:$('aname').value,runtime_kind:$('akind').value,spec:{}})});show('已创建 '+d.id);await loadAgents();}catch(e){show(e.message)}}
-async function openAgent(id,name,kind){CURRENT={id,name,kind};$('editor').classList.remove('hidden');$('editor-title').textContent=name+' · '+kind;$('dkind').value=kind;try{const d=await api('/api/agents/'+id+'/draft');const x=d.draft;if(x){$('mode').value=x.mode;$('dkind').value=x.runtime_kind;$('system').value=x.system_prompt||'';$('source').value=x.source||'';modeChange();}else{modeChange();}runtimeNotice();await loadVersions();await loadPublications();await loadDeployments();}catch(e){alert(e.message)}}
+async function openAgent(id,name,kind){CURRENT={id,name,kind};$('editor').classList.remove('hidden');$('editor-title').textContent=name+' · '+kind;$('dkind').value=kind;try{const d=await api('/api/agents/'+id+'/draft');const x=d.draft;if(x){$('mode').value=x.mode;$('dkind').value=x.runtime_kind;$('system').value=x.system_prompt||'';$('source').value=x.source||'';applyCapabilities(x.capabilities);modeChange();}else{applyCapabilities({});modeChange();}runtimeNotice();await loadVersions();await loadPublications();await loadDeployments();}catch(e){alert(e.message)}}
 function runtimeNotice(){const k=$('dkind').value;const el=$('runtime-notice');if(k==='cube'){el.classList.remove('hidden');el.textContent='microVM 限制：仅通过统一代理出网，不承诺 VPC 二层与 guest 本地 DNS；数据 API 使用节点 NodePort。真实模型、Workspace 与凭证续期按 Batch A 验收。'}else{el.classList.add('hidden')}}
 function modeChange(){const c=$('mode').value==='configured';$('configured-box').classList.toggle('hidden',!c);$('byo-box').classList.toggle('hidden',c);}
 async function loadSample(){const d=await api('/api/product-sample');$('mode').value='byo';modeChange();$('source').value=d.source;}
-async function saveDraft(){try{await api('/api/agents/'+CURRENT.id+'/draft',{method:'POST',body:JSON.stringify({mode:$('mode').value,runtime_kind:$('dkind').value,system_prompt:$('system').value,source:$('source').value})});$('draft-msg').textContent='已保存';}catch(e){$('draft-msg').textContent=e.message}}
+function capabilitiesFromForm(){const ids=v=>v.split(',').map(x=>x.trim()).filter(Boolean);const tools=[];if($('cap-mcp-runtime').checked)tools.push('runtime_info');if($('cap-mcp-workspace').checked)tools.push('workspace_rules');return {memory:{session:$('cap-mem-session').checked,long_term:$('cap-mem-long').checked},skill_version_ids:ids($('cap-skills').value),knowledge_version_ids:ids($('cap-kn').value),mcp:tools.length?{service:'runtime-docs-v1',tools}:{},tools:{code:$('cap-code-tool').checked,browser:$('cap-browser-tool').checked}}}
+function applyCapabilities(c){c=c||{};const m=c.memory||{};$('cap-mem-session').checked=!!m.session;$('cap-mem-long').checked=!!m.long_term;$('cap-skills').value=(c.skill_version_ids||[]).join(',');$('cap-kn').value=(c.knowledge_version_ids||[]).join(',');const tools=(c.mcp||{}).tools||[];$('cap-mcp-runtime').checked=tools.includes('runtime_info');$('cap-mcp-workspace').checked=tools.includes('workspace_rules');$('cap-code-tool').checked=!!((c.tools||{}).code);$('cap-browser-tool').checked=!!((c.tools||{}).browser)}
+async function saveDraft(){try{await api('/api/agents/'+CURRENT.id+'/draft',{method:'POST',body:JSON.stringify({mode:$('mode').value,runtime_kind:$('dkind').value,system_prompt:$('system').value,source:$('source').value,capabilities:capabilitiesFromForm()})});$('draft-msg').textContent='已保存';}catch(e){$('draft-msg').textContent=e.message}}
 async function createVersion(){try{await saveDraft();const v=await api('/api/agents/'+CURRENT.id+'/versions',{method:'POST',body:'{}'});$('ver-msg').textContent='版本 '+v.seq+' 已发布';await loadVersions();}catch(e){$('ver-msg').textContent=e.message}}
 async function loadVersions(){const d=await api('/api/agents/'+CURRENT.id+'/versions');$('versions').innerHTML=d.items.map(v=>`<tr><td>${v.seq}${v.debug?' <span class=pill>调试</span>':''}</td><td><code>${v.id}</code></td><td>${v.mode}</td><td>${v.runtime_kind}</td><td>${v.debug?'':`<button onclick="publish('${v.id}')">发布</button>`}</td></tr>`).join('');}
 async function publish(vid){try{const p=await api('/api/agents/'+CURRENT.id+'/publications',{method:'POST',body:JSON.stringify({version_id:vid})});await loadPublications();}catch(e){alert(e.message)}}
@@ -114,6 +142,17 @@ async function previewFile(name){const r=await fetch('/api/sessions/'+SESSION+'/
 async function uploadFile(){const f=$('file-input').files[0];if(!f)return alert('选择文件');if(f.size>524288)return alert('单文件上限 512KB（Batch A）');const raw=await f.arrayBuffer();let bin='';const bytes=new Uint8Array(raw);for(let i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);try{await api('/api/sessions/'+SESSION+'/files',{method:'POST',body:JSON.stringify({name:$('file-name').value||f.name,content_b64:btoa(bin)})});await loadFiles();}catch(e){alert(e.message)}}
 async function downloadFile(name){const r=await fetch('/api/sessions/'+SESSION+'/files/'+encodeURIComponent(name),{headers:{'Authorization':'Bearer '+TOKEN}});const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();}
 async function deleteFile(name){if(!confirm('删除文件 '+name+'?'))return;await api('/api/sessions/'+SESSION+'/files/'+encodeURIComponent(name),{method:'DELETE'});await loadFiles();}
+async function loadCaps(){try{const sh=await api('/api/skills');$('skills').innerHTML=sh.items.map(x=>`<tr><td>${esc(x.name)}</td><td>r${x.revision}</td><td><button onclick="publishSkill('${x.id}')">发布</button> <button onclick="skillVersions('${x.id}')">版本</button></td></tr>`).join('')||'<tr><td colspan=3 class=muted>暂无 Skill</td></tr>';const kn=await api('/api/knowledge');$('knowledge').innerHTML=kn.items.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.application_id?('app '+(x.end_user_id?'/'+esc(x.end_user_id):' 共享')):'owner'}</td><td><button onclick="knowledgeVersions('${x.id}')">版本</button> <button onclick="deleteKnowledge('${x.id}')">删除</button></td></tr>`).join('')||'<tr><td colspan=3 class=muted>暂无文档</td></tr>';const m=await api('/api/mcp/service');$('mcp-service').textContent=JSON.stringify(m,null,2);}catch(e){$('skill-out').classList.remove('hidden');$('skill-out').textContent=e.message}}
+async function createSkill(){try{await api('/api/skills',{method:'POST',body:JSON.stringify({name:$('sk-name').value,content:$('sk-content').value})});$('sk-name').value='';$('sk-content').value='';await loadCaps();}catch(e){$('skill-out').classList.remove('hidden');$('skill-out').textContent=e.message}}
+async function publishSkill(id){try{const v=await api('/api/skills/'+id+'/publish',{method:'POST',body:'{}'});alert('版本 ID: '+v.id);await loadCaps();}catch(e){alert(e.message)}}
+async function skillVersions(id){const v=await api('/api/skills/'+id+'/versions');const el=$('skill-out');el.classList.remove('hidden');el.textContent=JSON.stringify(v.items,null,2)}
+async function createKnowledge(){try{await api('/api/knowledge',{method:'POST',body:JSON.stringify({title:$('kn-title').value,content:$('kn-content').value,application_id:$('kn-app').value||null,end_user_id:$('kn-user').value||null})});$('kn-title').value='';$('kn-content').value='';await loadCaps();}catch(e){$('kn-out').classList.remove('hidden');$('kn-out').textContent=e.message}}
+async function knowledgeVersions(id){const v=await api('/api/knowledge/'+id+'/versions');const el=$('kn-out');el.classList.remove('hidden');el.textContent=JSON.stringify(v.items,null,2)}
+async function deleteKnowledge(id){if(!confirm('删除文档（墓碑）？'))return;try{await api('/api/knowledge/'+id,{method:'DELETE'});await loadCaps();}catch(e){alert(e.message)}}
+async function loadApps(){try{const d=await api('/api/applications');$('apps').innerHTML=d.items.map(a=>`<tr><td>${esc(a.name)}</td><td><code>${a.id}</code></td><td><button onclick="bindApp('${a.id}')">绑定服务</button> <button onclick="issueAppCred('${a.id}')">签发凭据</button></td></tr>`).join('')||'<tr><td colspan=3 class=muted>暂无应用</td></tr>';}catch(e){$('app-msg').textContent=e.message}}
+async function createApp(){try{await api('/api/applications',{method:'POST',body:JSON.stringify({name:$('app-name').value})});$('app-name').value='';await loadApps();}catch(e){$('app-msg').textContent=e.message}}
+async function bindApp(id){const dep=prompt('输入要绑定的 Deployment ID');if(!dep)return;try{await api('/api/applications/'+id+'/deployments',{method:'POST',body:JSON.stringify({deployment_id:dep})});alert('已绑定');}catch(e){alert(e.message)}}
+async function issueAppCred(id){try{const d=await api('/api/applications/'+id+'/credentials',{method:'POST',body:JSON.stringify({label:'console'})});const el=$('app-out');el.classList.remove('hidden');el.textContent='应用凭据（仅显示一次，只放客户后端）：'+d.token;await loadApps();}catch(e){alert(e.message)}}
 async function loadUsage(){try{$('usage').textContent=JSON.stringify(await api('/api/usage'),null,2);}catch(e){$('usage').textContent=e.message}}
 async function loadAdmin(){if(ME?.role!=='admin')return;try{const u=await api('/api/admin/users');$('users').innerHTML=u.items.map(x=>`<tr><td>${esc(x.username)}</td><td>${x.role}</td><td><code>${x.id}</code></td></tr>`).join('');const a=await api('/api/admin/audit');$('audit').textContent=JSON.stringify(a.items,null,2);}catch(e){alert(e.message)}}
 async function createUser(){try{const d=await api('/api/admin/users',{method:'POST',body:JSON.stringify({username:$('u-name').value,role:$('u-role').value})});$('u-msg').textContent='令牌（仅显示一次）：'+d.token;await loadAdmin();}catch(e){$('u-msg').textContent=e.message}}
