@@ -52,9 +52,11 @@ def main():
     t0 = time.time()
     deployment = api('POST', '/api/agents/%s/deployments' % agent,
                      {'publication_id': publication['id'], 'name': 'perf-service'})
+    deployment_ms = (time.time() - t0) * 1000
+    t1 = time.time()
     session = api('POST', '/api/deployments/%s/sessions' % deployment['id'],
                   {'title': 'perf-session'})
-    session_ms = (time.time() - t0) * 1000
+    session_ms = (time.time() - t1) * 1000
     samples = []
     for i in range(args.samples):
         submitted = time.time()
@@ -75,18 +77,15 @@ def main():
             time.sleep(0.5)
         else:
             samples.append({'state': 'TIMEOUT'})
-    def p(vals, q):
-        vals = [v for v in vals if v is not None]
-        if not vals: return None
-        vals = sorted(vals)
-        return vals[min(len(vals)-1, int(round((len(vals)-1)*q)))]
     ok = [s for s in samples if s['state'] == 'SUCCEEDED']
     result = {'ok': len(ok) == len(samples), 'base': base, 'runtime': args.runtime,
-              'samples': samples, 'session_create_ms': session_ms,
-              'p50_terminal_ms': p([s.get('submit_to_terminal_ms') for s in ok], .5),
-              'p95_terminal_ms': p([s.get('submit_to_terminal_ms') for s in ok], .95),
-              'gaps': ['Cube create / first command / Agent ready / first response are not separately timestamped by the public API',
-                       'Use runtime/provider logs or add non-v32 instrumentation for phase-level baselines']}
+              'observation': '3 low-load link observations; raw samples only; not a P95 or runtime comparison',
+              'deployment_create_ms': deployment_ms,
+              'session_create_ms': session_ms,
+              'samples': samples,
+              'notes': ['Turn end-to-end includes queueing, execution, completion commit and client polling wait',
+                        'Cube create / first command / Agent ready / first response are not separately timestamped by the public API',
+                        'Do not use these samples as a cold-start or warm-pool conclusion']}
     import os
     os.makedirs(os.path.dirname(args.evidence) or '.', exist_ok=True)
     json.dump(result, open(args.evidence, 'w'), indent=2)

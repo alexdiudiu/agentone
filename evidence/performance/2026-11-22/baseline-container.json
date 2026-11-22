@@ -2,18 +2,21 @@
   "ok": true,
   "base": "http://172.16.3.14:30088",
   "runtime": "container",
+  "observation": "3 low-load link observations; raw samples only; not a P95 or runtime comparison",
+  "deployment_create_ms": 133.68940353393555,
+  "session_create_ms": 171.68045043945312,
   "samples": [
     {
       "state": "SUCCEEDED",
       "submit_to_running_ms": null,
-      "submit_to_terminal_ms": 2549.220561981201,
+      "submit_to_terminal_ms": 3749.238967895508,
       "execution": {
-        "id": "9a364433-ac78-4fcf-bf33-7b4bea173c91",
-        "turn_id": "b7e32a9f-b082-4260-b899-56dc77cea7c5",
-        "job_id": "a09d57c8-0a5f-43d8-9602-9bea08d7ab3c",
+        "id": "0fd2865e-691c-4816-8b17-dedd23b043c3",
+        "turn_id": "5ecf27a3-f5b7-457d-ad76-4d70a122342f",
+        "job_id": "d5ecb315-7c01-452e-aed3-0986f50a1476",
         "runtime_kind": "container",
-        "runtime_ref": "agentone-task-a09d57c80a5f43d8",
-        "version_id": "565738af-448f-4517-ad7b-f1434df428f6",
+        "runtime_ref": "agentone-task-d5ecb3157c01452e",
+        "version_id": "42138611-793c-41f0-af06-e3183b23a227",
         "state": "SUCCEEDED",
         "model_calls": 0,
         "input_tokens": 0,
@@ -25,14 +28,14 @@
     {
       "state": "SUCCEEDED",
       "submit_to_running_ms": null,
-      "submit_to_terminal_ms": 3388.4050846099854,
+      "submit_to_terminal_ms": 3134.9711418151855,
       "execution": {
-        "id": "9799ac85-65f4-43fd-95d5-74669bccd075",
-        "turn_id": "c64ccc51-960c-47e8-bab0-1e82ff7813b5",
-        "job_id": "e5db6560-56e3-4207-b185-377bd9b89ecb",
+        "id": "091103ab-f9d1-4fa4-84e6-2b1afa6da121",
+        "turn_id": "93101135-d8d4-4c54-b346-059dea3961cd",
+        "job_id": "0a5dfab1-6f63-423d-a2df-d553e7893716",
         "runtime_kind": "container",
-        "runtime_ref": "agentone-task-e5db656056e34207",
-        "version_id": "565738af-448f-4517-ad7b-f1434df428f6",
+        "runtime_ref": "agentone-task-0a5dfab16f63423d",
+        "version_id": "42138611-793c-41f0-af06-e3183b23a227",
         "state": "SUCCEEDED",
         "model_calls": 0,
         "input_tokens": 0,
@@ -44,14 +47,14 @@
     {
       "state": "SUCCEEDED",
       "submit_to_running_ms": null,
-      "submit_to_terminal_ms": 3204.91361618042,
+      "submit_to_terminal_ms": 3146.9693183898926,
       "execution": {
-        "id": "3ad8579d-64bb-42ee-a9bf-9d2b8fb9e37e",
-        "turn_id": "4ed2b141-bca5-4004-9dec-93dbcaab7ad5",
-        "job_id": "807c34ef-e68b-4388-8cec-014420a7ddc0",
+        "id": "04f7a9f4-134a-48e1-b9f3-51c5f4ef7d16",
+        "turn_id": "e6019384-59a2-4a11-b7b9-1f235b75b970",
+        "job_id": "09323471-ab3b-4f59-a44c-6966ff2ea0c1",
         "runtime_kind": "container",
-        "runtime_ref": "agentone-task-807c34efe68b4388",
-        "version_id": "565738af-448f-4517-ad7b-f1434df428f6",
+        "runtime_ref": "agentone-task-09323471ab3b4f59",
+        "version_id": "42138611-793c-41f0-af06-e3183b23a227",
         "state": "SUCCEEDED",
         "model_calls": 0,
         "input_tokens": 0,
@@ -61,11 +64,9 @@
       }
     }
   ],
-  "session_create_ms": 288.05017471313477,
-  "p50_terminal_ms": 3204.91361618042,
-  "p95_terminal_ms": 3388.4050846099854,
-  "gaps": [
+  "notes": [
+    "Turn end-to-end includes queueing, execution, completion commit and client polling wait",
     "Cube create / first command / Agent ready / first response are not separately timestamped by the public API",
-    "Use runtime/provider logs or add non-v32 instrumentation for phase-level baselines"
+    "Do not use these samples as a cold-start or warm-pool conclusion"
   ]
 }
