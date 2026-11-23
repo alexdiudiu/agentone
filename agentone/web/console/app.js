@@ -69,8 +69,11 @@ function nav(name, param = '') {
   else location.hash = target;
 }
 function activeRoute() {
-  const bits = (location.hash || '#/overview').replace(/^#\//, '').split('/');
-  return {route: bits[0] || 'overview', param: bits[1] ? decodeURIComponent(bits[1]) : ''};
+  const raw = (location.hash || '#/overview').replace(/^#\//, '');
+  const [pathPart, query] = raw.split('?', 2);
+  const bits = pathPart.split('/');
+  return {route: bits[0] || 'overview', param: bits[1] ? decodeURIComponent(bits[1]) : '',
+          tab: new URLSearchParams(query || '').get('tab') || ''};
 }
 function setCrumb(text) { $('#crumb').textContent = text; }
 function setNav(route) { $$('.navitem').forEach(b => b.classList.toggle('active', b.dataset.route === route)); }
@@ -212,7 +215,7 @@ async function renderAgent(id) {
   for (const p of pubs) if (p.state === 'ONLINE') pubByVersion[p.version_id] = p;
   view.innerHTML = pageHead(agent.name, '编辑草稿、发布不可变版本，并创建智能体服务。服务负责选择版本，不把服务挂在版本下面。',
       `<button class="btn" id="back-agents">返回列表</button><button class="btn" id="debug">调试</button><button class="btn primary" id="save">保存草稿</button>`) +
-    `<div class="tabs"><button class="tab active" data-jump="sec-basic">版本与配置</button><button class="tab" data-jump="sec-versions">版本与发布</button><button class="tab" id="tab-debug">调试</button><button class="tab" data-jump="sec-services">服务</button></div>
+    `<div class="tabs" id="agent-tabs"><button class="tab active" data-tab="basic">基础信息</button><button class="tab" data-tab="runtime">运行装配</button><button class="tab" data-tab="capabilities">能力绑定</button><button class="tab" data-tab="versions">版本与发布</button><button class="tab" data-tab="services">服务</button><button class="tab" data-tab="debug">调试</button></div>
      <div class="grid agentlayout" style="grid-template-columns:190px 1fr 300px">
       <div class="steps"><div class="step active" data-jump="sec-basic"><b>1</b><span>基础信息</span></div><div class="step" data-jump="sec-mode"><b>2</b><span>运行装配</span></div><div class="step" data-jump="sec-cap"><b>3</b><span>能力绑定</span></div><div class="step" data-jump="sec-model"><b>4</b><span>模型与策略</span></div><div class="step" data-jump="sec-versions"><b>5</b><span>版本与发布</span></div></div>
       <div class="grid" style="gap:16px">
@@ -244,6 +247,20 @@ async function renderAgent(id) {
       </div>
      </div>`;
   bindNav();
+  const tabMap = {basic:['sec-basic'], runtime:['sec-mode','sec-model'], capabilities:['sec-cap'], versions:['sec-versions'], services:['sec-services'], debug:[]};
+  const tabEls = $$('#agent-tabs [data-tab]');
+  const showTab = (name) => {
+    const keys = tabMap[name] || tabMap.basic;
+    ['sec-basic','sec-mode','sec-cap','sec-model','sec-versions','sec-services'].forEach(k => {
+      const el = document.getElementById(k); if (el) el.classList.toggle('hidden', !keys.includes(k));
+    });
+    tabEls.forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    if (name === 'debug') toast('使用右上角“调试”创建调试会话');
+    const baseHash = location.hash.split('?')[0];
+    history.replaceState(null, '', baseHash + (name === 'basic' ? '' : '?tab=' + name));
+  };
+  tabEls.forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  showTab(new URLSearchParams((location.hash.split('?')[1] || '')).get('tab') || 'basic');
   $$('[data-jump]').forEach(b => b.onclick = () => { const el = document.getElementById(b.dataset.jump); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); });
   $('#back-agents').onclick = () => nav('agents');
   const mode = $('#mode');
@@ -297,7 +314,7 @@ async function renderAgent(id) {
     catch (e) { toast(e.message); }
   };
   $('#debug').onclick = doDebug;
-  $('#tab-debug').onclick = doDebug;
+  if ($('#tab-debug')) $('#tab-debug').onclick = doDebug;
 }
 
 async function renderServices() {
