@@ -468,11 +468,23 @@ class ProductStore:
             # Publications are immutable service revisions.  Earlier ones stay
             # ONLINE so a deployment can switch back (rollback) without
             # republishing; sessions remain pinned to their own version.
+            # Idempotency scope: owner + agent + version.  Serialize concurrent
+            # requests for the same version without deleting historical rows.
+            con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
+                    k="publication:%s:%s" % (agent_id, version_id))
+            existing = con.run(
+                """SELECT id FROM agent_publications
+                    WHERE agent_id=:a AND owner_id=:o AND version_id=:v
+                      AND state='ONLINE' ORDER BY created_at LIMIT 1""",
+                a=agent_id, o=owner, v=version_id)
+            if existing:
+                return {'id': existing[0][0], 'version_id': version_id,
+                        'idempotent': True}
             pid = _id()
             con.run("""INSERT INTO agent_publications(id,agent_id,owner_id,version_id,state)
                        VALUES(:i,:a,:o,:v,'ONLINE')""",
                     i=pid, a=agent_id, o=owner, v=version_id)
-            return {'id': pid, 'version_id': version_id}
+            return {'id': pid, 'version_id': version_id, 'idempotent': False}
 
     def list_publications(self, owner, agent_id):
         with self.ledger._tx() as con:

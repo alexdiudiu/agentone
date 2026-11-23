@@ -90,7 +90,9 @@ async function route(showLoading = true) {
     else if (r === 'admin') await renderAdmin();
     else await renderOverview();
   } catch (e) {
-    view.innerHTML = `<div class="card"><div class="notice warn">加载失败：${esc(e.message)}</div><button class="btn" style="margin-top:10px" id="retry-route">重试</button></div>`;
+    const at = new Date().toISOString();
+    console.error('console route failed', {at, hash: location.hash, message: e.message});
+    view.innerHTML = `<div class="card"><div class="notice warn">加载失败：${esc(e.message)}<br><span class="tiny">时间 ${esc(at)} · 路径 ${esc(location.hash)}</span></div><button class="btn" style="margin-top:10px" id="retry-route">重试</button></div>`;
     const retry = $('#retry-route'); if (retry) retry.onclick = () => route();
   }
 }
