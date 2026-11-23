@@ -241,10 +241,28 @@ class Worker:
             if lost.is_set():
                 log.warning("lease lost during %s; leaving cleanup to reconciler", job_id)
                 return
+            if is_agent_turn and isinstance(result, dict):
+                # Runtimes such as Cube have no log stream of their own; the
+                # guest command's stderr is the only evidence when the
+                # bootstrap dies before it can report a turn error.
+                stderr_text = str(result.get("stderr") or "").strip()
+                if stderr_text:
+                    log.warning("agent turn runtime stderr job=%s ref=%s exit=%s: %s",
+                                job_id, ref, result.get("exit_code"),
+                                stderr_text[-2000:])
             if is_agent_turn:
                 turn = self.product.get_turn(payload.get("turn_id"))
                 if not turn or turn.get("state") != "SUCCEEDED":
-                    raise RuntimeError((turn or {}).get("error") or "agent turn did not complete")
+                    detail = ""
+                    if isinstance(result, dict):
+                        stdout_text = str(result.get("stdout") or "").strip()
+                        stderr_text = str(result.get("stderr") or "").strip()
+                        detail = (" [exit=%s stdout=%s stderr=%s]" % (
+                            result.get("exit_code"), stdout_text[-800:],
+                            stderr_text[-800:]))
+                    raise RuntimeError(
+                        ((turn or {}).get("error") or "agent turn did not complete")
+                        + detail)
                 result = {"exit_code": 0,
                           "stdout": turn.get("assistant_message") or "",
                           "stderr": "",

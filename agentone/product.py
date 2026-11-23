@@ -859,21 +859,28 @@ class ProductStore:
         with self.ledger._tx() as con:
             if agent_id:
                 rows = con.run(
-                    """SELECT id,agent_id,deployment_id,version_id,title,state,revision,
-                              created_at,closed_at,application_id,end_user_id
-                         FROM agent_sessions
-                        WHERE owner_id=:o AND agent_id=:a ORDER BY created_at DESC""",
+                    """SELECT s.id,s.agent_id,s.deployment_id,s.version_id,s.title,
+                              s.state,s.revision,s.created_at,s.closed_at,
+                              s.application_id,s.end_user_id,v.seq
+                         FROM agent_sessions s
+                         LEFT JOIN agent_versions v ON v.id=s.version_id
+                        WHERE s.owner_id=:o AND s.agent_id=:a
+                        ORDER BY s.created_at DESC""",
                     o=owner, a=agent_id)
             else:
                 rows = con.run(
-                    """SELECT id,agent_id,deployment_id,version_id,title,state,revision,
-                              created_at,closed_at,application_id,end_user_id
-                         FROM agent_sessions
-                        WHERE owner_id=:o ORDER BY created_at DESC LIMIT 200""", o=owner)
+                    """SELECT s.id,s.agent_id,s.deployment_id,s.version_id,s.title,
+                              s.state,s.revision,s.created_at,s.closed_at,
+                              s.application_id,s.end_user_id,v.seq
+                         FROM agent_sessions s
+                         LEFT JOIN agent_versions v ON v.id=s.version_id
+                        WHERE s.owner_id=:o ORDER BY s.created_at DESC LIMIT 200""",
+                    o=owner)
             return [{'id': r[0], 'agent_id': r[1], 'deployment_id': r[2],
                      'version_id': r[3], 'title': r[4], 'state': r[5],
                      'revision': r[6], 'created_at': r[7], 'closed_at': r[8],
-                     'application_id': r[9], 'end_user_id': r[10]}
+                     'application_id': r[9], 'end_user_id': r[10],
+                     'version_seq': r[11]}
                     for r in rows]
 
     def list_application_sessions(self, owner, application_id, end_user_id=None):

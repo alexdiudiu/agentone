@@ -80,8 +80,13 @@ function setNav(route) { $$('.navitem').forEach(b => b.classList.toggle('active'
 
 async function route(showLoading = true, soft = false) {
   clearTimeout(sessionPoll);
+  if (!soft) closeModal();
   const {route: r, param} = activeRoute();
   setNav(r);
+  const before = view.innerHTML;
+  // Hold on to the live nodes so a failed navigation can restore the page
+  // with its event handlers, not just a copy of the markup.
+  const beforeNodes = Array.from(view.childNodes);
   if (showLoading) view.innerHTML = '<div class="loading">加载中…</div>';
   try {
     if (r === 'overview') await renderOverview();
@@ -101,8 +106,22 @@ async function route(showLoading = true, soft = false) {
     if (soft) { toast('刷新失败，已保留当前页面'); return; }
     const at = new Date().toISOString();
     console.error('console route failed', {at, hash: location.hash, message: e.message});
-    view.innerHTML = `<div class="card"><div class="notice warn">加载失败：${esc(e.message)}<br><span class="tiny">时间 ${esc(at)} · 路径 ${esc(location.hash)}</span></div><button class="btn" style="margin-top:10px" id="retry-route">重试</button></div>`;
-    const retry = $('#retry-route'); if (retry) retry.onclick = () => route();
+    const note = `<div class="card" id="route-error"><div class="notice warn">加载失败：${esc(e.message)}<br><span class="tiny">时间 ${esc(at)} · 路径 ${esc(location.hash)}</span></div><div class="row" style="margin-top:10px"><button class="btn" id="retry-route">重试</button><button class="btn" id="dismiss-error">收起提示</button></div></div>`;
+    // Keep whatever the user was reading; only replace the placeholder when
+    // there is no real content to preserve.
+    const restorable = before && !before.includes('class="loading"')
+      && !before.includes('id="route-error"') && beforeNodes.length;
+    if (restorable) {
+      view.innerHTML = note;
+      const noteEl = view.firstElementChild;
+      view.innerHTML = '';
+      if (noteEl) view.appendChild(noteEl);
+      beforeNodes.forEach(node => view.appendChild(node));
+    } else {
+      view.innerHTML = note;
+    }
+    const retry = $('#retry-route'); if (retry) retry.onclick = () => { $('#route-error')?.remove(); route(); };
+    const dismiss = $('#dismiss-error'); if (dismiss) dismiss.onclick = () => $('#route-error')?.remove();
   }
 }
 
@@ -215,7 +234,7 @@ async function renderAgent(id) {
   for (const p of pubs) if (p.state === 'ONLINE') pubByVersion[p.version_id] = p;
   view.innerHTML = pageHead(agent.name, '编辑草稿、发布不可变版本，并创建智能体服务。服务负责选择版本，不把服务挂在版本下面。',
       `<button class="btn" id="back-agents">返回列表</button><button class="btn" id="debug">调试</button><button class="btn primary" id="save">保存草稿</button>`) +
-    `<div class="tabs" id="agent-tabs"><button class="tab active" data-tab="basic">基础信息</button><button class="tab" data-tab="runtime">运行装配</button><button class="tab" data-tab="capabilities">能力绑定</button><button class="tab" data-tab="versions">版本与发布</button><button class="tab" data-tab="services">服务</button><button class="tab" data-tab="debug">调试</button></div>
+    `<div class="tabs" id="agent-tabs" role="tablist" aria-label="智能体编辑分区"><button class="tab active" role="tab" aria-selected="true" tabindex="0" data-tab="basic">基础信息</button><button class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="runtime">运行装配</button><button class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="capabilities">能力绑定</button><button class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="versions">版本与发布</button><button class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="services">服务</button><button class="tab" role="tab" aria-selected="false" tabindex="-1" data-tab="debug">调试</button></div>
      <div class="grid agentlayout" style="grid-template-columns:190px 1fr 300px">
       <div class="steps"><div class="step active" data-jump="sec-basic"><b>1</b><span>基础信息</span></div><div class="step" data-jump="sec-mode"><b>2</b><span>运行装配</span></div><div class="step" data-jump="sec-cap"><b>3</b><span>能力绑定</span></div><div class="step" data-jump="sec-model"><b>4</b><span>模型与策略</span></div><div class="step" data-jump="sec-versions"><b>5</b><span>版本与发布</span></div></div>
       <div class="grid" style="gap:16px">
@@ -254,12 +273,31 @@ async function renderAgent(id) {
     ['sec-basic','sec-mode','sec-cap','sec-model','sec-versions','sec-services'].forEach(k => {
       const el = document.getElementById(k); if (el) el.classList.toggle('hidden', !keys.includes(k));
     });
-    tabEls.forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    tabEls.forEach(b => {
+      const active = b.dataset.tab === name;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+      b.tabIndex = active ? 0 : -1;
+    });
     if (name === 'debug') toast('使用右上角“调试”创建调试会话');
     const baseHash = location.hash.split('?')[0];
     history.replaceState(null, '', baseHash + (name === 'basic' ? '' : '?tab=' + name));
   };
-  tabEls.forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  tabEls.forEach((b, i) => {
+    b.onclick = () => showTab(b.dataset.tab);
+    b.onkeydown = (e) => {
+      let next = null;
+      if (e.key === 'ArrowRight') next = tabEls[(i + 1) % tabEls.length];
+      else if (e.key === 'ArrowLeft') next = tabEls[(i - 1 + tabEls.length) % tabEls.length];
+      else if (e.key === 'Home') next = tabEls[0];
+      else if (e.key === 'End') next = tabEls[tabEls.length - 1];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+        showTab(next.dataset.tab);
+      }
+    };
+  });
   showTab(new URLSearchParams((location.hash.split('?')[1] || '')).get('tab') || 'basic');
   $$('[data-jump]').forEach(b => b.onclick = () => { const el = document.getElementById(b.dataset.jump); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); });
   $('#back-agents').onclick = () => nav('agents');
@@ -348,7 +386,7 @@ async function renderService(id) {
   view.innerHTML = pageHead(d.name, '服务拥有修订历史，引用智能体版本并提供稳定 Endpoint；不是版本的从属对象。',
     `<button class="btn" id="back-services">返回列表</button><button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本</button>`) +
     `<div class="stats"><div class="stat"><span>当前修订</span><b>r${d.generation}</b><small>绑定 v${current?.version_seq || '?'}</small></div>
-      <div class="stat"><span>调用入口</span><b class="small" style="font-size:13px">/v1/endpoints/${id.slice(0,8)}</b><small>稳定路径</small></div>
+      <div class="stat"><span>调用入口</span><b class="small" style="font-size:13px;word-break:break-all">/v1/endpoints/${id}</b><small>稳定路径</small></div>
       <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
       <div class="stat"><span>运行实例</span><b>0</b><small>当前无执行 · 空闲不等于故障</small></div></div>
      <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
@@ -390,7 +428,7 @@ async function renderSessions() {
   const items = sessions.items || [];
   view.innerHTML = pageHead('会话与执行', '按服务、客户应用、最终用户查看会话；执行证据、产物和取消操作在同一处完成。',
     '<input class="input" id="session-search" placeholder="搜索会话 / 最终用户" style="max-width:260px">') +
-    `<div class="card">${items.length ? `<table class="table"><thead><tr><th>会话</th><th>智能体 / 版本</th><th>范围</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody id="session-rows">${items.map(s => `<tr data-search="${esc((s.title||'')+' '+(s.end_user_id||'')+' '+s.id)}"><td><b>${esc(s.title || '会话 ' + s.id.slice(0,6))}</b><div class="tiny muted">${esc(s.id.slice(0,8))}</div></td><td>${esc(agents.byId[s.agent_id]?.name || '-')}<div class="tiny muted">v${s.version_id.slice(0,6)}</div></td><td>${s.application_id ? '客户应用' : '开发者'}<div class="tiny muted">${esc(s.end_user_id || '')}</div></td><td>${statusBadge(s.state)}</td><td>${new Date(s.created_at).toLocaleString()}</td><td><button class="btn small" data-session="${s.id}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有会话。从智能体调试或服务创建会话。')}</div>`;
+    `<div class="card">${items.length ? `<table class="table"><thead><tr><th>会话</th><th>智能体 / 版本</th><th>范围</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody id="session-rows">${items.map(s => `<tr data-search="${esc((s.title||'')+' '+(s.end_user_id||'')+' '+s.id)}"><td><b>${esc(s.title || '会话 ' + s.id.slice(0,6))}</b><div class="tiny muted">${esc(s.id.slice(0,8))}</div></td><td>${esc(agents.byId[s.agent_id]?.name || '-')}<div class="tiny muted">v${s.version_seq || '?'}</div></td><td>${s.application_id ? '客户应用' : '开发者'}<div class="tiny muted">${esc(s.end_user_id || '')}</div></td><td>${statusBadge(s.state)}</td><td>${new Date(s.created_at).toLocaleString()}</td><td><button class="btn small" data-session="${s.id}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有会话。从智能体调试或服务创建会话。')}</div>`;
   $('#session-search').oninput = e => { const q = e.target.value.toLowerCase(); $$('#session-rows tr').forEach(tr => tr.style.display = (tr.dataset.search || '').toLowerCase().includes(q) ? '' : 'none'); };
   $$('[data-session]').forEach(b => b.onclick = () => nav('sessions', b.dataset.session));
 }
