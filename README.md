@@ -6,7 +6,7 @@ AgentOne 面向企业与开发者提供 Agent 构建、接入、版本发布和�
 
 当前主线是 **四节点集群版**，不是原单机实验室。Kubernetes 1.32 编排 Container、CubeSandbox microVM 和 KubeVirt VM，持久文件、块和对象存储来自独立 cephadm 管理的 Ceph。
 
-Batch A 已交付主功能闭环；Batch B（客户应用/最终用户隔离、Memory/Skills/Knowledge/固定 MCP、BYO Container/代码/Browser 工具）已在单租户边界内完成；控制台产品化 P0–P3 已部署。当前线上镜像为 `agentone/phase1:batch-a-v32`。本仓库是源码/部署基线，不能仅凭文档宣称工作区与线上镜像逐字节一致。
+Batch A 已交付主功能闭环；Batch B（客户应用/最终用户隔离、Memory/Skills/Knowledge/固定 MCP、BYO Container/代码/Browser 工具）已在单租户边界内完成；控制台产品化 P0–P3 已部署。当前线上与预览镜像为 `agentone/phase1:batch-a-v41`（Tab 与生命周期管理统一发布，见 [v41 发布记录](docs/cluster/v41-Tab与生命周期统一部署-2026-11-23.md)）。本仓库是源码/部署基线，不能仅凭文档宣称工作区与线上镜像逐字节一致。
 
 - 产品和范围依据：[产品目标与功能基线](docs/cluster/AgentOne-产品目标与功能基线.md)。
 - 当前状态：[Batch B 实施报告](docs/cluster/BatchB-实施报告.md)、[控制台产品化计划](docs/cluster/控制台产品化-设计与实施计划-2026-11-21.md)、[Batch A 验收报告](docs/cluster/BatchA-验收报告.md)。

@@ -4,10 +4,14 @@ Uses the same PostgreSQL ledger as the task platform.  It deliberately keeps
 the legacy product semantics (immutable publication, session pinned to a
 version, owner isolation) while replacing SQLite/single-node state.
 """
+from contextlib import nullcontext
 import hashlib
 import json
 import secrets
 import uuid
+
+from .lifecycle import (LifecycleError as ProductError, lock_owner,
+                        require_active, validate_bindings)
 
 TERMINAL = ('SUCCEEDED', 'FAILED', 'CANCELLED')
 
@@ -264,9 +268,6 @@ def _sha(text):
     return hashlib.sha256((text or '').encode()).hexdigest()
 
 
-class ProductError(ValueError):
-    pass
-
 
 class ProductStore:
     def __init__(self, ledger):
@@ -349,6 +350,8 @@ class ProductStore:
                 raise ProductError('source exceeds 30KB')
         digest = _sha(source) if mode == MODE_BYO else None
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            validate_bindings(con, owner, capabilities)
             if not self._own_agent(con, owner, agent_id):
                 raise ProductError('agent not found')
             rows = con.run(
@@ -402,6 +405,9 @@ class ProductStore:
             raise ProductError('version quota exceeded')
         digest = _sha(source) if mode == MODE_BYO else None
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'agents', agent_id)
+            validate_bindings(con, owner, capabilities)
             if not self._own_agent(con, owner, agent_id):
                 raise ProductError('agent not found')
             con.run("SELECT pg_advisory_xact_lock(hashtext(:a))", a=agent_id)
@@ -457,6 +463,8 @@ class ProductStore:
     # ---------------------------------------------------------- publications
     def publish(self, owner, agent_id, version_id):
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'agents', agent_id)
             if not self._own_agent(con, owner, agent_id):
                 raise ProductError('agent not found')
             rows = con.run(
@@ -473,11 +481,13 @@ class ProductStore:
             con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
                     k="publication:%s:%s" % (agent_id, version_id))
             existing = con.run(
-                """SELECT id FROM agent_publications
+                """SELECT id,state FROM agent_publications
                     WHERE agent_id=:a AND owner_id=:o AND version_id=:v
-                      AND state='ONLINE' ORDER BY created_at LIMIT 1""",
+                      AND state IN ('ONLINE','OFFLINE') ORDER BY created_at LIMIT 1""",
                 a=agent_id, o=owner, v=version_id)
             if existing:
+                if existing[0][1] != 'ONLINE':
+                    raise ProductError('该版本已下线，请使用恢复操作')
                 return {'id': existing[0][0], 'version_id': version_id,
                         'idempotent': True}
             pid = _id()
@@ -511,6 +521,8 @@ class ProductStore:
             image_ref=draft.get('image_ref'),
             image_digest=draft.get('image_digest'))
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'agents', agent_id)
             pid = _id()
             con.run("""INSERT INTO agent_publications(id,agent_id,owner_id,version_id,state)
                        VALUES(:i,:a,:o,:v,'DEBUG')""",
@@ -531,6 +543,8 @@ class ProductStore:
     # ---------------------------------------------------------- deployments
     def deploy(self, owner, agent_id, publication_id, name):
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'agents', agent_id)
             rows = con.run(
                 """SELECT version_id FROM agent_publications
                     WHERE id=:p AND agent_id=:a AND owner_id=:o AND state='ONLINE'""",
@@ -562,13 +576,13 @@ class ProductStore:
                 rows = con.run(
                     """SELECT id,agent_id,name,publication_id,active_version_id,generation,
                               state,created_at,updated_at FROM agent_deployments
-                        WHERE owner_id=:o AND agent_id=:a ORDER BY created_at""",
+                        WHERE state!='DELETED' AND owner_id=:o AND agent_id=:a ORDER BY created_at""",
                     o=owner, a=agent_id)
             else:
                 rows = con.run(
                     """SELECT id,agent_id,name,publication_id,active_version_id,generation,
                               state,created_at,updated_at FROM agent_deployments
-                        WHERE owner_id=:o ORDER BY created_at""", o=owner)
+                        WHERE state!='DELETED' AND owner_id=:o ORDER BY created_at""", o=owner)
             return [{'id': r[0], 'agent_id': r[1], 'name': r[2],
                      'publication_id': r[3], 'active_version_id': r[4],
                      'generation': r[5], 'state': r[6], 'created_at': r[7],
@@ -623,6 +637,8 @@ class ProductStore:
     def switch_deployment(self, owner, deployment_id, publication_id,
                           actor_id=None, reason=''):
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'deployments', deployment_id)
             rows = con.run(
                 """SELECT d.generation,p.version_id,d.agent_id
                      FROM agent_deployments d
@@ -635,6 +651,7 @@ class ProductStore:
             if not rows:
                 raise ProductError('online publication not found for this deployment')
             generation, vid, _agent = rows[0]
+            require_active(con, owner, 'agents', _agent)
             previous = con.run(
                 """SELECT id FROM agent_service_revisions
                     WHERE deployment_id=:d ORDER BY generation DESC LIMIT 1""",
@@ -672,7 +689,7 @@ class ProductStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,name,state,created_at FROM customer_applications
-                    WHERE owner_id=:o ORDER BY created_at""", o=owner)
+                    WHERE owner_id=:o AND state!='DELETED' ORDER BY created_at""", o=owner)
             return [{'id': r[0], 'name': r[1], 'state': r[2],
                      'created_at': r[3]} for r in rows]
 
@@ -694,6 +711,8 @@ class ProductStore:
         cid = _id()
         ttl = int(ttl_seconds or 0)
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'applications', application_id)
             con.run(
                 """INSERT INTO application_credentials(id,application_id,label,
                        token_hash,expires_at)
@@ -729,6 +748,8 @@ class ProductStore:
         if not self.get_application(owner, application_id):
             raise ProductError('application not found')
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'applications', application_id)
             dep = con.run(
                 """SELECT 1 FROM agent_deployments
                     WHERE id=:d AND owner_id=:o AND state='ACTIVE'""",
@@ -791,11 +812,16 @@ class ProductStore:
     def create_session(self, owner, deployment_id, title='',
                        application_id=None, end_user_id=None):
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'deployments', deployment_id)
+            if application_id:
+                require_active(con, owner, 'applications', application_id)
             rows = con.run(
                 """SELECT agent_id,active_version_id,state FROM agent_deployments
                     WHERE id=:d AND owner_id=:o""", d=deployment_id, o=owner)
             if not rows or rows[0][2] != 'ACTIVE':
                 raise ProductError('deployment is not active')
+            require_active(con, owner, 'agents', rows[0][0])
             if application_id:
                 bound = con.run(
                     """SELECT 1 FROM application_deployments
@@ -803,7 +829,7 @@ class ProductStore:
                     a=application_id, d=deployment_id)
                 if not bound:
                     raise ProductError('deployment is not bound to the application')
-            if not self.check_quota(owner, 'sessions_per_agent', agent_id=rows[0][0]):
+            if not self.check_quota(owner, 'sessions_per_agent', connection=con, agent_id=rows[0][0]):
                 raise ProductError('session quota exceeded')
             sid = _id()
             con.run(
@@ -903,6 +929,10 @@ class ProductStore:
 
     def close_session(self, owner, session_id):
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            if con.run("""SELECT 1 FROM agent_turns WHERE session_id=:s AND owner_id=:o
+                AND state IN ('QUEUED','RUNNING','RECOVERING') LIMIT 1""", s=session_id, o=owner):
+                raise ProductError('还有活动轮次，请先取消或等待完成后关闭会话')
             rows = con.run(
                 """UPDATE agent_sessions SET state='CLOSED',closed_at=now()
                     WHERE id=:i AND owner_id=:o AND state='ACTIVE' RETURNING id""",
@@ -921,6 +951,15 @@ class ProductStore:
     # ---------------------------------------------------------------- turns
     def create_turn(self, owner, session_id, input_text):
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            parent = con.run('''SELECT s.agent_id,s.deployment_id,s.application_id,d.state
+                FROM agent_sessions s JOIN agent_deployments d ON d.id=s.deployment_id
+                WHERE s.id=:i AND s.owner_id=:o''', i=session_id, o=owner)
+            if not parent or parent[0][3] not in ('ACTIVE', 'DEBUG'):
+                raise ProductError('服务已下线，不能继续提交轮次')
+            require_active(con, owner, 'agents', parent[0][0])
+            if parent[0][2]:
+                require_active(con, owner, 'applications', parent[0][2])
             rows = con.run(
                 """SELECT state,application_id,end_user_id FROM agent_sessions
                     WHERE id=:i AND owner_id=:o""",
@@ -1309,12 +1348,12 @@ class ProductStore:
                     for r in rows]
 
     # -------------------------------------------------------------- quotas
-    def check_quota(self, owner, key, increment=1, **ctx):
+    def check_quota(self, owner, key, increment=1, connection=None, **ctx):
         limits = {'agents': 20, 'versions_per_agent': 20, 'sessions_per_agent': 50,
                   'turns_per_session': 100, 'files_per_session': 64,
                   'session_bytes': 8388608,
                   'application_turns_per_minute': 60}
-        with self.ledger._tx() as con:
+        with (nullcontext(connection) if connection is not None else self.ledger._tx()) as con:
             if key == 'agents':
                 rows = con.run("SELECT count(*) FROM platform_agents WHERE user_id=:o AND deleted_at IS NULL", o=owner)
             elif key == 'versions_per_agent':

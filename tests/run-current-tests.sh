@@ -16,7 +16,7 @@ case "$mode" in
       tests/test_api_data_scope.py tests/test_batch_a_validation.py
       tests/test_egress_proxy.py tests/test_netd_boundaries.py
       tests/test_vpc_vm_identity.py tests/test_workload_credentials.py
-      tests/test_task_ledger.py tests/test_phase1_recovery.py
+      tests/test_task_ledger.py tests/test_phase1_recovery.py tests/test_cluster_resource_lifecycle.py
     )
     ;;
   postgres)
@@ -26,8 +26,8 @@ case "$mode" in
     fi
     # Each suite also queries current_database() and enforces *_test in code.
     selected=(
-      tests/test_task_ledger.py tests/test_phase1_recovery.py
-      tests/test_vpc_lifecycle.py tests/test_batch_a_product.py
+      tests/test_task_ledger.py tests/test_phase1_recovery.py tests/test_cluster_resource_lifecycle.py
+      tests/test_vpc_lifecycle.py tests/test_batch_a_product.py tests/test_batch_c_capabilities.py
     )
     ;;
   *)

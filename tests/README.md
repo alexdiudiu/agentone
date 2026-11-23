@@ -17,6 +17,12 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
 各用例在修改前查询实际库名并验证 `_test` 后缀；不要绕过该保护。
 控制节点另可运行 `bash tests/run_batch_a_pg_tests.sh`，它仅运行 Batch A 产品组，不能代替全部数据库组。
 
+## 资源生命周期补齐
+
+- `test_cluster_resource_lifecycle.py`：本地 API 认证/owner/旧 DELETE 入口守卫与事务失败边界；独立 PostgreSQL 部分覆盖下线/恢复、应用撤销、引用保护、固定能力保留、资源释放守卫与会话关闭。两部分分别随 local/postgres 分组运行。DSN 未配置的跳过不算数据库验证。
+- PostgreSQL 组同时包含本次涉及的 `test_batch_c_capabilities.py`。知识删除改为先下线并检查引用。
+- `resource_lifecycle_ui_accept.cjs`：本地真实浏览器、完全拦截的模拟 API；验证弹窗取消不写入、各类资源操作、引用拒绝提示、应用停用控件、关闭会话及窄屏。使用现有 Playwright 模块，可通过 `PLAYWRIGHT_MODULE`、`PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定本机安装。运行 `node tests/resource_lifecycle_ui_accept.cjs`，输出在 `output/playwright/resource-lifecycle-20261123/`，不连接集群。
+
 ## 现场端到端与浏览器
 
 这些脚本会创建任务、用户、网络、资源，部分会暂停节点组件，不能作为本地单测自动执行：

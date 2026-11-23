@@ -105,28 +105,29 @@ class PlatformStore:
     def list_agents(self, user_id):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,name,runtime_kind,spec,created_at
+                """SELECT id,name,runtime_kind,spec,created_at,
+                          COALESCE(spec->>'_lifecycle_state','ACTIVE')
                      FROM platform_agents
                     WHERE user_id=:u AND deleted_at IS NULL
                  ORDER BY created_at""", u=user_id,
             )
             return [
                 {"id": r[0], "name": r[1], "runtime_kind": r[2],
-                 "spec": r[3], "created_at": r[4]}
+                 "spec": r[3], "created_at": r[4], "state": r[5]}
                 for r in rows
             ]
 
     def get_agent(self, user_id, agent_id):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,name,runtime_kind,spec FROM platform_agents
+                """SELECT id,name,runtime_kind,spec,COALESCE(spec->>'_lifecycle_state','ACTIVE') FROM platform_agents
                     WHERE id=:a AND user_id=:u AND deleted_at IS NULL""",
                 a=agent_id, u=user_id,
             )
             if not rows:
                 return None
             return {"id": rows[0][0], "name": rows[0][1],
-                    "runtime_kind": rows[0][2], "spec": rows[0][3]}
+                    "runtime_kind": rows[0][2], "spec": rows[0][3], "state": rows[0][4]}
 
     # -------------------------------------------------------------- templates
     def create_template(self, user_id, name, runtime_kind, ref):
@@ -163,10 +164,6 @@ class PlatformStore:
             return bool(rows)
 
     def delete_agent(self, user_id, agent_id):
-        with self.ledger._tx() as con:
-            rows = con.run(
-                """UPDATE platform_agents SET deleted_at=now()
-                    WHERE id=:a AND user_id=:u AND deleted_at IS NULL
-                RETURNING id""", a=agent_id, u=user_id,
-            )
-            return bool(rows)
+        from .lifecycle import LifecycleStore
+        LifecycleStore(self.ledger).transition(user_id, 'agents', agent_id, 'delete', user_id)
+        return True

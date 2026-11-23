@@ -40,6 +40,7 @@ class CapabilityTests(unittest.TestCase):
                 con.run("DELETE FROM skill_versions WHERE skill_id IN "
                         "(SELECT id FROM skills WHERE owner_id=:o)", o=owner)
                 con.run("DELETE FROM skills WHERE owner_id=:o", o=owner)
+                con.run("DELETE FROM audit_events WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM platform_users WHERE id=:o", o=owner)
 
     def _user(self, prefix):
@@ -110,6 +111,10 @@ class CapabilityTests(unittest.TestCase):
             self.owner, caps["knowledge_version_ids"], "private",
             "another-app", "alice")
         self.assertEqual(cross, [])
+        from agentone.lifecycle import LifecycleStore
+        from agentone.product import ProductStore
+        ProductStore(self.db).init()
+        LifecycleStore(self.db).transition(self.owner, 'knowledge', private['id'], 'offline', self.owner)
         self.assertTrue(self.caps.delete_document(self.owner, private["id"]))
         self.assertEqual(self.caps.search_knowledge(
             self.owner, caps["knowledge_version_ids"], "private",

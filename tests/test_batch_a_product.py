@@ -86,7 +86,7 @@ class BatchAProductTests(unittest.TestCase):
 
         v2, p2 = self._published(prompt="analyze v2")
         self.assertEqual(self.product.switch_deployment(
-            self.owner, dep["id"], p2["id"]), v2["id"])
+            self.owner, dep["id"], p2["id"])["version_id"], v2["id"])
         second = self.product.create_session(self.owner, dep["id"], "second")
         self.assertEqual(second["version_id"], v2["id"])
         self.assertEqual(self.product.get_session(

@@ -16,6 +16,7 @@ from . import workload_token
 from .files import FileWorkspace
 from . import model as model_client
 from .model import ModelError
+from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
 from .product import ProductStore, ProductError
 from .runtime import get_runtime
 from .storage import S3
@@ -98,7 +99,6 @@ async function createAgent(){
   if(body.runtime_kind!=='container'&&$('atemplate').value) body.spec.template=$('atemplate').value;
   try{await api('/api/agents',{method:'POST',body:JSON.stringify(body)}); await refresh();}catch(e){$('out').textContent=e.message}
 }
-async function delAgent(id){if(!confirm('删除该 Agent？'))return;try{await api('/api/agents/'+id,{method:'DELETE'});await refresh()}catch(e){$('out').textContent=e.message}}
 async function submitTask(){
   try{const d=await api('/api/agents/'+$('agent').value+'/tasks',{method:'POST',body:JSON.stringify({command:$('cmd').value})});
     $('out').textContent='已提交任务 '+d.id; await refresh();}catch(e){$('out').textContent=e.message}
@@ -114,7 +114,7 @@ async function refresh(){
   if(!TOKEN) return;
   try{
     const a=await api('/api/agents'), t=await api('/api/tasks');
-    $('agents').innerHTML=a.items.map(x=>`<tr><td>${h(x.name)}</td><td>${h(x.runtime_kind)}</td><td><code>${h(x.id)}</code></td><td><button onclick="delAgent('${x.id}')">删除</button></td></tr>`).join('');
+    $('agents').innerHTML=a.items.map(x=>`<tr><td>${h(x.name)}</td><td>${h(x.runtime_kind)}</td><td><code>${h(x.id)}</code></td><td><a href="/next/#/agents/${x.id}">管理生命周期</a></td></tr>`).join('');
     $('agent').innerHTML=a.items.map(x=>`<option value="${x.id}">${h(x.name)} (${h(x.runtime_kind)})</option>`).join('');
     $('tasks').innerHTML=t.items.map(x=>`<tr><td><code>${h(x.id.slice(0,8))}</code></td><td>${h(x.agent_id||'')}</td><td><span class="pill">${h(x.state)}</span></td><td>${h(x.runtime_kind||'')}</td><td>${x.exit_code==null?'':('exit '+x.exit_code)}</td><td><button onclick="showTask('${x.id}')">详情</button> <button onclick="showLogs('${x.id}')">输出</button> ${x.state==='RUNNING'||x.state==='QUEUED'?`<button onclick="cancelTask('${x.id}')">取消</button>`:''}</td></tr>`).join('');
   }catch(e){}
@@ -716,6 +716,20 @@ class Handler(BaseHTTPRequestHandler):
             raise ProductError("version missing")
         return job, turn, session, version
 
+    def _enqueue_scoped_tool(self, principal, kind, payload):
+        # Deletion and tool admission use the same owner lock. Recheck the parent
+        # after acquiring it, so stale workload requests cannot enqueue after deletion.
+        with self.ledger._tx() as con:
+            lock_owner(con, principal['tenant'])
+            job, turn, session, version = self._job_context(principal)
+            if session['state'] != 'ACTIVE':
+                raise ProductError('会话已关闭，不能提交工具任务')
+            payload.update(agent_id=session['agent_id'], session_id=session['id'],
+                           deployment_id=session['deployment_id'], parent_job_id=job,
+                           application_id=session.get('application_id'),
+                           end_user_id=session.get('end_user_id'))
+            return self.ledger.enqueue(kind, payload, tenant=principal['tenant'])
+
     def _upload_completion_files(self, turn, session, files):
         if not isinstance(files, dict) or len(files) > 64:
             raise ProductError("invalid workspace commit")
@@ -1080,7 +1094,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"source": code})
         if self.path == "/api/agents":
             items = [{"id": a["id"], "name": a["name"],
-                      "runtime_kind": a["runtime_kind"], "spec": a["spec"]}
+                      "runtime_kind": a["runtime_kind"], "spec": a["spec"],
+                      "state": a["state"]}
                      for a in self.store.list_agents(user["id"])]
             return self._send(200, {"items": items})
         if self.path == "/api/tasks":
@@ -1176,13 +1191,10 @@ class Handler(BaseHTTPRequestHandler):
             code = str(body.get("code") or "")
             if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
                 return self._send(400, {"error": "code required and bounded"})
-            job_id = self.ledger.enqueue(
-                "code_tool",
-                _code_tool_payload(
-                    code, agent_id=principal.get("agent"),
-                    application_id=principal["payload"].get("app"),
-                    end_user_id=principal["payload"].get("eu")),
-                tenant=principal["tenant"])
+            try:
+                job_id = self._enqueue_scoped_tool(principal, 'code_tool', _code_tool_payload(code))
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
             self.product.audit(principal["tenant"], "workload", "tool.code.run",
                                "job:" + job_id, {"agent": principal.get("agent")},
                                application_id=principal["payload"].get("app"),
@@ -1214,8 +1226,10 @@ class Handler(BaseHTTPRequestHandler):
                     end_user_id=principal["payload"].get("eu"))
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
-            job_id = self.ledger.enqueue(
-                "browser_tool", payload, tenant=principal["tenant"])
+            try:
+                job_id = self._enqueue_scoped_tool(principal, 'browser_tool', payload)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
             self.product.audit(principal["tenant"], "workload", "tool.browser.run",
                                "job:" + job_id, {"agent": principal.get("agent"),
                                                  "action": action},
@@ -1388,6 +1402,27 @@ class Handler(BaseHTTPRequestHandler):
         user = self._user()
         if user is None:
             return self._send(401, {"error": "unauthorized"})
+
+        match = re.match(r"^/api/sessions/([0-9a-f-]+)/close$", self.path)
+        if match:
+            try:
+                if not self.product.close_session(user["id"], match.group(1)):
+                    return self._send(404, {"error": "会话不存在或已关闭"})
+                self.product.audit(user["id"], user["username"], 'session.close', 'session:' + match.group(1))
+                return self._send(200, {"state": "CLOSED"})
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+
+        match = re.match(r"^/api/(agents|deployments|applications|skills|knowledge|publications)/([0-9a-f-]+)/lifecycle$", self.path)
+        if match:
+            try:
+                body = self._body()
+                result = LifecycleStore(self.ledger).transition(
+                    user["id"], match.group(1), match.group(2),
+                    str(body.get("action") or ""), user["username"])
+                return self._send(200, result)
+            except LifecycleError as exc:
+                return self._send(409, {"error": str(exc)})
 
         if self.path == "/api/tools/code":
             body = self._body()
@@ -1763,6 +1798,8 @@ class Handler(BaseHTTPRequestHandler):
             spec = body.get("spec") or {}
             if not isinstance(spec, dict):
                 return self._send(400, {"error": "spec must be an object"})
+            if "_lifecycle_state" in spec:
+                return self._send(400, {"error": "生命周期状态请通过专用操作设置"})
             vpc_id = body.get("vpc_id")
             if vpc_id:
                 vpc = self.vpcs.get(user["id"], str(vpc_id))
@@ -1805,11 +1842,17 @@ class Handler(BaseHTTPRequestHandler):
                 payload["template"] = spec["template"]
             if spec.get("vpc_id"):
                 payload["vpc_id"] = spec["vpc_id"]
-            job_id = self.ledger.enqueue(
-                "task", payload,
-                idempotency_key=self.headers.get("Idempotency-Key"),
-                tenant=user["id"],
-            )
+            try:
+                with self.ledger._tx() as con:
+                    lock_owner(con, user["id"])
+                    require_active(con, user["id"], 'agents', agent['id'])
+                    job_id = self.ledger.enqueue(
+                        "task", payload,
+                        idempotency_key=self.headers.get("Idempotency-Key"),
+                        tenant=user["id"],
+                    )
+            except LifecycleError as exc:
+                return self._send(409, {"error": str(exc)})
             return self._send(201, {"id": job_id})
 
         match = re.match(r"^/api/vpcs/([0-9a-f-]+)/grants$", self.path)
@@ -1884,13 +1927,14 @@ class Handler(BaseHTTPRequestHandler):
                 if principal["kind"] == "user" else None)
         if user is None:
             return self._send(403, {"error": "workload credential cannot use this API"})
-        match = re.match(r"^/api/knowledge/([0-9a-f-]+)$", self.path)
+        match = re.match(r"^/api/(agents|deployments|applications|skills|knowledge)/([0-9a-f-]+)$", self.path)
         if match:
-            if not self.capabilities.delete_document(user["id"], match.group(1)):
-                return self._send(404, {"error": "document not found"})
-            self.product.audit(user["id"], user["username"], "knowledge.delete",
-                               "knowledge:" + match.group(1))
-            return self._send(200, {"deleted": True})
+            try:
+                result = LifecycleStore(self.ledger).transition(
+                    user["id"], match.group(1), match.group(2), 'delete', user["username"])
+                return self._send(200, result)
+            except LifecycleError as exc:
+                return self._send(409, {"error": str(exc)})
         match = re.match(r"^/api/applications/([0-9a-f-]+)/credentials/([0-9a-f-]+)$", self.path)
         if match:
             try:
@@ -1934,8 +1978,11 @@ class Handler(BaseHTTPRequestHandler):
                                             error="session closed"):
                     if turn.get("job_id"):
                         self.product.update_execution(turn["job_id"], state="CANCELLED")
-            if not self.product.close_session(user["id"], session["id"]):
-                return self._send(404, {"error": "session not found or already closed"})
+            try:
+                if not self.product.close_session(user["id"], session["id"]):
+                    return self._send(404, {"error": "session not found or already closed"})
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
             self.product.audit(user["id"], user["username"], "session.close",
                                "session:" + session["id"])
             return self._send(200, {"state": "CLOSED"})
@@ -1968,11 +2015,6 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             if not self.store.delete_template(user["id"], match.group(1)):
                 return self._send(404, {"error": "template not found"})
-            return self._send(200, {"deleted": True})
-        match = re.match(r"^/api/agents/([0-9a-f-]+)$", self.path)
-        if match:
-            if not self.store.delete_agent(user["id"], match.group(1)):
-                return self._send(404, {"error": "agent not found"})
             return self._send(200, {"deleted": True})
         return self._send(404, {"error": "not found"})
 

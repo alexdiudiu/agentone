@@ -149,6 +149,8 @@ class CapabilityStore:
     # ------------------------------------------------------------- skills
     def create_skill(self, owner, name, content):
         name = str(name or '').strip()
+        if name.startswith('__deleted_skill__:'):
+            raise CapabilityError('该名称前缀为系统保留')
         if not name or len(name.encode()) > 120:
             raise CapabilityError('skill name required (<=120 bytes)')
         if not isinstance(content, str) or not content.strip():
@@ -167,7 +169,7 @@ class CapabilityStore:
     def list_skills(self, owner):
         with self.ledger._tx() as con:
             rows = con.run("""SELECT id,name,revision,state,updated_at
-                              FROM skills WHERE owner_id=:o ORDER BY name""",
+                              FROM skills WHERE owner_id=:o AND state!='DELETED' ORDER BY name""",
                            o=owner)
             return [{'id': r[0], 'name': r[1], 'revision': r[2],
                      'state': r[3], 'updated_at': r[4]} for r in rows]
@@ -178,6 +180,8 @@ class CapabilityStore:
         if len(content.encode()) > 30000:
             raise CapabilityError('skill content too large')
         with self.ledger._tx() as con:
+            from .lifecycle import lock_owner
+            lock_owner(con, owner)
             rows = con.run("""UPDATE skills SET content=:c,revision=revision+1,
                               updated_at=now()
                               WHERE id=:i AND owner_id=:o AND revision=:r
@@ -190,6 +194,8 @@ class CapabilityStore:
 
     def publish_skill(self, owner, skill_id):
         with self.ledger._tx() as con:
+            from .lifecycle import lock_owner
+            lock_owner(con, owner)
             rows = con.run("""SELECT content,revision FROM skills
                               WHERE id=:i AND owner_id=:o AND state='ACTIVE'""",
                            i=skill_id, o=owner)
@@ -225,7 +231,7 @@ class CapabilityStore:
     def skill_version(self, owner, version_id):
         with self.ledger._tx() as con:
             rows = con.run("""SELECT v.id,v.skill_id,s.name,v.seq,v.content,
-                                     v.content_sha256,v.state
+                                     v.content_sha256,v.state,s.state
                               FROM skill_versions v JOIN skills s ON s.id=v.skill_id
                               WHERE v.id=:i AND s.owner_id=:o""",
                            i=version_id, o=owner)
@@ -233,7 +239,8 @@ class CapabilityStore:
                 return None
             r = rows[0]
             return {'id': r[0], 'skill_id': r[1], 'name': r[2], 'seq': r[3],
-                    'content': r[4], 'content_sha256': r[5], 'state': r[6]}
+                    'content': r[4], 'content_sha256': r[5], 'state': r[6],
+                    'binding_state': r[7]}
 
     # ---------------------------------------------------------- knowledge
     def create_document(self, owner, title, content, application_id=None,
@@ -263,7 +270,7 @@ class CapabilityStore:
         with self.ledger._tx() as con:
             rows = con.run("""SELECT id,title,application_id,end_user_id,revision,
                                      state,updated_at FROM knowledge_documents
-                              WHERE owner_id=:o ORDER BY updated_at DESC""",
+                              WHERE owner_id=:o AND state!='DELETED' ORDER BY updated_at DESC""",
                            o=owner)
             return [{'id': r[0], 'title': r[1], 'application_id': r[2],
                      'end_user_id': r[3], 'revision': r[4], 'state': r[5],
@@ -275,6 +282,8 @@ class CapabilityStore:
         if len(content.encode()) > 200000:
             raise CapabilityError('document content too large')
         with self.ledger._tx() as con:
+            from .lifecycle import lock_owner
+            lock_owner(con, owner)
             rows = con.run("""UPDATE knowledge_documents SET content=:c,
                        revision=revision+1,updated_at=now()
                        WHERE id=:i AND owner_id=:o AND revision=:r
@@ -295,16 +304,12 @@ class CapabilityStore:
                     'seq': seq}
 
     def delete_document(self, owner, document_id):
-        with self.ledger._tx() as con:
-            rows = con.run("""UPDATE knowledge_documents SET state='DELETED',
-                       content='',updated_at=now()
-                       WHERE id=:i AND owner_id=:o AND state='ACTIVE'
-                       RETURNING id""", i=document_id, o=owner)
-            if not rows:
-                return False
-            con.run("""UPDATE knowledge_versions SET state='DELETED',content=''
-                       WHERE document_id=:d""", d=document_id)
-            return True
+        from .lifecycle import LifecycleStore, LifecycleError
+        try:
+            LifecycleStore(self.ledger).transition(owner, 'knowledge', document_id, 'delete', owner)
+        except LifecycleError as exc:
+            raise CapabilityError(str(exc)) from exc
+        return True
 
     def list_knowledge_versions(self, owner, document_id):
         with self.ledger._tx() as con:
@@ -320,7 +325,7 @@ class CapabilityStore:
         with self.ledger._tx() as con:
             rows = con.run("""SELECT v.id,v.document_id,d.title,v.seq,v.content,
                                      v.content_sha256,v.state,d.application_id,
-                                     d.end_user_id
+                                     d.end_user_id,d.state
                               FROM knowledge_versions v
                               JOIN knowledge_documents d ON d.id=v.document_id
                               WHERE v.id=:i AND d.owner_id=:o""",
@@ -330,7 +335,7 @@ class CapabilityStore:
             r = rows[0]
             return {'id': r[0], 'document_id': r[1], 'title': r[2], 'seq': r[3],
                     'content': r[4], 'content_sha256': r[5], 'state': r[6],
-                    'application_id': r[7], 'end_user_id': r[8]}
+                    'application_id': r[7], 'end_user_id': r[8], 'binding_state': r[9]}
 
     def search_knowledge(self, owner, version_ids, query, application_id=None,
                          end_user_id=None):
@@ -342,7 +347,7 @@ class CapabilityStore:
                               FROM knowledge_versions v
                               JOIN knowledge_documents d ON d.id=v.document_id
                               WHERE d.owner_id=:o AND v.state='ACTIVE'
-                                AND d.state='ACTIVE'
+                                AND d.state!='DELETED'
                                 AND v.id = ANY(:ids)""",
                            o=owner, ids=list(version_ids))
         terms = [term for term in re.split(r'\s+', str(query).casefold())
@@ -542,7 +547,7 @@ class CapabilityStore:
         skills = []
         for vid in raw.get('skill_version_ids') or []:
             version = self.skill_version(owner, str(vid))
-            if not version or version['state'] != 'ACTIVE':
+            if not version or (version['state'] != 'ACTIVE' or version['binding_state'] != 'ACTIVE'):
                 raise CapabilityError('skill version not found or revoked')
             if version['id'] not in skills:
                 skills.append(version['id'])
@@ -551,7 +556,7 @@ class CapabilityStore:
         knowledge = []
         for vid in raw.get('knowledge_version_ids') or []:
             version = self.knowledge_version(owner, str(vid))
-            if not version or version['state'] != 'ACTIVE':
+            if not version or (version['state'] != 'ACTIVE' or version['binding_state'] != 'ACTIVE'):
                 raise CapabilityError('knowledge version not found or deleted')
             if version['id'] not in knowledge:
                 knowledge.append(version['id'])

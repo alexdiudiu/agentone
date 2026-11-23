@@ -122,3 +122,32 @@ footer.mockfoot{max-width:1240px;margin:0 auto;padding:0 30px 28px;color:#98a2b3
   .table{max-width:100%}
   .codebox{font-size:11px}
 }
+
+/* Agent editor: one navigation level and one consistent content column. */
+#agent-tabs{gap:6px;margin:0 0 20px;padding:0 4px;overflow-x:auto;white-space:nowrap;scrollbar-width:thin}
+#agent-tabs .tab{flex:none;padding:14px 18px;transition:background .15s,color .15s}
+#agent-tabs .tab:hover{background:#fff;color:var(--ink)}
+#agent-tabs .tab.active{background:#fff;border-radius:8px 8px 0 0}
+#agent-tabs .tab:focus-visible,.agent-panel:focus-visible{outline:2px solid var(--teal);outline-offset:-3px}
+.agent-editor,.agent-panel{min-width:0}
+.agent-panel:not([hidden]){display:grid;gap:16px}
+.agent-panel[hidden]{display:none}
+.agent-panel .card{padding:24px;min-width:0}
+.agent-panel .cap{display:grid;grid-template-columns:minmax(180px,1fr) minmax(260px,1fr);gap:24px;padding:18px 0;align-items:start}
+.agent-panel .cap .select{max-width:none!important;min-height:108px}
+.agent-panel .cap .row{justify-content:flex-start}
+.agent-panel .textarea{min-height:260px;line-height:1.7}
+.agent-panel .table .btn{white-space:nowrap}
+@media(max-width:640px){
+ #agent-tabs{gap:0}#agent-tabs .tab{padding:12px}
+ .agent-panel .card{padding:16px}
+ .agent-panel .cap{grid-template-columns:minmax(0,1fr);gap:12px}
+ .agent-panel .formgrid{grid-template-columns:minmax(0,1fr)}
+}
+
+@media(max-width:640px){
+ .agent-editor-head .actions{width:100%}
+ .agent-editor-head .actions .btn{white-space:nowrap;justify-content:center;padding:9px 10px}
+}
+
+.btn:disabled{opacity:.5;cursor:not-allowed}
