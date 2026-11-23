@@ -90,7 +90,8 @@ async function route() {
     else if (r === 'admin') await renderAdmin();
     else await renderOverview();
   } catch (e) {
-    view.innerHTML = `<div class="card"><div class="notice warn">加载失败：${esc(e.message)}</div></div>`;
+    view.innerHTML = `<div class="card"><div class="notice warn">加载失败：${esc(e.message)}</div><button class="btn" style="margin-top:10px" id="retry-route">重试</button></div>`;
+    const retry = $('#retry-route'); if (retry) retry.onclick = () => route();
   }
 }
 
@@ -197,41 +198,45 @@ async function renderAgent(id) {
   const mcp = caps.mcp || {};
   const skillIds = caps.skill_version_ids || [];
   const knIds = caps.knowledge_version_ids || [];
-  const latest = versions.length ? versions[versions.length - 1] : null;
+  const liveVersions = versions.filter(v => !v.debug);
+  const latest = liveVersions.length ? liveVersions[liveVersions.length - 1] : null;
+  const pubByVersion = {};
+  for (const p of pubs) if (p.state === 'ONLINE') pubByVersion[p.version_id] = p;
   view.innerHTML = pageHead(agent.name, '编辑草稿、发布不可变版本，并创建智能体服务。服务负责选择版本，不把服务挂在版本下面。',
       `<button class="btn" id="back-agents">返回列表</button><button class="btn" id="debug">调试</button><button class="btn primary" id="save">保存草稿</button>`) +
-    `<div class="tabs"><button class="tab active">版本与配置</button><button class="tab" disabled>服务</button><button class="tab" disabled>调用</button></div>
+    `<div class="tabs"><button class="tab active" data-jump="sec-basic">版本与配置</button><button class="tab" data-jump="sec-versions">版本与发布</button><button class="tab" id="tab-debug">调试</button><button class="tab" data-jump="sec-services">服务</button></div>
      <div class="grid agentlayout" style="grid-template-columns:190px 1fr 300px">
-      <div class="steps"><div class="step active"><b>1</b><span>基础信息</span></div><div class="step"><b>2</b><span>运行装配</span></div><div class="step"><b>3</b><span>能力绑定</span></div><div class="step"><b>4</b><span>模型与策略</span></div><div class="step"><b>5</b><span>版本与发布</span></div></div>
+      <div class="steps"><div class="step active" data-jump="sec-basic"><b>1</b><span>基础信息</span></div><div class="step" data-jump="sec-mode"><b>2</b><span>运行装配</span></div><div class="step" data-jump="sec-cap"><b>3</b><span>能力绑定</span></div><div class="step" data-jump="sec-model"><b>4</b><span>模型与策略</span></div><div class="step" data-jump="sec-versions"><b>5</b><span>版本与发布</span></div></div>
       <div class="grid" style="gap:16px">
-        <div class="card"><h2>基础信息</h2><div class="formgrid">
+        <div class="card" id="sec-basic"><h2>基础信息</h2><div class="formgrid">
           <div class="field"><label>名称</label><input class="input" value="${esc(agent.name)}" readonly></div>
           <div class="field"><label>运行实例类型</label><select class="select" id="runtime"><option value="container" ${agent.runtime_kind==='container'?'selected':''}>Container</option><option value="cube" ${agent.runtime_kind==='cube'?'selected':''}>microVM</option><option value="vm" ${agent.runtime_kind==='vm'?'selected':''}>VM</option></select><div class="hint">实例按执行创建，不是常驻副本。</div></div>
           <div class="field"><label>接入方式</label><select class="select" id="mode"><option value="configured" ${draft.mode==='configured'?'selected':''}>Managed 标准 Loop</option><option value="byo" ${draft.mode==='byo'?'selected':''}>BYO 单文件 Python</option><option value="byo_image" ${draft.mode==='byo_image'?'selected':''}>BYO 固定镜像</option></select></div>
         </div></div>
-        <div class="card" id="mode-box"><h2>指令与代码</h2>
+        <div class="card" id="sec-mode"><h2>指令与代码</h2>
           <div id="configured-box" class="${draft.mode==='byo'||draft.mode==='byo_image'?'hidden':''}"><div class="field"><label>系统指令</label><textarea class="textarea" id="system">${esc(draft.system_prompt || '')}</textarea></div></div>
           <div id="byo-box" class="${draft.mode==='byo'?'':'hidden'}"><div class="field"><label>Python 单文件（实现 execute(context, call)）</label><textarea class="textarea" id="source">${esc(draft.source || '')}</textarea></div></div>
           <div id="image-box" class="${draft.mode==='byo_image'?'':'hidden'}"><div class="formgrid"><div class="field"><label>镜像引用</label><input class="input" id="image-ref" value="${esc(draft.image_ref || '')}" placeholder="allowlist 中的固定镜像"></div><div class="field"><label>镜像 digest</label><input class="input" id="image-digest" value="${esc(draft.image_digest || '')}" placeholder="sha256:..."></div></div><div class="hint">固定镜像 + digest；不接受任意地址。</div></div>
         </div>
-        <div class="card"><h2>能力绑定</h2>
+        <div class="card" id="sec-cap"><h2>能力绑定</h2>
           <div class="cap"><div><b>Memory</b><span>会话与长期记忆；按应用/最终用户隔离</span></div><div class="row"><label class="chip"><input type="checkbox" id="mem-session" ${memory.session?'checked':''}> 会话</label><label class="chip"><input type="checkbox" id="mem-long" ${memory.long_term?'checked':''}> 长期</label></div></div>
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>固定 MCP</b><span>只读工具</span></div><div class="row">${(options.mcp.tools || []).map(t => `<label class="chip"><input type="checkbox" class="mcp-tool" value="${esc(t)}" ${((mcp.tools||[]).includes(t))?'checked':''}> ${esc(t)}</label>`).join('') || '<span class="small muted">未发现固定 MCP 工具</span>'}</div></div>
           <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
         </div>
-        <div class="card"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
+        <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
       </div>
       <div class="grid" style="gap:16px;align-content:start">
-        <div class="card"><h2>版本</h2><div class="small muted">最新草稿${latest ? ' · 已有版本 v' + latest.seq : ''}</div><div class="row" style="margin-top:10px"><button class="btn primary" id="create-version">发布为不可变版本</button></div><div id="version-msg" class="small muted" style="margin-top:8px"></div>
-          ${versions.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>版本</th><th>方式</th><th></th></tr></thead><tbody>${versions.map(v => `<tr><td>v${v.seq}${v.debug?' <span class="tag">调试</span>':''}</td><td>${esc(modeLabel(v.mode))}</td><td>${v.debug?'':`<button class="btn small" data-publish="${v.id}">发布</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">还没有版本。</div>'}
+        <div class="card" id="sec-versions"><h2>版本与发布</h2><div class="small muted">“保存为新版本”只创建不可变版本；在版本行点“发布”后才进入 ONLINE，之后才能部署服务。</div><div class="row" style="margin-top:10px"><button class="btn primary" id="create-version">保存为新版本</button></div><div id="version-msg" class="small muted" style="margin-top:8px"></div>
+          ${liveVersions.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>版本</th><th>方式</th><th>发布状态</th><th>操作</th></tr></thead><tbody>${liveVersions.map(v => { const pub = pubByVersion[v.id]; return `<tr><td>v${v.seq}</td><td>${esc(modeLabel(v.mode))}</td><td>${pub ? statusBadge('ONLINE') : '<span class="badge gray">未发布</span>'}</td><td>${pub ? `<button class="btn small" data-deploy="${pub.id}">部署服务</button>` : `<button class="btn small" data-publish="${v.id}">发布</button>`}</td></tr>`; }).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">还没有版本。</div>'}
+          ${versions.some(v=>v.debug) ? '<div class="small muted" style="margin-top:8px">调试快照不列入普通版本。</div>' : ''}
         </div>
-        <div class="card"><h2>发布</h2>${pubs.length ? `<table class="table"><thead><tr><th>版本</th><th>状态</th><th></th></tr></thead><tbody>${pubs.map(p => `<tr><td>v${p.version_seq}</td><td>${statusBadge(p.state)}</td><td>${p.state==='ONLINE'?`<button class="btn small" data-deploy="${p.id}">部署</button>`:''}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有发布。</div>'}</div>
-        <div class="card"><h2>服务</h2>${deps.length ? `<div class="list">${deps.map(d => `<div class="listrow"><div><b>${esc(d.name)}</b><span>r${d.generation} · v${versions.find(v=>v.id===d.active_version_id)?.seq || '?'} · ${d.state}</span></div><div class="actions"><button class="btn small" data-service="${d.id}">详情</button><button class="btn small" data-session="${d.id}">新会话</button></div></div>`).join('')}</div>` : '<div class="small muted">还没有服务。先发布版本，再部署服务。</div>'}</div>
+        <div class="card" id="sec-services"><h2>服务</h2>${deps.length ? `<div class="list">${deps.map(d => `<div class="listrow"><div><b>${esc(d.name)}</b><span>r${d.generation} · v${versions.find(v=>v.id===d.active_version_id)?.seq || '?'} · ${d.state}</span></div><div class="actions"><button class="btn small" data-service="${d.id}">详情</button><button class="btn small" data-session="${d.id}">新会话</button></div></div>`).join('')}</div>` : '<div class="small muted">还没有服务。先发布版本，再部署服务。</div>'}</div>
       </div>
      </div>`;
   bindNav();
+  $$('[data-jump]').forEach(b => b.onclick = () => { const el = document.getElementById(b.dataset.jump); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); });
   $('#back-agents').onclick = () => nav('agents');
   const mode = $('#mode');
   const syncMode = () => {
@@ -261,7 +266,7 @@ async function renderAgent(id) {
   };
   $('#save').onclick = () => save().catch(e => toast(e.message));
   $('#create-version').onclick = async () => {
-    try { await save(); const v = await post(`/api/agents/${id}/versions`, {}); toast(`已发布 v${v.seq}`); nav('agents', id); }
+    try { await save(); const v = await post(`/api/agents/${id}/versions`, {}); toast(`已创建 v${v.seq}，请在版本行点“发布”`); nav('agents', id); }
     catch (e) { $('#version-msg').textContent = e.message; }
   };
   $$('[data-publish]').forEach(b => b.onclick = async () => {
@@ -279,10 +284,12 @@ async function renderAgent(id) {
     try { const s = await post(`/api/deployments/${b.dataset.session}/sessions`, {title: '控制台会话'}); nav('sessions', s.id); }
     catch (e) { toast(e.message); }
   });
-  $('#debug').onclick = async () => {
+  const doDebug = async () => {
     try { await save(); const d = await post(`/api/agents/${id}/debug`, {}); nav('sessions', d.session_id); }
     catch (e) { toast(e.message); }
   };
+  $('#debug').onclick = doDebug;
+  $('#tab-debug').onclick = doDebug;
 }
 
 async function renderServices() {
@@ -302,6 +309,8 @@ async function renderService(id) {
     get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications')
   ]);
   const agent = await get('/api/agents/' + d.agent_id);
+  const allVersions = await get('/api/agents/' + d.agent_id + '/versions').catch(() => ({items: []}));
+  const activeVersion = (allVersions.items || []).find(v => v.id === d.active_version_id);
   const revs = revisions.items || [];
   const bound = [];
   for (const app of apps.items || []) {
@@ -318,6 +327,7 @@ async function renderService(id) {
       <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
       <div class="stat"><span>运行实例</span><b>0</b><small>当前无执行 · 空闲不等于故障</small></div></div>
      <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
+     <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(activeVersion?.runtime_kind || d.runtime_kind || 'container'))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
      <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">回退</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
@@ -354,16 +364,19 @@ async function renderSessions() {
 
 async function renderSession(id) {
   setCrumb('会话与执行');
-  const [session, turns, files] = await Promise.all([
-    get('/api/sessions/' + id), get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files')
+  const session = await get('/api/sessions/' + id);
+  const [turns, files, versions] = await Promise.all([
+    get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files'),
+    get('/api/agents/' + session.agent_id + '/versions').catch(() => ({items: []}))
   ]);
   const ts = turns.items || [];
+  const versionSeq = (versions.items || []).find(v => v.id === session.version_id)?.seq;
   const fs = files.items || [];
-  view.innerHTML = pageHead('会话 ' + id.slice(0, 8), `服务版本 v${session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : '开发者会话'}`,
+  view.innerHTML = pageHead('会话 ' + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : '开发者会话'}`,
     `<button class="btn" id="back-sessions">返回列表</button>`) +
     `<div class="grid g2"><div class="card"><h2>轮次</h2>${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${t.error ? esc(t.error) : (t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
-      <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
+      <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>`;
   $('#back-sessions').onclick = () => nav('sessions');
   if (ts.some(t => ['QUEUED','RUNNING','RECOVERING'].includes(t.state))) {
@@ -394,6 +407,17 @@ async function renderSession(id) {
     const r = await fetch(`/api/sessions/${id}/files/${encodeURIComponent(b.dataset.download)}`, {headers:{Authorization:'Bearer '+TOKEN}});
     const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = b.dataset.download; a.click();
   });
+  $$('[data-history]').forEach(b => b.onclick = async () => {
+    try {
+      const h = await get(`/api/sessions/${id}/files/${encodeURIComponent(b.dataset.history)}/versions`);
+      const rows = (h.items || []).map(v => `<tr><td>v${v.version}</td><td>${v.bytes} bytes</td><td>${new Date(v.created_at).toLocaleString()}</td><td><button class="btn small" data-version="${v.version}" data-name="${esc(b.dataset.history)}">下载</button></td></tr>`).join('');
+      modal('文件历史 · ' + b.dataset.history, `<table class="table"><thead><tr><th>版本</th><th>大小</th><th>时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`);
+      $$('[data-version]').forEach(x => x.onclick = async () => {
+        const r = await fetch(`/api/sessions/${id}/files/${encodeURIComponent(x.dataset.name)}/versions/${x.dataset.version}`, {headers:{Authorization:'Bearer '+TOKEN}});
+        const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = x.dataset.name + '.v' + x.dataset.version; a.click();
+      });
+    } catch (e) { toast(e.message); }
+  });
   $('#upload').onclick = async () => {
     const file = $('#file-input').files[0]; if (!file) return toast('选择文件');
     const raw = await file.arrayBuffer(); let bin=''; const bytes=new Uint8Array(raw); for (let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
@@ -404,7 +428,7 @@ async function renderSession(id) {
 async function renderApps() {
   setCrumb('客户接入');
   const apps = (await get('/api/applications')).items || [];
-  view.innerHTML = pageHead('客户应用', '客户应用通过服务端凭据绑定智能体服务；浏览器和前端代码包不接触长期应用密钥。', '<button class="btn primary" id="new-app">创建应用</button>') +
+  view.innerHTML = pageHead('客户应用', '客户应用通过服务端凭据绑定智能体服务；浏览器和前端代码包不接触长期应用密钥。', '') +
     `<div class="card" style="margin-bottom:16px"><h2>新建客户应用</h2><div class="row"><input class="input" id="app-name" placeholder="应用名称" style="max-width:280px"><button class="btn primary" id="create-app">创建</button></div></div>
      <div class="card">${apps.length ? `<table class="table"><thead><tr><th>名称</th><th>状态</th><th>操作</th></tr></thead><tbody>${apps.map(a => `<tr><td><b>${esc(a.name)}</b></td><td>${statusBadge(a.state || 'ACTIVE')}</td><td><button class="btn small" data-app="${a.id}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有客户应用。创建应用后绑定服务并签发服务端凭据。')}</div>`;
   $('#create-app').onclick = async () => { const name=$('#app-name').value.trim(); if(!name)return toast('请输入名称'); try{const a=await post('/api/applications',{name});nav('apps',a.id)}catch(e){toast(e.message)} };
