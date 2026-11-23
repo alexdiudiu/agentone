@@ -25,7 +25,12 @@ function closeModal() { $('#modal-root').innerHTML = ''; }
 async function api(path, opts = {}) {
   const headers = {'Content-Type': 'application/json', ...(opts.headers || {})};
   if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
-  const res = await fetch(path, {...opts, headers});
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  let res;
+  try { res = await fetch(path, {...opts, headers, signal: ctrl.signal}); }
+  catch (e) { if (e.name === 'AbortError') throw new Error('请求超时（15s）：' + path); throw e; }
+  finally { clearTimeout(timer); }
   const raw = await res.text();
   let data = {};
   try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {raw}; }
@@ -316,10 +321,10 @@ async function renderService(id) {
   const activeVersion = (allVersions.items || []).find(v => v.id === d.active_version_id);
   const revs = revisions.items || [];
   const bound = [];
-  for (const app of apps.items || []) {
+  await Promise.all((apps.items || []).map(async app => {
     const list = await get(`/api/applications/${app.id}/deployments`).catch(() => ({items: []}));
     if ((list.items || []).some(x => x.id === id)) bound.push(app);
-  }
+  }));
   const serviceSessions = (sessions.items || []).filter(s => s.deployment_id === id);
   const activeSessions = serviceSessions.filter(s => s.state === 'ACTIVE');
   const current = revs[0] || null;
