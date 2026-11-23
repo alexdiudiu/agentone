@@ -70,7 +70,7 @@ function activeRoute() {
 function setCrumb(text) { $('#crumb').textContent = text; }
 function setNav(route) { $$('.navitem').forEach(b => b.classList.toggle('active', b.dataset.route === route)); }
 
-async function route(showLoading = true) {
+async function route(showLoading = true, soft = false) {
   clearTimeout(sessionPoll);
   const {route: r, param} = activeRoute();
   setNav(r);
@@ -90,6 +90,7 @@ async function route(showLoading = true) {
     else if (r === 'admin') await renderAdmin();
     else await renderOverview();
   } catch (e) {
+    if (soft) { toast('刷新失败，已保留当前页面'); return; }
     const at = new Date().toISOString();
     console.error('console route failed', {at, hash: location.hash, message: e.message});
     view.innerHTML = `<div class="card"><div class="notice warn">加载失败：${esc(e.message)}<br><span class="tiny">时间 ${esc(at)} · 路径 ${esc(location.hash)}</span></div><button class="btn" style="margin-top:10px" id="retry-route">重试</button></div>`;
@@ -395,8 +396,8 @@ async function renderSession(id) {
       if (cur.route !== 'sessions' || cur.param !== id) return;
       const input = $('#turn-input')?.value || '';
       const scroll = window.scrollY;
-      await route(false);
-      if ($('#turn-input')) $('#turn-input').value = input;
+      await route(false, true);
+      if ($('#turn-input') && input) $('#turn-input').value = input;
       window.scrollTo(0, scroll);
     }, 3000);
   }
