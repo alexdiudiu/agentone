@@ -173,6 +173,8 @@ class Worker:
                                  "effect decision %s" % decision)
                 return
 
+            if is_agent_turn:
+                self.product.start_turn(payload.get("turn_id"), job_id)
             create_spec = dict(payload)
             create_spec["fence"] = fence
             create_spec["job_id"] = job_id

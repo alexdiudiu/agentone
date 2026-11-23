@@ -1224,17 +1224,24 @@ class ProductStore:
             rows = con.run(
                 """INSERT INTO agent_executions(id,turn_id,job_id,runtime_kind,
                        version_id,application_id,end_user_id,state)
-                   SELECT :i,t.id,:j,:k,:v,t.application_id,t.end_user_id,'RUNNING'
+                   SELECT :i,t.id,:j,:k,:v,t.application_id,t.end_user_id,'QUEUED'
                      FROM agent_turns t WHERE t.id=:t
                    ON CONFLICT (job_id) DO UPDATE SET
                      turn_id=excluded.turn_id, runtime_kind=excluded.runtime_kind,
                      version_id=excluded.version_id,
                      application_id=excluded.application_id,
-                     end_user_id=excluded.end_user_id, state='RUNNING',
+                     end_user_id=excluded.end_user_id, state='QUEUED',
                      updated_at=now()
                    RETURNING id""",
                 i=eid, t=turn['id'], j=job_id, k=runtime_kind, v=version_id)
             return rows[0][0]
+
+    def start_turn(self, turn_id, job_id):
+        with self.ledger._tx() as con:
+            con.run("""UPDATE agent_turns SET state='RUNNING'
+                        WHERE id=:t AND state='QUEUED'""", t=turn_id)
+            con.run("""UPDATE agent_executions SET state='RUNNING', updated_at=now()
+                        WHERE job_id=:j AND state='QUEUED'""", j=job_id)
 
     def execution_by_job(self, job_id):
         with self.ledger._tx() as con:

@@ -70,11 +70,11 @@ function activeRoute() {
 function setCrumb(text) { $('#crumb').textContent = text; }
 function setNav(route) { $$('.navitem').forEach(b => b.classList.toggle('active', b.dataset.route === route)); }
 
-async function route() {
+async function route(showLoading = true) {
   clearTimeout(sessionPoll);
   const {route: r, param} = activeRoute();
   setNav(r);
-  view.innerHTML = '<div class="loading">加载中…</div>';
+  if (showLoading) view.innerHTML = '<div class="loading">加载中…</div>';
   try {
     if (r === 'overview') await renderOverview();
     else if (r === 'agents' && param) await renderAgent(param);
@@ -345,7 +345,15 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
   $('#switch').onclick = () => {
     const pubs = (publications.items || []).filter(p => p.state === 'ONLINE');
     if (!pubs.length) return toast('没有可切换的 ONLINE 发布');
-    const opts = pubs.map(p => `<option value="${p.id}">v${p.version_seq} · ${esc(p.id.slice(0,8))}</option>`).join('');
+    const grouped = new Map();
+    for (const p of pubs) {
+      const list = grouped.get(p.version_seq) || [];
+      list.push(p); grouped.set(p.version_seq, list);
+    }
+    const opts = [...grouped.entries()].sort((a,b) => a[0]-b[0]).map(([seq,list]) => {
+      const latest = list[list.length - 1];
+      return `<option value="${latest.id}">v${seq}${list.length > 1 ? ` · ${list.length} 条发布记录（使用最新）` : ''}</option>`;
+    }).join('');
     modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本。</div></div>`, '<button class="btn primary" id="do-switch">确认切换</button>');
     $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; closeModal(); switchTo(pub, null); };
   };
@@ -380,9 +388,14 @@ async function renderSession(id) {
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>`;
   $('#back-sessions').onclick = () => nav('sessions');
   if (ts.some(t => ['QUEUED','RUNNING','RECOVERING'].includes(t.state))) {
-    sessionPoll = setTimeout(() => {
+    sessionPoll = setTimeout(async () => {
       const cur = activeRoute();
-      if (cur.route === 'sessions' && cur.param === id) route();
+      if (cur.route !== 'sessions' || cur.param !== id) return;
+      const input = $('#turn-input')?.value || '';
+      const scroll = window.scrollY;
+      await route(false);
+      if ($('#turn-input')) $('#turn-input').value = input;
+      window.scrollTo(0, scroll);
     }, 3000);
   }
   $('#send-turn').onclick = async () => {
@@ -396,8 +409,14 @@ async function renderSession(id) {
     try {
       const t = await get('/api/turns/' + b.dataset.evidence);
       const e = t.execution || {};
-      const result = t.result && typeof t.result === 'object' ? Object.entries(t.result).map(([k,v]) => `<dt>${esc(k)}</dt><dd>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</dd>`).join('') : '';
-      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${result}</dl>`);
+      const r = t.result && typeof t.result === 'object' ? t.result : {};
+      let summary = '';
+      if (r.summary) summary += Object.entries(r.summary).map(([k,v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('');
+      if (r.runtime) summary += `<dt>运行时</dt><dd>${esc(String(r.runtime))}</dd>`;
+      if (Array.isArray(r.tool_events)) summary += `<dt>工具事件</dt><dd>${r.tool_events.map(x => `${esc(x.name)}: ${esc(x.status)}`).join(' · ')}</dd>`;
+      if (r.stats) summary += `<dt>数据统计</dt><dd>${esc(JSON.stringify(r.stats))}</dd>`;
+      const raw = Object.keys(r).length ? `<details style="margin-top:10px"><summary>原始结果</summary><pre class="codebox">${esc(JSON.stringify(r, null, 2))}</pre></details>` : '';
+      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${raw}`);
     } catch (e) { toast(e.message); }
   });
   $$('[data-preview]').forEach(b => b.onclick = async () => {
@@ -444,11 +463,13 @@ async function renderApp(id) {
   const cs = creds.items || [], bs = bindings.items || [], ss = sessions.items || [];
   const ds = (deployments.items || []).filter(d => d.state === 'ACTIVE');
   const endUsers = [...new Set(ss.map(s => s.end_user_id).filter(Boolean))];
+  const primaryBinding = bs[0];
   view.innerHTML = pageHead(app.name, '客户应用通过服务端凭据绑定智能体服务；凭据只显示一次，浏览器不保存。',
     `<button class="btn" id="back-apps">返回列表</button><button class="btn primary" id="issue">签发凭据</button>`) +
     `<div class="grid g2"><div class="grid" style="gap:16px"><div class="card"><h2>接入概览</h2><div class="notice warn">应用凭据只显示一次。复制后放入客户后端环境变量；不要写入浏览器、前端代码包、localStorage/sessionStorage 或持久缓存。</div><pre class="codebox" style="margin-top:12px">AGENTONE_BASE_URL=${location.origin}
-AGENTONE_APP_ID=&lt;应用 ID&gt;
-AGENTONE_APP_TOKEN=••••••••••  # 仅服务端</pre></div>
+AGENTONE_APP_ID=${esc(app.id)}
+AGENTONE_DEPLOYMENT_ID=${esc(primaryBinding ? primaryBinding.id : '<先绑定服务>')}
+AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显示一次</pre><div class="small muted" style="margin-top:6px">应用 ID 与绑定服务 ID 已自动填充；令牌只在签发弹窗显示一次。</div></div>
       <div class="card"><h2>服务绑定</h2>${bs.length ? `<table class="table"><thead><tr><th>服务</th><th>版本</th><th></th></tr></thead><tbody>${bs.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>v${esc((d.active_version_id||'').slice(0,6))}</td><td><button class="btn small danger" data-unbind="${d.id}">解绑</button></td></tr>`).join('')}</tbody></table>` : empty('尚未绑定服务。')}
         <div class="row" style="margin-top:12px"><select class="select" id="bind-service" style="max-width:320px">${ds.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select><button class="btn" id="bind">绑定服务</button></div></div></div>
       <div class="grid" style="gap:16px"><div class="card"><h2>凭据</h2>${cs.length ? `<table class="table"><thead><tr><th>标签</th><th>状态</th><th></th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc(c.label || '-')}</td><td>${statusBadge(c.state)}</td><td><button class="btn small danger" data-revoke="${c.id}">撤销</button></td></tr>`).join('')}</tbody></table>` : empty('还没有凭据。')}</div>
