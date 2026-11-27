@@ -153,6 +153,36 @@ class BatchAProductTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ProductError):
                 self.product.create_memory_instance(owner, name, engine, link)
 
+    def test_connection_delete_requires_releasing_live_bindings(self):
+        _, pub = self._published()
+        connection = model_gateway.create(
+            self.db, self.owner, "old", "openai", config.MODEL_LOCAL_ORIGIN, "qwen", None)["id"]
+        replacement = model_gateway.create(
+            self.db, self.owner, "new", "openai", config.MODEL_LOCAL_ORIGIN, "qwen", None)["id"]
+        memory = self.product.create_memory_instance(self.owner, "test", "mem0", connection)["id"]
+        dep = self.product.deploy(self.owner, self.agent, pub["id"], "service",
+                                  model_connection_id=connection, memory_instance_id=memory)["id"]
+        session = self.product.create_session(self.owner, dep)["id"]
+        with self.assertRaises(model_gateway.ModelConnectionInUse):
+            model_gateway.delete(self.db, self.owner, connection)
+        self.product.bind_memory_model(self.owner, memory, None)
+        self.assertIsNone(self.product.get_endpoint_session(self.owner, session)
+                          ["memory_instance"]["model_connection_id"])
+        with self.assertRaises(ProductError):
+            self.product.bind_memory_model(self.other, memory, None)
+        self.product.bind_memory_model(self.owner, memory, replacement)
+        self.product.switch_deployment(self.owner, dep, pub["id"], model_connection_id=replacement)
+        with self.assertRaises(model_gateway.ModelConnectionInUse):
+            model_gateway.delete(self.db, self.owner, connection)
+        self.assertTrue(self.product.close_session(self.owner, session))
+        self.assertEqual(model_gateway.delete(self.db, self.owner, connection)["state"], "DELETED")
+        new = self.product.create_session(self.owner, dep)["id"]
+        self.assertEqual(self.product.get_endpoint_session(self.owner, new)
+                         ["memory_instance"]["model_connection_id"], replacement)
+        self.assertEqual(self.product.get_endpoint_session(self.owner, new)["model_connection_id"], replacement)
+        with self.assertRaises(model_gateway.ModelGatewayError):
+            model_gateway.update(self.db, self.owner, replacement, state="DELETED")
+
     def test_memory_namespaces_and_revision_pinning(self):
         _, publication = self._published()
         one = self.product.create_memory_instance(self.owner, "one", "explicit")["id"]

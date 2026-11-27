@@ -471,7 +471,7 @@ async function renderService(id) {
   const activeSessions = serviceSessions.filter(s => s.state === 'ACTIVE');
   const current = revs[0] || null;
   view.innerHTML = pageHead(d.name, '服务拥有修订历史，引用智能体版本并提供稳定 Endpoint；不是版本的从属对象。',
-    `<button class="btn" id="back-services">返回列表</button>${lifecycleActions('deployments', d)}<button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本</button>`) +
+    `<button class="btn" id="back-services">返回列表</button>${lifecycleActions('deployments', d)}<button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本或模型</button>`) +
     `<div class="stats"><div class="stat"><span>当前修订</span><b>r${d.generation}</b><small>绑定 v${current?.version_seq || '?'}</small></div>
       <div class="stat"><span>调用入口</span><b class="small" style="font-size:13px;word-break:break-all">/v1/endpoints/${id}</b><small>稳定路径</small></div>
       <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
@@ -509,7 +509,8 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
     }
     const opts = [...grouped.entries()].sort((a,b) => a[0]-b[0]).map(([seq,list]) => {
       const latest = list[list.length - 1];
-      return `<option value="${latest.id}">v${seq}${list.length > 1 ? ` · ${list.length} 条发布记录（使用最新）` : ''}</option>`;
+      const selected = list.find(pub => pub.id === d.publication_id) || latest;
+      return `<option value="${selected.id}" ${selected.id === d.publication_id ? 'selected' : ''}>v${seq}${list.length > 1 ? ` · ${list.length} 条发布记录` : ''}</option>`;
     }).join('');
     modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本和模型。</div></div>${serviceModelField(models.items || [], current?.model_connection_id)}${memoryInstanceField(instances.items || [], current?.memory_instance_id)}`, '<button class="btn primary" id="do-switch">确认切换</button>');
     $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; const connection = $('#service-model').value || null; const memory = $('#service-memory').value || null; closeModal(); switchTo(pub, null, connection, memory); };
@@ -687,7 +688,7 @@ async function renderCapabilities() {
         <div class="field"><label for="mi-engine">引擎</label><select class="select" id="mi-engine"><option value="mem0">Mem0</option><option value="explicit">显式记忆</option></select></div>
         <div class="field"><label for="mi-model">抽取模型</label><select class="select" id="mi-model"><option value="">请选择</option>${(models.items || []).filter(m => m.state === 'ACTIVE').map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div></div>
         <button class="btn primary" id="mi-create">创建实例</button>
-        ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : ''}</span></div></div>`).join('')}
+        ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : (m.engine === 'mem0' ? ' · 抽取已暂停' : '')}</span></div>${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}</div>`).join('')}
       </div>
       <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
         <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${esc(f.preview || '')}<div class="small muted">${esc((instances.items || []).find(m => m.id === f.memory_instance_id)?.name || '历史记忆')}</div></td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
@@ -708,6 +709,30 @@ async function renderCapabilities() {
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
   };
+  $$('[data-mi-bind]').forEach(button => button.onclick = () => {
+    const instance = (instances.items || []).find(item => item.id === button.dataset.miBind);
+    if (!instance) return;
+    const choices = (models.items || []).filter(item => item.state === 'ACTIVE');
+    const options = choices.map(item =>
+      `<option value="${esc(item.id)}" ${item.id === instance.model_connection_id ? 'selected' : ''}>${esc(item.name)}</option>`
+    ).join('');
+    modal('更换抽取模型', `<label for="mi-new-model">抽取模型</label>
+      <select class="select" id="mi-new-model"><option value="">解绑并暂停抽取</option>${options}</select>
+      <p class="hint">已审核记忆和已有索引会保留。</p>`,
+      '<button class="btn primary" id="mi-save-model">保存</button>');
+    $('#mi-save-model').onclick = async () => {
+      const save = $('#mi-save-model');
+      save.disabled = true;
+      try {
+        await api(`/api/memory-instances/${instance.id}/model`, {method:'PUT',
+          body:JSON.stringify({model_connection_id:$('#mi-new-model').value || null})});
+        closeModal();
+        toast('抽取模型已更新');
+        await renderCapabilities();
+      } catch (e) { toast(e.message); }
+      finally { save.disabled = false; }
+    };
+  });
   $('#mc-create').onclick = async () => {
     const button = $('#mc-create');
     button.disabled = true;
@@ -753,7 +778,7 @@ async function renderCapabilities() {
     };
   });
   $$('[data-mc-del]').forEach(button => button.onclick = async () => {
-    if (!confirm('删除后，引用此连接的服务无法继续调用模型。确认删除？')) return;
+    if (!confirm('确认删除模型连接？有服务、未关闭会话或 Memory 实例使用时会拒绝删除。')) return;
     button.disabled = true;
     try {
       await del(`/api/model-connections/${button.dataset.mcDel}`);

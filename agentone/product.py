@@ -216,8 +216,7 @@ CREATE TABLE IF NOT EXISTS memory_instances (
   engine TEXT NOT NULL CHECK (engine IN ('mem0', 'explicit')),
   model_connection_id TEXT REFERENCES model_connections(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((engine = 'mem0' AND model_connection_id IS NOT NULL) OR
-         (engine = 'explicit' AND model_connection_id IS NULL)),
+  CONSTRAINT memory_instances_explicit_model_check CHECK (engine != 'explicit' OR model_connection_id IS NULL),
   UNIQUE (owner_id, name)
 );
 ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS model_connection_id
@@ -324,6 +323,16 @@ class ProductStore:
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
+            if not con.run("""
+                SELECT 1 FROM pg_constraint
+                 WHERE conrelid='memory_instances'::regclass
+                   AND conname='memory_instances_explicit_model_check'
+            """):
+                con.run("ALTER TABLE memory_instances DROP CONSTRAINT IF EXISTS memory_instances_check")
+                con.run("""
+                    ALTER TABLE memory_instances ADD CONSTRAINT memory_instances_explicit_model_check
+                      CHECK (engine != 'explicit' OR model_connection_id IS NULL)
+                """)
             # Existing deployments predate the revision ledger.  Record one
             # explicit baseline; do not invent historical switches.
             con.run("""
@@ -604,6 +613,18 @@ class ProductStore:
                 raise ProductError('memory instance name already in use')
         return {'id': instance_id, 'name': name, 'engine': engine,
                 'model_connection_id': model_connection_id, 'created_at': rows[0][0]}
+
+    def bind_memory_model(self, owner, instance_id, model_connection_id):
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            self._require_model_connection(con, owner, model_connection_id)
+            rows = con.run(
+                """UPDATE memory_instances SET model_connection_id=:m
+                   WHERE id=:i AND owner_id=:o AND engine='mem0' RETURNING id""",
+                i=instance_id, o=owner, m=model_connection_id)
+            if not rows:
+                raise ProductError('Mem0 instance not found')
+        return {'id': instance_id, 'model_connection_id': model_connection_id}
 
     def list_memory_instances(self, owner):
         with self.ledger._tx() as con:

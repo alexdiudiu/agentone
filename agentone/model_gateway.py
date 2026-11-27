@@ -10,11 +10,16 @@ import urllib.parse
 import uuid
 
 from . import config, model
+from .lifecycle import lock_owner
 
 PROVIDERS = ("anthropic", "openai")
 
 
 class ModelGatewayError(ValueError):
+    pass
+
+
+class ModelConnectionInUse(ModelGatewayError):
     pass
 
 
@@ -158,14 +163,14 @@ def update(ledger, owner, connection_id, **fields):
         params['c'] = _encrypt(_clean(fields['api_key'], 4000)) if fields['api_key'] else None
         params['r'] = 'fernet' if params['c'] else 'none'
     if 'state' in fields:
-        if fields['state'] not in ('ACTIVE', 'DISABLED', 'DELETED'):
+        if fields['state'] not in ('ACTIVE', 'DISABLED'):
             raise ModelGatewayError("invalid state")
         sets.append("state=:s")
         params['s'] = fields['state']
     if not sets:
         raise ModelGatewayError("no changes")
     with ledger._tx() as con:
-        if fields.get('state') not in ('DELETED', 'DISABLED'):
+        if fields.get('state') != 'DISABLED':
             current = con.run(
                 """SELECT provider,base_url,secret_ciphertext
                    FROM model_connections
@@ -187,7 +192,33 @@ def update(ledger, owner, connection_id, **fields):
 
 
 def delete(ledger, owner, connection_id):
-    update(ledger, owner, connection_id, state='DELETED', api_key=None)
+    with ledger._tx() as con:
+        lock_owner(con, owner)
+        rows = con.run(
+            """SELECT id FROM model_connections
+               WHERE id=:i AND owner_id=:o AND state!='DELETED' FOR UPDATE""",
+            i=connection_id, o=owner)
+        if not rows:
+            raise ModelGatewayError('connection not found')
+        references = con.run(
+            """SELECT
+                 (SELECT count(*) FROM memory_instances
+                   WHERE owner_id=:o AND model_connection_id=:i),
+                 (SELECT count(*) FROM agent_deployments d JOIN agent_service_revisions r
+                    ON r.deployment_id=d.id AND r.generation=d.generation
+                   WHERE d.owner_id=:o AND d.state!='DELETED' AND r.model_connection_id=:i),
+                 (SELECT count(*) FROM agent_sessions s JOIN agent_service_revisions r
+                    ON r.id=s.service_revision_id
+                   WHERE s.owner_id=:o AND s.state='ACTIVE' AND r.model_connection_id=:i)""",
+            i=connection_id, o=owner)[0]
+        if any(references):
+            raise ModelConnectionInUse(
+                '模型连接仍被 %s 个 Memory 实例、%s 个当前服务修订、%s 个未关闭会话引用。'
+                '请先解绑或换绑，必要时关闭仍引用该连接的旧会话。' % tuple(references))
+        con.run(
+            """UPDATE model_connections SET state='DELETED', secret_ciphertext=NULL,
+                      secret_ref='none', updated_at=now()
+                WHERE id=:i AND owner_id=:o""", i=connection_id, o=owner)
     return {'id': connection_id, 'state': 'DELETED'}
 
 

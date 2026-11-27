@@ -880,6 +880,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._objects_put(principal)
         if self.path.startswith("/api/files/"):
             return self._files_put(principal)
+        match = re.match(r"^/api/memory-instances/([0-9a-f-]+)/model$", self.path)
+        if match:
+            if principal["kind"] != "user":
+                return self._send(403, {"error": "user credential required"})
+            user = principal["user"]
+            body = self._body()
+            if not isinstance(body, dict) or "model_connection_id" not in body:
+                return self._send(400, {"error": "model_connection_id is required; null detaches"})
+            try:
+                result = self.product.bind_memory_model(
+                    user["id"], match.group(1), body["model_connection_id"])
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"], "memory_instance.model.bind",
+                               "memory_instance:" + match.group(1), result)
+            return self._send(200, result)
+
         match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
         if match:
             user = (principal.get("user")
@@ -1359,7 +1376,7 @@ class Handler(BaseHTTPRequestHandler):
             payload.get("end_user_id"))
         instance = (session or {}).get("memory_instance") or {}
         if (not session or session.get("memory_instance_id") != payload.get("memory_instance_id")
-                or instance.get("engine") != "mem0"):
+                or instance.get("engine") != "mem0" or not instance.get("model_connection_id")):
             return self._send(409, {"error": "bound Mem0 instance unavailable"})
         body = self._body()
         messages = body.get("messages") if isinstance(body, dict) else None
@@ -1641,8 +1658,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.product.audit(session["owner_id"], "workload", "turn.succeeded",
                                        "turn:" + turn["id"])
                     mem_cfg = ((version or {}).get("capabilities") or {}).get("memory") or {}
-                    if (mem_cfg.get("auto_extract") and
-                            (session.get("memory_instance") or {}).get("engine") == "mem0"):
+                    instance = session.get("memory_instance") or {}
+                    if (mem_cfg.get("auto_extract") and instance.get("engine") == "mem0"
+                            and instance.get("model_connection_id")):
                         try:
                             self.ledger.enqueue(
                                 "memory_extract",
@@ -2293,6 +2311,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "model_connection.delete",
                                    "model:" + match.group(1))
                 return self._send(200, result)
+            except model_gateway.ModelConnectionInUse as exc:
+                return self._send(409, {"error": str(exc)})
             except ModelGatewayError as exc:
                 return self._send(404, {"error": str(exc)})
 
