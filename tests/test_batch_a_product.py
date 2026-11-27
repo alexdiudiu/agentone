@@ -34,6 +34,9 @@ class BatchAProductTests(unittest.TestCase):
             self.owner, "csv-analyst", "container", {})
 
     def tearDown(self):
+        if getattr(self, "_tool_jobs", False):
+            with self.db._tx() as con:
+                con.run("DELETE FROM ledger_jobs WHERE tenant=:o", o=self.owner)
         if hasattr(self, "_access_app"):
             with self.db._tx() as con:
                 con.run("""DELETE FROM end_user_access_tokens WHERE credential_id IN
@@ -206,6 +209,42 @@ class BatchAProductTests(unittest.TestCase):
         ]:
             with self.subTest(name=name), self.assertRaises(ProductError):
                 self.product.create_memory_instance(owner, name, engine, link)
+
+    def test_fixed_tool_invocation_reuses_terminal_job_and_rejects_conflicts(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from agentone.api import Handler
+
+        handler = object.__new__(Handler)
+        handler.ledger = self.db
+        parent = self.db.enqueue("agent_turn", {}, tenant=self.owner)
+        self._tool_jobs = True
+        session = {"state": "ACTIVE", "agent_id": self.agent, "id": "session",
+                   "deployment_id": "deployment"}
+        handler._job_context = lambda principal: (parent, {}, session, {})
+        principal = {"tenant": self.owner}
+        invocation = {"step": 1, "ordinal": 1}
+        first = handler._enqueue_scoped_tool(principal, "code_tool", {"code": "first"}, invocation)
+        self.assertEqual(handler._enqueue_scoped_tool(
+            principal, "code_tool", {"code": "first"}, invocation), first)
+        with self.assertRaisesRegex(ProductError, "different arguments"):
+            handler._enqueue_scoped_tool(principal, "code_tool", {"code": "second"}, invocation)
+        with self.assertRaisesRegex(ProductError, "different tool"):
+            handler._enqueue_scoped_tool(principal, "browser_tool", {"url": "fixture"}, invocation)
+        with self.db._tx() as con:
+            con.run("UPDATE ledger_jobs SET state='FAILED' WHERE id=:i", i=first)
+        self.assertEqual(handler._enqueue_scoped_tool(
+            principal, "code_tool", {"code": "first"}, invocation), first)
+        self.assertNotEqual(handler._enqueue_scoped_tool(
+            principal, "code_tool", {"code": "first"}, {"step": 1, "ordinal": 2}), first)
+
+        def submit_same_invocation(_):
+            return handler._enqueue_scoped_tool(
+                principal, "code_tool", {"code": "parallel"}, {"step": 2, "ordinal": 1})
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            concurrent_ids = list(pool.map(submit_same_invocation, range(4)))
+        self.assertEqual(len(set(concurrent_ids)), 1)
 
     def test_model_usage_isolated_and_grouped_by_connection_and_purpose(self):
         import time

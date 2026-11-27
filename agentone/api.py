@@ -10,7 +10,7 @@ import uuid
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from provider.task_ledger import Ledger
+from provider.task_ledger import IdempotencyConflict, Ledger
 
 from . import config, metrics
 from .capabilities import CapabilityError, CapabilityStore
@@ -184,6 +184,15 @@ def _tool_idempotency_key(parent_job_id, kind, payload):
                            ensure_ascii=False)
     digest = hashlib.sha256(canonical.encode()).hexdigest()
     return "tool:%s:%s:%s" % (parent_job_id, kind, digest)
+
+
+def _tool_invocation_key(parent_job_id, invocation):
+    if not isinstance(invocation, dict) or set(invocation) != {"step", "ordinal"}:
+        raise ProductError("tool invocation requires step and ordinal")
+    step, ordinal = invocation["step"], invocation["ordinal"]
+    if type(step) is not int or type(ordinal) is not int or not (1 <= step <= 24 and 1 <= ordinal <= 64):
+        raise ProductError("tool invocation step or ordinal out of range")
+    return f"tool-call:{parent_job_id}:{step}:{ordinal}"
 
 
 def _code_tool_payload(code, **extra):
@@ -798,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ProductError("version missing")
         return job, turn, session, version
 
-    def _enqueue_scoped_tool(self, principal, kind, payload):
+    def _enqueue_scoped_tool(self, principal, kind, payload, invocation=None):
         # Deletion and tool admission use the same owner lock. Recheck the parent
         # after acquiring it, so stale workload requests cannot enqueue after deletion.
         with self.ledger._tx() as con:
@@ -810,6 +819,21 @@ class Handler(BaseHTTPRequestHandler):
                            deployment_id=session['deployment_id'], parent_job_id=job,
                            application_id=session.get('application_id'),
                            end_user_id=session.get('end_user_id'))
+            if invocation is not None:
+                key = _tool_invocation_key(job, invocation)
+                used = con.run(
+                    """SELECT kind FROM ledger_jobs
+                       WHERE tenant=:t AND idempotency_key=:i""",
+                    t=principal["tenant"], i=key)
+                if used and used[0][0] != kind:
+                    raise ProductError("tool invocation already belongs to a different tool")
+                payload["tool_call_id"] = key
+                payload["tool_invocation"] = dict(invocation)
+                try:
+                    return self.ledger.enqueue(
+                        kind, payload, tenant=principal["tenant"], idempotency_key=key)
+                except IdempotencyConflict as exc:
+                    raise ProductError("tool invocation already has different arguments") from exc
             key = _tool_idempotency_key(job, kind, payload)
             job_id = self.ledger.enqueue(
                 kind, payload, tenant=principal['tenant'], idempotency_key=key)
@@ -1525,7 +1549,8 @@ class Handler(BaseHTTPRequestHandler):
             if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
                 return self._send(400, {"error": "code required and bounded"})
             try:
-                job_id = self._enqueue_scoped_tool(principal, 'code_tool', _code_tool_payload(code))
+                job_id = self._enqueue_scoped_tool(principal, 'code_tool', _code_tool_payload(code),
+                                                   invocation=body.get('invocation'))
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             self.product.audit(principal["tenant"], "workload", "tool.code.run",
@@ -1560,7 +1585,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             try:
-                job_id = self._enqueue_scoped_tool(principal, 'browser_tool', payload)
+                job_id = self._enqueue_scoped_tool(principal, 'browser_tool', payload,
+                                                   invocation=body.get('invocation'))
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             self.product.audit(principal["tenant"], "workload", "tool.browser.run",

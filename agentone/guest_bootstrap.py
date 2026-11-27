@@ -69,11 +69,11 @@ def api(method, path, body=None):
     return payload
 
 
-def run_code(code):
+def run_code(code, invocation=None):
     """Submit to the fixed code tool and wait for its terminal state."""
     if not isinstance(code, str) or not code or len(code.encode()) > 20000:
         raise ValueError('code required and bounded')
-    queued = api('POST', '/api/runtime/tools/code', {'code': code})
+    queued = api('POST', '/api/runtime/tools/code', {'code': code, 'invocation': invocation})
     job_id = queued.get('job_id')
     if not job_id:
         raise RuntimeError('code tool did not return a job')
@@ -88,11 +88,11 @@ def run_code(code):
     raise RuntimeError('code tool timed out')
 
 
-def run_browser(url, action='inspect'):
+def run_browser(url, action='inspect', invocation=None):
     if action not in ('inspect', 'screenshot', 'pdf'):
         raise ValueError('invalid browser action')
     queued = api('POST', '/api/runtime/tools/browser',
-                 {'url': url, 'action': action})
+                 {'url': url, 'action': action, 'invocation': invocation})
     job_id = queued.get('job_id')
     if not job_id:
         raise RuntimeError('browser tool did not return a job')
@@ -279,7 +279,8 @@ def standard_loop(context):
         uses = [b for b in blocks if b.get('type') == 'tool_use']
         if uses:
             results = []
-            for use in uses:
+            for ordinal, use in enumerate(uses, start=1):
+                invocation = {'step': round_number, 'ordinal': ordinal}
                 name = use.get('name')
                 try:
                     if name == 'summarize_csv':
@@ -292,11 +293,11 @@ def standard_loop(context):
                         value = api('POST', '/api/runtime/knowledge/search',
                                     {'query': str(use['input'].get('query') or '')})
                     elif name == 'code_run':
-                        value = run_code(str(use['input'].get('code') or ''))
+                        value = run_code(str(use['input'].get('code') or ''), invocation)
                     elif name == 'browser_open':
                         value = run_browser(
                             str(use['input'].get('url') or ''),
-                            str(use['input'].get('action') or 'inspect'))
+                            str(use['input'].get('action') or 'inspect'), invocation)
                     elif name == 'mcp_call':
                         value = api('POST', '/api/runtime/mcp', {
                             'tool': use['input'].get('tool'),
