@@ -123,3 +123,41 @@ def test_widget_frame_policy_uses_only_configured_origin():
     from html import unescape
     rendered = h.wfile.getvalue().decode().split('data-widget-origins="', 1)[1].split('"', 1)[0]
     assert json.loads(unescape(rendered)) == ["https://customer.example"]
+
+
+@pytest.mark.parametrize("enabled,path,artifact,expected", [
+    (False, "/aa/files", True, 404),
+    (True, "/bb/files", True, 404),
+    (True, "/aa/files", True, 200),
+    (True, "/aa/files/report.bin", False, 404),
+    (True, "/aa/files/report.bin", True, 200),
+    (True, "/aa/files/report.bin/versions/1", True, 404),
+])
+def test_browser_downloads_only_opted_in_artifacts_from_its_session(enabled, path, artifact, expected):
+    h = object.__new__(Handler)
+    h._endpoint_auth = Mock(return_value={"kind": "browser", "session_id": "aa",
+        "id": "dd", "owner_id": "owner", "application_id": "app", "end_user_id": "alice"})
+    h.path = "/v1/endpoints/dd/sessions" + path
+    h._send = Mock()
+    h._read_workspace = Mock(return_value=b"\x00\xff")
+    h.product = Mock()
+    h.product.get_endpoint_session.return_value = {
+        "id": "aa", "deployment_id": "dd", "agent_id": "agent",
+        "application_id": "app", "end_user_id": "alice"}
+    h.product.get_ui_profile.return_value = {"state": "ACTIVE", "features": {"files": enabled}}
+    h.product.file.return_value = {"artifact": artifact, "version": 3}
+    h.product.list_files.return_value = [
+        {"name": "report.bin", "bytes": 2, "artifact": True, "sha256": "private"},
+        {"name": "input.bin", "bytes": 6, "artifact": False}]
+    h._endpoint_get()
+    assert h._send.call_args.args[0] == expected
+    if expected == 200 and path.endswith("report.bin"):
+        assert h._send.call_args.args[1:] == (b"\x00\xff", "application/octet-stream")
+        h._read_workspace.assert_called_once_with(
+            "owner", "agent", "aa", "report.bin", version=3,
+            application_id="app", end_user_id="alice")
+        assert h._download_filename == "report.bin"
+    else:
+        h._read_workspace.assert_not_called()
+    if expected == 200 and path.endswith("/files"):
+        assert h._send.call_args.args[1] == {"items": [{"name": "report.bin", "bytes": 2}]}

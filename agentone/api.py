@@ -269,6 +269,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Request-Id", request_id)
         if getattr(self, "_sensitive_response", False):
             self.send_header("Cache-Control", "no-store")
+        if getattr(self, "_download_filename", None):
+            self.send_header("Content-Disposition", 'attachment; filename="' + self._download_filename + '"')
+            self.send_header("X-Content-Type-Options", "nosniff")
         if getattr(self, "_experience_response", False):
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -516,7 +519,8 @@ class Handler(BaseHTTPRequestHandler):
             r"^/v1/endpoints/[0-9a-f-]+/sessions/([0-9a-f-]+)(.*)$", path)
         if not match:
             return self._send(404, {"error": "not found"})
-        if dep["kind"] == "browser" and (match.group(1) != dep["session_id"] or match.group(2)):
+        browser = dep["kind"] == "browser"
+        if browser and match.group(1) != dep["session_id"]:
             return self._send(404, {"error": "session not found"})
         session = self.product.get_endpoint_session(
             dep["owner_id"], match.group(1), dep.get("application_id"),
@@ -524,29 +528,46 @@ class Handler(BaseHTTPRequestHandler):
         if not session or session["deployment_id"] != dep["id"]:
             return self._send(404, {"error": "session not found"})
         suffix = match.group(2)
+        profile = {}
+        artifacts_enabled = False
+        if browser:
+            self._sensitive_response = True
+            profile = self.product.get_ui_profile(dep["owner_id"], dep["application_id"]) or {}
+            artifacts_enabled = (
+                profile.get("state") == "ACTIVE"
+                and (profile.get("features") or {}).get("files") is True)
+            if suffix and not artifacts_enabled:
+                return self._send(404, {"error": "not found"})
+            if suffix == "/files":
+                return self._send(200, {"items": [
+                    {"name": item["name"], "bytes": item["bytes"]}
+                    for item in self.product.list_files(dep["owner_id"], session["id"])
+                    if item["artifact"]]})
         if suffix == "/files":
             return self._send(200, {"items": self.product.list_files(
                 dep["owner_id"], session["id"])})
         fm = re.match(r"^/files/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})$", suffix)
         if fm:
-            if not self.product.file(dep["owner_id"], session["id"],
-                                     fm.group(1)):
+            file = self.product.file(dep["owner_id"], session["id"], fm.group(1))
+            if not file or (browser and not file["artifact"]):
                 return self._send(404, {"error": "file not found"})
             data = self._read_workspace(
                 dep["owner_id"], session["agent_id"], session["id"],
-                fm.group(1), application_id=session.get("application_id"),
+                fm.group(1), version=file["version"] if browser else None,
+                application_id=session.get("application_id"),
                 end_user_id=session.get("end_user_id"))
+            if browser:
+                self._download_filename = fm.group(1)
             return self._send(200, data.encode() if isinstance(data, str) else data,
                               "application/octet-stream")
         if suffix:
             return self._send(404, {"error": "not found"})
         turns = self.product.list_turns(dep["owner_id"], session["id"])
-        if dep["kind"] == "browser":
-            self._sensitive_response = True
-            profile = self.product.get_ui_profile(dep["owner_id"], dep["application_id"]) or {}
+        if browser:
             return self._send(200, {
                 "session": {"id": session["id"], "application_id": dep["application_id"]},
-                "profile": {key: profile.get(key) for key in ("title", "welcome")},
+                "profile": {"title": profile.get("title"), "welcome": profile.get("welcome"),
+                            "files": artifacts_enabled},
                 "turns": [{key: turn.get(key) for key in
                            ("id", "input", "assistant_message", "state")} for turn in turns],
             })

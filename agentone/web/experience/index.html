@@ -19,6 +19,10 @@
     </form>
     <section id="chat" hidden aria-label="聊天">
       <ol id="messages"></ol>
+      <section id="artifacts" hidden aria-labelledby="artifact-title">
+        <h2 id="artifact-title">会话产物</h2>
+        <ul id="artifact-list"></ul>
+      </section>
       <form id="send">
         <label>消息<textarea id="input" maxlength="4096" required></textarea></label>
         <button>发送</button>

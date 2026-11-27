@@ -9,7 +9,7 @@ let busy = false;
 const widgetOrigins = document.body.dataset.widgetOrigins
   ? JSON.parse(document.body.dataset.widgetOrigins) : null;
 
-async function request(path = '', message) {
+async function request(path = '', message, binary = false) {
   const response = await fetch(access.endpoint + path, {
     method: message === undefined ? 'GET' : 'POST',
     credentials: 'omit', cache: 'no-store',
@@ -24,13 +24,43 @@ async function request(path = '', message) {
     error.expired = response.status === 401;
     throw error;
   }
-  return response.json();
+  return binary ? response.blob() : response.json();
 }
 
 function appendMessage(text) {
   const item = document.createElement('li');
   item.textContent = text;
   return item;
+}
+
+async function showArtifacts() {
+  const {items} = await request('/files');
+  const list = byId('artifact-list');
+  list.replaceChildren(...items.map(file => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '下载 ' + file.name;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const data = await request('/files/' + encodeURIComponent(file.name), undefined, true);
+        const url = URL.createObjectURL(data);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = file.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) {
+        showError(error);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    item.append(button);
+    return item;
+  }));
+  byId('artifacts').hidden = items.length === 0;
 }
 
 async function refresh() {
@@ -48,6 +78,8 @@ async function refresh() {
   byId('send').querySelector('button').disabled = busy;
   status.textContent = busy ? '正在回复…' : '';
   if (busy) timer = setTimeout(() => refresh().catch(showError), 1800);
+  if (!payload.profile.files) byId('artifacts').hidden = true;
+  else if (!busy) await showArtifacts();
 }
 
 function showError(error) {

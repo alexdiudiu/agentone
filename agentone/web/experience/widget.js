@@ -11,7 +11,7 @@
       frame.referrerPolicy = 'no-referrer';
       // The document CSP still prevents native form submissions. The
       // sandbox permits the submit event used by the chat's fetch handler.
-      frame.sandbox = 'allow-scripts allow-same-origin allow-forms';
+      frame.sandbox = 'allow-scripts allow-same-origin allow-forms allow-downloads';
       frame.src = platform + '/apps/' + app + '/widget';
       const status = document.createElement('p');
       status.setAttribute('role', 'status');
