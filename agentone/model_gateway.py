@@ -5,14 +5,19 @@ runtime resolves a connection by id and the gateway decrypts it in-process.
 """
 import base64
 import hashlib
+import json
+import math
 import time
 import urllib.parse
+import urllib.error
+import urllib.request
 import uuid
 
 from . import config, model
 from .lifecycle import lock_owner
 
-PROVIDERS = ("anthropic", "openai")
+PROVIDERS = {"chat": ("anthropic", "openai"), "embedding": ("ollama", "openai")}
+OLLAMA_ORIGIN = "http://agentone-embedder.agentone-ai.svc.cluster.local:11434"
 
 
 class ModelGatewayError(ValueError):
@@ -52,7 +57,7 @@ def _validate_url(base_url):
     try:
         parsed = urllib.parse.urlsplit(base_url)
         origin = f"{parsed.scheme}://{parsed.netloc.lower()}"
-        allowed = origin == config.MODEL_LOCAL_ORIGIN or (
+        allowed = origin in (config.MODEL_LOCAL_ORIGIN, OLLAMA_ORIGIN) or (
             parsed.scheme == "https" and origin in config.MODEL_ALLOWED_ORIGINS)
         if (not allowed or not parsed.hostname or parsed.username is not None
                 or parsed.query or parsed.fragment or parsed.path.rstrip("/") not in ("", "/v1")):
@@ -62,8 +67,15 @@ def _validate_url(base_url):
     return origin
 
 
-def _validate_auth(provider, base_url, has_key):
-    if not has_key and (provider != "openai" or base_url != config.MODEL_LOCAL_ORIGIN):
+def _validate_connection(kind, provider, base_url, has_key):
+    if not isinstance(kind, str) or kind not in PROVIDERS or provider not in PROVIDERS[kind]:
+        raise ModelGatewayError("provider unsupported for this model type")
+    if provider == "ollama":
+        if base_url != OLLAMA_ORIGIN or has_key:
+            raise ModelGatewayError("Ollama requires the internal Embedder address without a Key")
+    elif base_url == OLLAMA_ORIGIN:
+        raise ModelGatewayError("internal Embedder requires provider ollama")
+    elif not has_key and not (provider == "openai" and base_url == config.MODEL_LOCAL_ORIGIN):
         raise ModelGatewayError("api_key required for this connection")
 
 
@@ -74,48 +86,54 @@ def _clean(value, limit=200):
     return value
 
 
-def create(ledger, owner, name, provider, base_url, model, api_key):
+def create(ledger, owner, name, provider, base_url, model, api_key, *,
+           model_kind="chat", embedding_dimensions=None):
     provider = str(provider or "anthropic")
-    if provider not in PROVIDERS:
-        raise ModelGatewayError("provider must be anthropic|openai")
+    if model_kind == "embedding":
+        if type(embedding_dimensions) is not int or not 1 <= embedding_dimensions <= 8192:
+            raise ModelGatewayError("embedding_dimensions must be an integer from 1 to 8192")
+    elif embedding_dimensions is not None:
+        raise ModelGatewayError("embedding_dimensions only applies to embedding models")
     name = _clean(name, 120)
     model = _clean(model, 160)
     base_url = _validate_url(_clean(base_url, 500))
-    _validate_auth(provider, base_url, bool(api_key))
+    _validate_connection(model_kind, provider, base_url, bool(api_key))
     ciphertext = _encrypt(_clean(api_key, 4000)) if api_key else None
     cid = str(uuid.uuid4())
     with ledger._tx() as con:
         con.run(
             """INSERT INTO model_connections(
                    id,owner_id,name,base_url,model,secret_ref,provider,
-                   secret_ciphertext,state)
-               VALUES(:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE')""",
+                   secret_ciphertext,state,model_kind,embedding_dimensions)
+               VALUES(:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE',:k,:d)""",
             i=cid, o=owner, n=name, b=base_url, m=model, p=provider,
-            c=ciphertext, r='fernet' if ciphertext else 'none')
+            c=ciphertext, r='fernet' if ciphertext else 'none', k=model_kind, d=embedding_dimensions)
     return {'id': cid, 'name': name, 'provider': provider,
             'base_url': base_url, 'model': model, 'state': 'ACTIVE',
-            'has_key': bool(ciphertext)}
+            'has_key': bool(ciphertext), 'model_kind': model_kind,
+            'embedding_dimensions': embedding_dimensions}
 
 
 def list_connections(ledger, owner):
     with ledger._tx() as con:
         rows = con.run(
             """SELECT id,name,provider,base_url,model,state,created_at,
-                      last_tested_at,last_test_error,secret_ciphertext
+                      last_tested_at,last_test_error,secret_ciphertext,model_kind,embedding_dimensions
                  FROM model_connections
                 WHERE owner_id=:o AND state!='DELETED'
              ORDER BY created_at DESC""", o=owner)
         return [{'id': r[0], 'name': r[1], 'provider': r[2],
                  'base_url': r[3], 'model': r[4], 'state': r[5],
                  'created_at': r[6], 'last_tested_at': r[7],
-                 'last_test_error': r[8], 'has_key': bool(r[9])} for r in rows]
+                 'last_test_error': r[8], 'has_key': bool(r[9]), 'model_kind': r[10],
+                 'embedding_dimensions': r[11]} for r in rows]
 
 
 def get(ledger, owner, connection_id, with_secret=False):
     with ledger._tx() as con:
         rows = con.run(
             """SELECT id,name,provider,base_url,model,state,secret_ciphertext,
-                      created_at,last_tested_at,last_test_error
+                      created_at,last_tested_at,last_test_error,model_kind,embedding_dimensions
                  FROM model_connections
                 WHERE id=:i AND owner_id=:o AND state!='DELETED'""",
             i=connection_id, o=owner)
@@ -125,12 +143,13 @@ def get(ledger, owner, connection_id, with_secret=False):
         result = {'id': r[0], 'name': r[1], 'provider': r[2],
                   'base_url': r[3], 'model': r[4], 'state': r[5],
                   'created_at': r[7], 'last_tested_at': r[8],
-                  'last_test_error': r[9], 'has_key': bool(r[6])}
+                  'last_test_error': r[9], 'has_key': bool(r[6]),
+                  'model_kind': r[10], 'embedding_dimensions': r[11]}
         if with_secret:
             if r[5] != 'ACTIVE':
                 return None
             result['base_url'] = _validate_url(r[3])
-            _validate_auth(r[2], result['base_url'], bool(r[6]))
+            _validate_connection(r[10], r[2], result['base_url'], bool(r[6]))
             try:
                 result['api_key'] = _decrypt(r[6]) if r[6] else ''
             except Exception as exc:
@@ -148,8 +167,8 @@ def update(ledger, owner, connection_id, **fields):
         sets.append("name=:n")
         params['n'] = _clean(fields['name'], 120)
     if 'provider' in fields:
-        if fields['provider'] not in PROVIDERS:
-            raise ModelGatewayError("provider must be anthropic|openai")
+        if not any(fields['provider'] in providers for providers in PROVIDERS.values()):
+            raise ModelGatewayError("unsupported provider")
         sets.append("provider=:p")
         params['p'] = fields['provider']
     if 'base_url' in fields:
@@ -172,14 +191,14 @@ def update(ledger, owner, connection_id, **fields):
     with ledger._tx() as con:
         if fields.get('state') != 'DISABLED':
             current = con.run(
-                """SELECT provider,base_url,secret_ciphertext
+                """SELECT provider,base_url,secret_ciphertext,model_kind
                    FROM model_connections
                    WHERE id=:i AND owner_id=:o AND state!='DELETED' FOR UPDATE""",
                 i=connection_id, o=owner)
             if not current:
                 raise ModelGatewayError("connection not found")
-            provider, base_url, secret = current[0]
-            _validate_auth(params.get('p', provider),
+            provider, base_url, secret, kind = current[0]
+            _validate_connection(kind, params.get('p', provider),
                            _validate_url(params.get('b', base_url)),
                            bool(params.get('c', secret)))
         rows = con.run(
@@ -223,12 +242,43 @@ def delete(ledger, owner, connection_id):
 
 
 def resolve(ledger, owner, connection_id):
-    return get(ledger, owner, connection_id, with_secret=True)
+    connection = get(ledger, owner, connection_id, with_secret=True)
+    return connection if connection and connection["model_kind"] == "chat" else None
+
+
+def _probe_embedding(connection):
+    ollama = connection["provider"] == "ollama"
+    uri = "/api/embed" if ollama else "/v1/embeddings"
+    payload = {"model": connection["model"], "input": ["AgentOne embedding test"]}
+    headers = {"Content-Type": "application/json"}
+    if connection["api_key"]:
+        headers["Authorization"] = "Bearer " + connection["api_key"]
+    request = urllib.request.Request(connection["base_url"] + uri,
+        data=json.dumps(payload).encode(), headers=headers)
+    try:
+        with model._opener(registered=True).open(
+            request, timeout=config.MODEL_CONNECT_TIMEOUT_SECONDS
+        ) as response:
+            data = json.loads(response.read(524288))
+        vectors = data["embeddings"] if ollama else [item["embedding"] for item in data["data"]]
+        if (len(vectors) != 1 or not isinstance(vectors[0], list)
+            or len(vectors[0]) != connection["embedding_dimensions"]
+            or any(type(value) not in (float, int) or not math.isfinite(value) for value in vectors[0])):
+            raise ModelGatewayError("embedding vector dimension or value mismatch")
+    except urllib.error.HTTPError as exc:
+        raise ModelGatewayError("embedding provider HTTP %s" % exc.code) from None
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        if isinstance(exc, ModelGatewayError):
+            raise
+        raise ModelGatewayError("embedding provider response unavailable") from None
 
 
 def _probe(connection):
     """One minimal provider call; returns latency or raises."""
     started = time.monotonic()
+    if connection["model_kind"] == "embedding":
+        _probe_embedding(connection)
+        return round(time.monotonic() - started, 3)
     try:
         model.invoke([{'role': 'user', 'content': 'ping'}], max_tokens=8,
                      timeout=config.MODEL_CONNECT_TIMEOUT_SECONDS,
@@ -239,7 +289,7 @@ def _probe(connection):
 
 
 def test(ledger, owner, connection_id):
-    connection = resolve(ledger, owner, connection_id)
+    connection = get(ledger, owner, connection_id, with_secret=True)
     if not connection:
         raise ModelGatewayError('connection not found')
     try:

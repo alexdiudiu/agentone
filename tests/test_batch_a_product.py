@@ -153,6 +153,19 @@ class BatchAProductTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ProductError):
                 self.product.create_memory_instance(owner, name, engine, link)
 
+    def test_embedding_connection_is_typed_and_cannot_bind_generation(self):
+        item = model_gateway.create(
+            self.db, self.owner, "bge", "ollama", model_gateway.OLLAMA_ORIGIN,
+            "bge-m3", None, model_kind="embedding", embedding_dimensions=1024)
+        self.assertEqual(model_gateway.get(self.db, self.owner, item["id"])["embedding_dimensions"], 1024)
+        self.assertIsNone(model_gateway.get(self.db, self.other, item["id"]))
+        self.assertIsNone(model_gateway.resolve(self.db, self.owner, item["id"]))
+        with self.assertRaises(ProductError):
+            self.product.create_memory_instance(self.owner, "wrong", "mem0", item["id"])
+        _, publication = self._published()
+        with self.assertRaises(ProductError):
+            self.product.deploy(self.owner, self.agent, publication["id"], "wrong", item["id"])
+
     def test_connection_delete_requires_releasing_live_bindings(self):
         _, pub = self._published()
         connection = model_gateway.create(

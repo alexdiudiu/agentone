@@ -2146,7 +2146,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = model_gateway.create(
                     self.ledger, user["id"], body.get("name"),
                     body.get("provider"), body.get("base_url"),
-                    body.get("model"), body.get("api_key"))
+                    body.get("model"), body.get("api_key"),
+                    model_kind=body.get("model_kind", "chat"),
+                    embedding_dimensions=body.get("embedding_dimensions"))
                 self.product.audit(user["id"], user["username"],
                                    "model_connection.create",
                                    "model:" + result["id"],

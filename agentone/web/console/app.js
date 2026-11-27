@@ -432,7 +432,7 @@ async function renderServices() {
 }
 
 function serviceModelField(models, selected = null) {
-  const active = models.filter(model => model.state === 'ACTIVE');
+  const active = models.filter(model => model.state === 'ACTIVE' && model.model_kind !== 'embedding');
   const unavailable = selected && !active.some(model => model.id === selected);
   const options = active.map(model =>
     `<option value="${esc(model.id)}" ${model.id === selected ? 'selected' : ''}>${esc(model.name)} · ${esc(model.model)}</option>`
@@ -682,11 +682,11 @@ async function renderCapabilities() {
     `<div class="grid g2"><div class="card"><h2>Skills</h2><div class="row"><input class="input" id="skill-name" placeholder="名称" style="max-width:180px"><button class="btn primary" id="create-skill">创建并发布 v1</button></div><textarea class="textarea" id="skill-content" placeholder="技能指令文本" style="margin-top:10px"></textarea>${(skills.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>名称</th><th>状态</th><th>修订</th><th>操作</th></tr></thead><tbody>${(skills.items||[]).map(s=>`<tr><td>${esc(s.name)}</td><td>${statusBadge(s.state)}</td><td>r${s.revision}</td><td><div class="actions">${s.state === 'ACTIVE' ? `<button class="btn small" data-skill-publish="${s.id}">发布</button>` : ''}${lifecycleActions('skills', s)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无 Skill。</div>'}</div>
       <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>处理</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${ingest[k.id] ? statusBadge(ingest[k.id].state) + (ingest[k.id].chunk_count ? ` <span class="small muted">· ${ingest[k.id].chunk_count} 块</span>` : '') : '<span class="small muted">-</span>'}${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<div class="small muted">${esc(String(ingest[k.id].error || '').slice(0, 60))}</div>` : ''}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<button class="btn small" data-kn-retry="${k.id}">重试处理</button>` : ''}${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
       <div class="card"><h2>固定 MCP</h2><table class="table"><thead><tr><th>服务</th><th>工具</th><th>状态</th></tr></thead><tbody><tr><td>${esc(mcp.name||mcp.id||'-')}</td><td>${(mcp.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td><td>${statusBadge(mcp.state||'ACTIVE')}</td></tr></tbody></table><div class="small muted" style="margin-top:8px">固定只读目录；不提供任意 MCP 地址或通用工具市场。</div></div>
-      <div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button><button class="btn small danger" data-mc-del="${esc(m.id)}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>
+      <div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label for="mc-kind">类型</label><select class="select" id="mc-kind"><option value="chat">对话</option><option value="embedding">Embedding</option></select></div><div class="field hidden" id="mc-dimensions-field"><label for="mc-dimensions">向量维度</label><input id="mc-dimensions" class="input" type="number" min="1" max="8192" value="1024"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option><option value="ollama" disabled>Ollama</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button><button class="btn small danger" data-mc-del="${esc(m.id)}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>
       <div class="card" style="grid-column:1/-1"><h2>Memory 实例</h2>
         <div class="formgrid"><div class="field"><label for="mi-name">名称</label><input class="input" id="mi-name"></div>
         <div class="field"><label for="mi-engine">引擎</label><select class="select" id="mi-engine"><option value="mem0">Mem0</option><option value="explicit">显式记忆</option></select></div>
-        <div class="field"><label for="mi-model">抽取模型</label><select class="select" id="mi-model"><option value="">请选择</option>${(models.items || []).filter(m => m.state === 'ACTIVE').map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div></div>
+        <div class="field"><label for="mi-model">抽取模型</label><select class="select" id="mi-model"><option value="">请选择</option>${(models.items || []).filter(m => m.state === 'ACTIVE' && m.model_kind !== 'embedding').map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div></div>
         <button class="btn primary" id="mi-create">创建实例</button>
         ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : (m.engine === 'mem0' ? ' · 抽取已暂停' : '')}</span></div>${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}</div>`).join('')}
       </div>
@@ -712,7 +712,7 @@ async function renderCapabilities() {
   $$('[data-mi-bind]').forEach(button => button.onclick = () => {
     const instance = (instances.items || []).find(item => item.id === button.dataset.miBind);
     if (!instance) return;
-    const choices = (models.items || []).filter(item => item.state === 'ACTIVE');
+    const choices = (models.items || []).filter(item => item.state === 'ACTIVE' && item.model_kind !== 'embedding');
     const options = choices.map(item =>
       `<option value="${esc(item.id)}" ${item.id === instance.model_connection_id ? 'selected' : ''}>${esc(item.name)}</option>`
     ).join('');
@@ -733,6 +733,14 @@ async function renderCapabilities() {
       finally { save.disabled = false; }
     };
   });
+  $('#mc-kind').onchange = () => {
+    const embedding = $('#mc-kind').value === 'embedding';
+    const provider = $('#mc-provider');
+    provider.querySelector('[value="ollama"]').disabled = !embedding;
+    provider.querySelector('[value="anthropic"]').disabled = embedding;
+    if (provider.selectedOptions[0]?.disabled) provider.value = embedding ? 'ollama' : 'openai';
+    $('#mc-dimensions-field').classList.toggle('hidden', !embedding);
+  };
   $('#mc-create').onclick = async () => {
     const button = $('#mc-create');
     button.disabled = true;
@@ -740,7 +748,8 @@ async function renderCapabilities() {
       await post('/api/model-connections', {
         name: $('#mc-name').value, provider: $('#mc-provider').value,
         base_url: $('#mc-base').value, model: $('#mc-model').value,
-        api_key: $('#mc-key').value
+        api_key: $('#mc-key').value, model_kind: $('#mc-kind').value,
+        embedding_dimensions: $('#mc-kind').value === 'embedding' ? Number($('#mc-dimensions').value) : null
       });
       $('#mc-key').value = '';
       toast('已创建');

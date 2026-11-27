@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS model_connections (
 );
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'anthropic';
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS secret_ciphertext TEXT;
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS model_kind TEXT NOT NULL DEFAULT 'chat';
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS embedding_dimensions INTEGER;
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS last_tested_at TIMESTAMPTZ;
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS last_test_error TEXT;
@@ -589,7 +591,7 @@ class ProductStore:
         if connection_id is not None and (
             not isinstance(connection_id, str) or not connection_id or not con.run(
                 """SELECT 1 FROM model_connections WHERE id=:i AND owner_id=:o
-                   AND state='ACTIVE' FOR SHARE""", i=connection_id, o=owner)
+                   AND state='ACTIVE' AND model_kind='chat' FOR SHARE""", i=connection_id, o=owner)
         ):
             raise ProductError('active model connection not found')
 

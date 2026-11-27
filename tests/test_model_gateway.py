@@ -96,6 +96,18 @@ class ConnectionEncryptionTests(unittest.TestCase):
                 "http://169.254.169.254", "m", "sk-secret")
 
 
+class EmbeddingProbeTests(unittest.TestCase):
+    def test_ollama_validates_dimension_and_uses_embed_route(self):
+        connection = {"provider": "ollama", "base_url": model_gateway.OLLAMA_ORIGIN,
+                      "model": "bge-m3", "api_key": "", "embedding_dimensions": 2}
+        opener = FakeOpener({"embeddings": [[0.25, -0.5]]})
+        with mock.patch.object(model, "_opener", return_value=opener):
+            model_gateway._probe_embedding(connection)
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, "dimension"):
+                model_gateway._probe_embedding(dict(connection, embedding_dimensions=3))
+        self.assertTrue(opener.requests[0].full_url.endswith("/api/embed"))
+
+
 class ProviderAdapterTests(unittest.TestCase):
     def test_openai_response_is_normalized(self):
         payload = {"choices": [{"finish_reason": "tool_calls", "message": {
