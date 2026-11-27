@@ -9,7 +9,9 @@
       frame.title = 'AgentOne 聊天';
       frame.style.cssText = 'display:block;border:0;width:100%;min-height:460px';
       frame.referrerPolicy = 'no-referrer';
-      frame.sandbox = 'allow-scripts allow-same-origin';
+      // The document CSP still prevents native form submissions. The
+      // sandbox permits the submit event used by the chat's fetch handler.
+      frame.sandbox = 'allow-scripts allow-same-origin allow-forms';
       frame.src = platform + '/apps/' + app + '/widget';
       const status = document.createElement('p');
       status.setAttribute('role', 'status');
