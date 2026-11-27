@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from provider.task_ledger import IdempotencyConflict, Ledger
 
 from . import config, metrics
-from .capabilities import CapabilityError, CapabilityStore
+from .capabilities import CapabilityError, CapabilityStore, normalize_loop
 from . import workload_token
 from .files import FileWorkspace
 from . import model as model_client
@@ -1133,7 +1133,12 @@ class Handler(BaseHTTPRequestHandler):
             if not job or job["tenant"] != principal["tenant"]:
                 return self._send(404, {"error": "tool job not found"})
             payload = payload_of(job)
-            if payload.get("agent_id") != principal.get("agent"):
+            claims = principal["payload"]
+            if (job.get("kind") != match.group(1) + "_tool"
+                    or payload.get("parent_job_id") != claims["j"]
+                    or payload.get("agent_id") != principal.get("agent")
+                    or payload.get("application_id") != claims.get("app")
+                    or payload.get("end_user_id") != claims.get("eu")):
                 return self._send(404, {"error": "tool job not found"})
             return self._send(200, _job_view(job))
 
@@ -1699,9 +1704,9 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             body = self._body()
-            execution = self.product.execution_by_job(job)
-            if execution and execution["model_calls"] >= 6:
-                return self._send(429, {"error": "model call budget exhausted"})
+            budget = normalize_loop((version.get("capabilities") or {}).get("loop"))
+            if not self.product.reserve_model_call(job, budget["max_model_calls"]):
+                return self._send(429, {"error": "model call budget exhausted or turn inactive"})
             started = time.monotonic()
             connection_id = session.get("model_connection_id")
             try:
@@ -1721,7 +1726,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(503, {"error": str(exc)})
             usage = result.get("usage") or {}
             self.product.update_execution(
-                job, model_calls=1, input_tokens=int(usage.get("input_tokens") or 0),
+                job, input_tokens=int(usage.get("input_tokens") or 0),
                 output_tokens=int(usage.get("output_tokens") or 0))
             self.product.record_model_usage(session, job, "inference", connection_id, started, result)
             return self._send(200, result)

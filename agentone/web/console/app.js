@@ -255,6 +255,7 @@ async function renderAgent(id) {
   const memory = caps.memory || {};
   const tools = caps.tools || {};
   const mcp = caps.mcp || {};
+  const loop = caps.loop || {};
   const skillIds = caps.skill_version_ids || [];
   const knIds = caps.knowledge_version_ids || [];
   for (const [list, ids] of [[options.skills, skillIds], [options.knowledge, knIds]]) {
@@ -286,6 +287,13 @@ async function renderAgent(id) {
           <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
         </div>
         <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
+        <div class="card" id="sec-loop"><h2>Loop 预算</h2>
+          <div class="formgrid">
+            <div class="field"><label for="loop-steps">最大步骤数</label><input class="input" id="loop-steps" type="number" min="1" max="12" value="${esc(loop.max_steps ?? 6)}"></div>
+            <div class="field"><label for="loop-model">最大模型调用数</label><input class="input" id="loop-model" type="number" min="1" max="24" value="${esc(loop.max_model_calls ?? 6)}"></div>
+            <div class="field"><label for="loop-tools">最大工具调用数</label><input class="input" id="loop-tools" type="number" min="1" max="64" value="${esc(loop.max_tool_calls ?? 12)}"></div>
+          </div>
+        </div>
         <div class="card" id="sec-versions"><h2>版本与发布</h2><div class="small muted">“保存为新版本”只创建不可变版本；在版本行点“发布”后才进入 ONLINE，之后才能部署服务。</div><div class="row" style="margin-top:10px"><button class="btn primary" id="create-version">保存为新版本</button></div><div id="version-msg" class="small muted" style="margin-top:8px"></div>
           ${liveVersions.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>版本</th><th>方式</th><th>发布状态</th><th>操作</th></tr></thead><tbody>${liveVersions.map(v => { const pub = pubByVersion[v.id]; return `<tr><td>v${v.seq}</td><td>${esc(modeLabel(v.mode))}</td><td>${pub ? statusBadge(pub.state) : '<span class="badge gray">未发布</span>'}</td><td>${pub ? `<div class="actions">${pub.state === 'ONLINE' ? `<button class="btn small" data-deploy="${pub.id}">部署服务</button>` : ''}${lifecycleActions('publications', pub)}</div>` : `<button class="btn small" data-publish="${v.id}">发布</button>`}</td></tr>`; }).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">还没有版本。</div>'}
           ${versions.some(v=>v.debug) ? '<div class="small muted" style="margin-top:8px">调试快照不列入普通版本。</div>' : ''}
@@ -295,7 +303,7 @@ async function renderAgent(id) {
      </div>`;
   bindNav();
   view.querySelector('.pagehead').classList.add('agent-editor-head');
-  const tabMap = {basic:['sec-basic'], runtime:['sec-mode','sec-model'], capabilities:['sec-cap'], versions:['sec-versions'], services:['sec-services'], debug:['sec-debug']};
+  const tabMap = {basic:['sec-basic'], runtime:['sec-mode','sec-model','sec-loop'], capabilities:['sec-cap'], versions:['sec-versions'], services:['sec-services'], debug:['sec-debug']};
   const tabEls = $$('#agent-tabs [data-tab]');
   for (const [name, ids] of Object.entries(tabMap)) {
     const panel = document.createElement('section');
@@ -311,7 +319,7 @@ async function renderAgent(id) {
     if (!Object.hasOwn(tabMap, name)) name = 'basic';
     const keys = tabMap[name];
     $$('.agent-panel').forEach(panel => { panel.hidden = panel.id !== 'agent-panel-' + name; });
-    ['sec-basic','sec-mode','sec-cap','sec-model','sec-versions','sec-services','sec-debug'].forEach(k => {
+    ['sec-basic','sec-mode','sec-cap','sec-model','sec-loop','sec-versions','sec-services','sec-debug'].forEach(k => {
       const el = document.getElementById(k); if (el) el.classList.toggle('hidden', !keys.includes(k));
     });
     tabEls.forEach(b => {
@@ -362,7 +370,9 @@ async function renderAgent(id) {
         skill_version_ids: $$('#skill-ids option:checked').map(x => x.value),
         knowledge_version_ids: $$('#kn-ids option:checked').map(x => x.value),
         mcp: mcpTools.length ? {service: options.mcp.id || 'runtime-docs-v1', tools: mcpTools} : {},
-        tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked}
+        tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked},
+        loop: {max_steps: Number($('#loop-steps').value), max_model_calls: Number($('#loop-model').value),
+               max_tool_calls: Number($('#loop-tools').value)}
       }
     };
   };

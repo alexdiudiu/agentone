@@ -406,6 +406,25 @@ class BatchAProductTests(unittest.TestCase):
         self.assertIsNone(self.product.deployment_by_token(
             dep["id"], "not-the-token"))
 
+    def test_model_budget_reservation_is_atomic_and_stops_at_terminal_turn(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        version, publication = self._published()
+        deployment = self.product.deploy(self.owner, self.agent, publication["id"], "service")
+        session = self.product.create_session(self.owner, deployment["id"])
+        turn = self.product.create_turn(self.owner, session["id"], "hello")
+        job_id = str(uuid.uuid4())
+        self.product.attach_turn_job(turn["id"], job_id)
+        self.product.create_execution(turn, job_id, "container", version["id"])
+        self.assertFalse(self.product.reserve_model_call(job_id, 2))
+        self.product.start_turn(turn["id"], job_id)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            admitted = list(pool.map(lambda _: self.product.reserve_model_call(job_id, 2), range(4)))
+        self.assertEqual(sum(admitted), 2)
+        self.assertEqual(self.product.execution_by_job(job_id)["model_calls"], 2)
+        self.product.finish_turn(turn["id"], "CANCELLED")
+        self.assertFalse(self.product.reserve_model_call(job_id, 3))
+
     def test_execution_is_idempotent_per_job(self):
         v, pub = self._published()
         dep = self.product.deploy(self.owner, self.agent, pub["id"], "service")

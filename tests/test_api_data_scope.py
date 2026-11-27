@@ -78,3 +78,26 @@ def test_invalid_completion_batch_never_writes_the_first_file():
         h._stage_completion_files({"owner_id": "owner", "session_id": "session"},
                                   {"valid.txt": "eA==", "../invalid": "eA=="})
     h.s3.put.assert_not_called()
+
+
+@pytest.mark.parametrize("job_kind,parent,app,user,status", [
+    ("code_tool", "job", None, None, 200),
+    ("code_tool", "other-job", None, None, 404),
+    ("browser_tool", "job", None, None, 404),
+    ("code_tool", "job", "other-app", None, 404),
+    ("code_tool", "job", None, "other-user", 404),
+])
+def test_runtime_tool_result_scope(job_kind, parent, app, user, status):
+    h = object.__new__(Handler)
+    workload = principal()
+    workload["resources"] = ["tools"]
+    h._principal = Mock(return_value=workload)
+    h._send = Mock()
+    h.ledger = Mock()
+    h.ledger.get.return_value = {
+        "id": "abc", "tenant": "tenant", "kind": job_kind, "state": "SUCCEEDED", "attempts": 1,
+        "payload": {"agent_id": "agent-1", "parent_job_id": parent,
+                    "application_id": app, "end_user_id": user}}
+    h.path = "/api/runtime/tools/code/abc"
+    h.do_GET()
+    assert h._send.call_args.args[0] == status

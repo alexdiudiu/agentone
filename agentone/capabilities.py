@@ -23,6 +23,25 @@ MAX_MEMORY_VALUE = 32768
 MAX_SKILL_BINDINGS = 3
 MAX_KNOWLEDGE_BINDINGS = 4
 MAX_MCP_CALLS_PER_TURN = 8
+LOOP_LIMITS = {
+    'max_steps': (6, 12),
+    'max_model_calls': (6, 24),
+    'max_tool_calls': (12, 64),
+}
+
+
+def normalize_loop(raw):
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise CapabilityError('loop binding must be an object')
+    limits = {}
+    for name, (default, maximum) in LOOP_LIMITS.items():
+        value = raw.get(name, default)
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise CapabilityError('loop.%s must be an integer between 1 and %d' % (name, maximum))
+        limits[name] = value
+    return limits
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS skills (
@@ -1119,6 +1138,7 @@ class CapabilityStore:
             raise CapabilityError('tool binding must be an object')
         return {'memory': memory, 'skill_version_ids': skills,
                 'knowledge_version_ids': knowledge, 'mcp': mcp,
+                'loop': normalize_loop(raw.get('loop')),
                 'tools': {'code': bool(tools_raw.get('code')),
                           'browser': bool(tools_raw.get('browser'))}}
 
@@ -1137,5 +1157,6 @@ class CapabilityStore:
             'skills': skills,
             'knowledge_version_ids': list(caps.get('knowledge_version_ids') or []),
             'mcp': caps.get('mcp') or {},
+            'loop': normalize_loop(caps.get('loop')),
             'tools': caps.get('tools') or {'code': False, 'browser': False},
         }

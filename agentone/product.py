@@ -1672,6 +1672,20 @@ class ProductStore:
                     'output_tokens': r[9], 'application_id': r[10],
                     'end_user_id': r[11]}
 
+    def reserve_model_call(self, job_id, limit):
+        with self.ledger._tx() as con:
+            active = con.run(
+                """SELECT id FROM agent_turns
+                    WHERE job_id=:j AND state IN ('RUNNING','RECOVERING')
+                      FOR UPDATE""", j=job_id)
+            if not active:
+                return False
+            return bool(con.run(
+                """UPDATE agent_executions
+                      SET model_calls=model_calls+1, updated_at=now()
+                    WHERE job_id=:j AND model_calls<:limit
+                    RETURNING job_id""", j=job_id, limit=limit))
+
     def update_execution(self, job_id, runtime_ref=None, state=None,
                          model_calls=0, input_tokens=0, output_tokens=0):
         with self.ledger._tx() as con:

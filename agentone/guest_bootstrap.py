@@ -272,7 +272,10 @@ def standard_loop(context):
     stats = None
     events = []
     answer = ''
-    for round_number in range(1, 7):
+    budget = caps.get('loop') or {}
+    max_tool_calls = budget.get('max_tool_calls', 12)
+    tool_calls = 0
+    for round_number in range(1, budget.get('max_steps', 6) + 1):
         reply = model_call(messages, tools, system)
         blocks = reply.get('content') or []
         messages.append({'role': 'assistant', 'content': blocks})
@@ -282,6 +285,12 @@ def standard_loop(context):
             for ordinal, use in enumerate(uses, start=1):
                 invocation = {'step': round_number, 'ordinal': ordinal}
                 name = use.get('name')
+                if tool_calls >= max_tool_calls:
+                    events.append({'name': name, 'status': 'SKIPPED'})
+                    results.append({'type': 'tool_result', 'tool_use_id': use['id'],
+                                    'content': 'tool budget exhausted', 'is_error': True})
+                    continue
+                tool_calls += 1
                 try:
                     if name == 'summarize_csv':
                         value = stats = summarize_csv()
