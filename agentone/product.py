@@ -293,6 +293,14 @@ CREATE INDEX IF NOT EXISTS agent_sessions_app_user
   ON agent_sessions(application_id, end_user_id, created_at);
 CREATE INDEX IF NOT EXISTS application_credentials_app
   ON application_credentials(application_id, state);
+CREATE TABLE IF NOT EXISTS end_user_access_tokens (
+  token_hash TEXT PRIMARY KEY,
+  credential_id TEXT NOT NULL REFERENCES application_credentials(id),
+  session_id TEXT NOT NULL REFERENCES agent_sessions(id),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS end_user_access_tokens_session ON end_user_access_tokens(session_id);
 CREATE INDEX IF NOT EXISTS application_deployments_app
   ON application_deployments(application_id);
 -- One execution row per ledger job: retries/requeues reuse it instead of
@@ -802,6 +810,49 @@ class ProductStore:
                     'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
 
     # ------------------------------------------------------ applications
+    def issue_end_user_access(self, principal, session_id):
+        token = 'aou_' + secrets.token_urlsafe(32)
+        with self.ledger._tx() as con:
+            lock_owner(con, principal['owner_id'])
+            rows = con.run(
+                """INSERT INTO end_user_access_tokens(token_hash, credential_id, session_id, expires_at)
+                   SELECT :h,c.id,s.id,now() + interval '15 minutes'
+                   FROM agent_sessions s
+                   JOIN customer_applications a ON a.id=s.application_id
+                   JOIN application_credentials c ON c.application_id=a.id AND c.id=:c
+                   JOIN application_deployments b ON b.application_id=a.id AND b.deployment_id=s.deployment_id
+                   JOIN agent_deployments d ON d.id=b.deployment_id AND d.owner_id=s.owner_id
+                   WHERE s.id=:s AND s.owner_id=:o AND s.end_user_id=:u AND s.state='ACTIVE'
+                     AND s.deployment_id=:d AND a.id=:a AND a.state='ACTIVE' AND d.state='ACTIVE'
+                     AND c.state='ACTIVE' AND (c.expires_at IS NULL OR c.expires_at>now())
+                   RETURNING expires_at""",
+                h=_sha(token), c=principal['credential_id'], s=session_id,
+                o=principal['owner_id'], u=principal['end_user_id'], d=principal['id'],
+                a=principal['application_id'])
+            if not rows:
+                return None
+        return {'token': token, 'expires_at': rows[0][0], 'session_id': session_id}
+
+    def end_user_access(self, token, deployment_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT s.owner_id,s.application_id,s.end_user_id,s.id
+                   FROM end_user_access_tokens t
+                   JOIN agent_sessions s ON s.id=t.session_id
+                   JOIN customer_applications a ON a.id=s.application_id AND a.owner_id=s.owner_id
+                   JOIN application_credentials c ON c.id=t.credential_id AND c.application_id=a.id
+                   JOIN application_deployments b ON b.application_id=a.id AND b.deployment_id=s.deployment_id
+                   JOIN agent_deployments d ON d.id=b.deployment_id AND d.owner_id=s.owner_id
+                   WHERE t.token_hash=:h AND t.expires_at>now() AND t.revoked_at IS NULL
+                     AND s.deployment_id=:d AND s.state='ACTIVE' AND a.state='ACTIVE' AND d.state='ACTIVE'
+                     AND c.state='ACTIVE' AND (c.expires_at IS NULL OR c.expires_at>now())""",
+                h=_sha(token), d=deployment_id)
+        if not rows:
+            return None
+        owner, app, end_user, session_id = rows[0]
+        return {'kind':'browser', 'id':deployment_id, 'owner_id':owner,
+                'application_id':app, 'end_user_id':end_user, 'session_id':session_id}
+
     def create_application(self, owner, name):
         name = str(name or '').strip()
         if not name or len(name.encode()) > 120:

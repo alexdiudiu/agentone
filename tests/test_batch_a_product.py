@@ -34,6 +34,15 @@ class BatchAProductTests(unittest.TestCase):
             self.owner, "csv-analyst", "container", {})
 
     def tearDown(self):
+        if hasattr(self, "_access_app"):
+            with self.db._tx() as con:
+                con.run("""DELETE FROM end_user_access_tokens WHERE credential_id IN
+                           (SELECT id FROM application_credentials WHERE application_id=:a)""",
+                        a=self._access_app)
+                con.run("DELETE FROM agent_sessions WHERE application_id=:a", a=self._access_app)
+                con.run("DELETE FROM application_deployments WHERE application_id=:a", a=self._access_app)
+                con.run("DELETE FROM application_credentials WHERE application_id=:a", a=self._access_app)
+                con.run("DELETE FROM customer_applications WHERE id=:a", a=self._access_app)
         if hasattr(self, "_experience_app"):
             self._remove_experience_profile(self._experience_app)
         if getattr(self, "_test_memory", False):
@@ -86,6 +95,29 @@ class BatchAProductTests(unittest.TestCase):
         with self.assertRaises(ProductError):
             self.product.create_version(self.other, self.agent, "configured",
                                         "container", "overwrite")
+
+    def test_browser_access_is_scoped_to_session_and_revoked_with_application_key(self):
+        _, publication = self._published()
+        dep = self.product.deploy(self.owner, self.agent, publication["id"], "browser")["id"]
+        self._access_app = self.product.create_application(self.owner, "browser app")["id"]
+        self.product.bind_application_deployment(self.owner, self._access_app, dep)
+        credential = self.product.issue_application_credential(self.owner, self._access_app)
+        principal = dict(self.product.application_by_token(credential["token"], dep),
+                         id=dep, end_user_id="alice")
+        session = self.product.create_session(self.owner, dep, application_id=self._access_app,
+                                              end_user_id="alice")["id"]
+        access = self.product.issue_end_user_access(principal, session)
+        self.assertEqual(self.product.end_user_access(access["token"], dep)["session_id"], session)
+        self.assertIsNone(self.product.end_user_access(access["token"], "other"))
+        self.assertIsNone(self.product.issue_end_user_access(dict(principal, end_user_id="bob"), session))
+        with self.db._tx() as con:
+            con.run("UPDATE end_user_access_tokens SET expires_at=now() - interval '1 second' WHERE session_id=:s",
+                    s=session)
+        self.assertIsNone(self.product.end_user_access(access["token"], dep))
+        access = self.product.issue_end_user_access(principal, session)
+        self.product.revoke_application_credential(self.owner, self._access_app, credential["id"])
+        self.assertIsNone(self.product.end_user_access(access["token"], dep))
+        self.assertIsNone(self.product.issue_end_user_access(principal, session))
 
     def test_application_experience_profile_is_owner_scoped(self):
         app = self.product.create_application(self.owner, "experience")["id"]

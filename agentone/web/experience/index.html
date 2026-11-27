@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentOne 应用体验</title>
+  <link rel="stylesheet" href="/experience/client.css">
+  <script defer src="/experience/client.js"></script>
+</head>
+<body>
+  <main>
+    <h1 id="title">应用体验</h1>
+    <p id="welcome" hidden></p>
+    <form id="connect">
+      <label>智能体服务 ID<input id="service" required></label>
+      <label>会话 ID<input id="session" required></label>
+      <label>短期会话凭据<input id="token" type="password" autocomplete="off" required></label>
+      <button>进入会话</button>
+    </form>
+    <section id="chat" hidden aria-label="聊天">
+      <ol id="messages"></ol>
+      <form id="send">
+        <label>消息<textarea id="input" maxlength="4096" required></textarea></label>
+        <button>发送</button>
+      </form>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

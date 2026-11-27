@@ -253,6 +253,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", request_id)
+        if getattr(self, "_sensitive_response", False):
+            self.send_header("Cache-Control", "no-store")
+        if getattr(self, "_experience_response", False):
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; script-src 'self'; style-src 'self'; "
+                             "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
         started = getattr(self, "_request_started", None)
@@ -470,6 +478,8 @@ class Handler(BaseHTTPRequestHandler):
         if not match:
             return None
         deployment_id, token = match.group(1), header[7:].strip()
+        if token.startswith("aou_"):
+            return self.product.end_user_access(token, deployment_id)
         app = self._application_principal(deployment_id, token)
         if app:
             return app
@@ -490,6 +500,8 @@ class Handler(BaseHTTPRequestHandler):
             r"^/v1/endpoints/[0-9a-f-]+/sessions/([0-9a-f-]+)(.*)$", path)
         if not match:
             return self._send(404, {"error": "not found"})
+        if dep["kind"] == "browser" and (match.group(1) != dep["session_id"] or match.group(2)):
+            return self._send(404, {"error": "session not found"})
         session = self.product.get_endpoint_session(
             dep["owner_id"], match.group(1), dep.get("application_id"),
             dep.get("end_user_id"))
@@ -512,8 +524,17 @@ class Handler(BaseHTTPRequestHandler):
                               "application/octet-stream")
         if suffix:
             return self._send(404, {"error": "not found"})
-        return self._send(200, {"session": session,
-                                "turns": self.product.list_turns(dep["owner_id"], session["id"])})
+        turns = self.product.list_turns(dep["owner_id"], session["id"])
+        if dep["kind"] == "browser":
+            self._sensitive_response = True
+            profile = self.product.get_ui_profile(dep["owner_id"], dep["application_id"]) or {}
+            return self._send(200, {
+                "session": {"id": session["id"], "application_id": dep["application_id"]},
+                "profile": {key: profile.get(key) for key in ("title", "welcome")},
+                "turns": [{key: turn.get(key) for key in
+                           ("id", "input", "assistant_message", "state")} for turn in turns],
+            })
+        return self._send(200, {"session": session, "turns": turns})
 
     def _endpoint_post(self):
         dep = self._endpoint_auth()
@@ -523,7 +544,18 @@ class Handler(BaseHTTPRequestHandler):
         base = re.match(r"^/v1/endpoints/([0-9a-f-]+)(.*)$", self.path.split("?", 1)[0])
         rest = base.group(2) if base else ""
         actor = ("app:%s:%s" % (dep["application_id"], dep["end_user_id"])
-                 if dep.get("kind") == "application" else "endpoint")
+                 if dep.get("kind") in ("application", "browser") else "endpoint")
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "object body required"})
+        exchange = re.fullmatch(r"/sessions/([0-9a-f-]+)/access-token", rest)
+        if exchange and dep["kind"] == "application":
+            access = self.product.issue_end_user_access(dep, exchange.group(1))
+            if not access:
+                return self._send(404, {"error": "session not found"})
+            self._sensitive_response = True
+            return self._send(201, access)
+        if dep["kind"] == "browser" and rest != "/sessions/" + dep["session_id"] + "/turns":
+            return self._send(404, {"error": "session not found"})
         if rest == "/sessions":
             try:
                 session = self.product.create_session(
@@ -961,6 +993,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ GET
     def do_GET(self):
+        if re.fullmatch(r"/apps/[0-9a-f-]+/?", self.path) or self.path in ("/experience/client.js", "/experience/client.css"):
+            from pathlib import Path
+            assets = {
+                "/experience/client.js": ("client.js", "text/javascript; charset=utf-8"),
+                "/experience/client.css": ("client.css", "text/css; charset=utf-8"),
+            }
+            filename, mime = assets.get(self.path, ("index.html", "text/html; charset=utf-8"))
+            payload = (Path(__file__).with_name("web") / "experience" / filename).read_bytes()
+            self._experience_response = True
+            return self._send(200, payload, mime)
         if self.path in ("/", "/index.html", "/ui", "/ui/"):
             try:
                 from pathlib import Path
