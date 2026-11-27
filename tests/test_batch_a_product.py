@@ -10,6 +10,7 @@ import uuid
 from unittest import mock
 
 from agentone import config, model_gateway
+from agentone.capabilities import CapabilityStore
 from agentone.product import ProductError, ProductStore
 from agentone.store import PlatformStore, token_hash
 from provider.task_ledger import Ledger, ensure_test_database
@@ -33,6 +34,8 @@ class BatchAProductTests(unittest.TestCase):
             self.owner, "csv-analyst", "container", {})
 
     def tearDown(self):
+        if getattr(self, "_test_memory", False):
+            self._remove_test_memory()
         with self.db._tx() as con:
             for owner in (self.owner, self.other):
                 con.run("""DELETE FROM agent_executions WHERE turn_id IN
@@ -149,6 +152,39 @@ class BatchAProductTests(unittest.TestCase):
         ]:
             with self.subTest(name=name), self.assertRaises(ProductError):
                 self.product.create_memory_instance(owner, name, engine, link)
+
+    def test_memory_namespaces_and_revision_pinning(self):
+        _, publication = self._published()
+        one = self.product.create_memory_instance(self.owner, "one", "explicit")["id"]
+        two = self.product.create_memory_instance(self.owner, "two", "explicit")["id"]
+        foreign = self.product.create_memory_instance(self.other, "foreign", "explicit")["id"]
+        with self.assertRaisesRegex(ProductError, "memory instance not found"):
+            self.product.deploy(self.owner, self.agent, publication["id"], "foreign",
+                                memory_instance_id=foreign)
+        dep = self.product.deploy(self.owner, self.agent, publication["id"], "svc", memory_instance_id=one)
+        old = self.product.create_session(self.owner, dep["id"])["id"]
+        self.product.switch_deployment(self.owner, dep["id"], publication["id"], memory_instance_id=two)
+        new = self.product.create_session(self.owner, dep["id"])["id"]
+        self.assertEqual(self.product.get_endpoint_session(self.owner, old)["memory_instance_id"], one)
+        self.assertEqual(self.product.get_endpoint_session(self.owner, new)["memory_instance_id"], two)
+        store = CapabilityStore(self.db)
+        store.init()
+        scope = {"owner_id": self.owner, "agent_id": self.agent, "memory_instance_id": one,
+                 "application_id": "app-one", "end_user_id": "alice"}
+        self._test_memory = True
+        store.memory_put(scope, "long_term", "key", "first")
+        store.memory_put(dict(scope, memory_instance_id=two), "long_term", "key", "second")
+        self.assertEqual(store.memory_get(scope, "long_term", "key")["value"], "first")
+        self.assertEqual(store.memory_get(dict(scope, agent_id="another"), "long_term", "key")["value"], "first")
+        self.assertEqual(store.memory_get(dict(scope, memory_instance_id=two), "long_term", "key")["value"], "second")
+        for isolated in (dict(scope, memory_instance_id=None), dict(scope, end_user_id="bob"),
+                         dict(scope, application_id="app-two")):
+            self.assertIsNone(store.memory_get(isolated, "long_term", "key"))
+
+    def _remove_test_memory(self):
+        with self.db._tx() as con:
+            con.run("DELETE FROM memory_items WHERE owner_id=:o", o=self.owner)
+            con.run("DELETE FROM ledger_jobs WHERE tenant=:o", o=self.owner)
 
     def test_session_is_pinned_when_deployment_switches(self):
         v1, p1 = self._published()

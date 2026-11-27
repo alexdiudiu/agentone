@@ -161,7 +161,7 @@ def _openai_messages(messages, system):
 
 
 def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
-           connection=None):
+           connection=None, json_output=False):
     base, name, key, provider = _connection(connection)
     if provider == 'openai':
         try:
@@ -169,6 +169,8 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
         except (KeyError, AttributeError, TypeError) as exc:
             raise ModelError('model messages invalid') from exc
         body = {'model': name, 'max_tokens': int(max_tokens), 'messages': translated}
+        if json_output:
+            body['response_format'] = {'type': 'json_object'}
         if tools:
             body['tools'] = [
                 {'type': 'function',

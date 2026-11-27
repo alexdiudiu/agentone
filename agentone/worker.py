@@ -5,6 +5,8 @@ import os
 import threading
 import time
 import uuid
+import urllib.error
+import urllib.request
 
 from provider.task_ledger import (
     Ledger, LeaseExpired, StaleFence, StaleObservation, InvalidState, LedgerError,
@@ -70,6 +72,36 @@ def _release(ledger, adapter, job_id, ref):
         ledger.release_succeeded(job_id, runtime_ref=ref)
     except LedgerError:
         pass
+
+
+class MemoryGatewayLLM:
+    """Mem0 adapter using the platform gateway with a job-scoped credential."""
+
+    def __init__(self, job, payload, worker):
+        self.job = job
+        self.payload = payload
+        self.worker = worker
+
+    def generate_response(self, messages, response_format=None):
+        token = workload_token.issue(
+            config.WORKLOAD_KEY, self.job["tenant"], self.payload["agent_id"],
+            self.job["id"], ttl=90, resources=("memory_model",))
+        claims = workload_token.verify(config.WORKLOAD_KEY, token)
+        claims.update(worker=self.worker, fence=self.job["fence_token"])
+        token = workload_token.sign(config.WORKLOAD_KEY, claims)
+        request = urllib.request.Request(
+            config.DATA_API_URL.rstrip("/") + "/api/runtime/memory-model",
+            data=json.dumps({"messages": messages}).encode(),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=75) as reply:
+                return json.loads(reply.read(100000))["text"]
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError("memory gateway HTTP %s" % exc.code) from None
+        except (OSError, ValueError, KeyError):
+            raise RuntimeError("memory gateway unavailable") from None
 
 
 class Worker:
@@ -186,7 +218,10 @@ class Worker:
                 payload.get("agent_id"), session_id=payload.get("session_id"),
                 application_id=payload.get("application_id"),
                 end_user_id=payload.get("end_user_id"),
-                scope=payload.get("scope") or "long_term", guard=guard)
+                scope=payload.get("scope") or "long_term", guard=guard,
+                source_turn_id=turn["id"], memory_instance_id=payload.get("memory_instance_id"),
+                llm=(MemoryGatewayLLM(job, payload, self.worker_id)
+                     if payload.get("memory_instance_id") else None))
             return {"memories": result if isinstance(result, list) else result}
         return self._run_control(job, payload, work)
 

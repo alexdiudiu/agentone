@@ -222,6 +222,8 @@ CREATE TABLE IF NOT EXISTS memory_instances (
 );
 ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS model_connection_id
   TEXT REFERENCES model_connections(id);
+ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS memory_instance_id
+  TEXT REFERENCES memory_instances(id);
 ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS service_revision_id
   TEXT REFERENCES agent_service_revisions(id);
 CREATE TABLE IF NOT EXISTS usage_events (
@@ -611,7 +613,16 @@ class ProductStore:
         return [{'id': row[0], 'name': row[1], 'engine': row[2],
                  'model_connection_id': row[3], 'created_at': row[4]} for row in rows]
 
-    def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None):
+    @staticmethod
+    def _require_memory_instance(con, owner, instance_id):
+        if instance_id is not None and (
+            not isinstance(instance_id, str) or not con.run(
+                "SELECT 1 FROM memory_instances WHERE id=:i AND owner_id=:o",
+                i=instance_id, o=owner)
+        ):
+            raise ProductError('memory instance not found')
+
+    def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None, memory_instance_id=None):
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             require_active(con, owner, 'agents', agent_id)
@@ -622,6 +633,7 @@ class ProductStore:
             if not rows:
                 raise ProductError('online publication not found')
             self._require_model_connection(con, owner, model_connection_id)
+            self._require_memory_instance(con, owner, memory_instance_id)
             token = secrets.token_urlsafe(24)
             did = _id()
             con.run(
@@ -634,14 +646,14 @@ class ProductStore:
             con.run(
                 """INSERT INTO agent_service_revisions(
                        id,deployment_id,owner_id,generation,publication_id,version_id,
-                       previous_revision_id,action,actor_user_id,reason,model_connection_id)
-                   VALUES(:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'',:mc)""",
+                       previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id)
+                   VALUES(:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'' ,:mc,:mi)""",
                 i=rid, d=did, o=owner, p=publication_id, v=rows[0][0], a=owner,
-                mc=model_connection_id)
+                mc=model_connection_id, mi=memory_instance_id)
             return {'id': did, 'publication_id': publication_id,
                     'version_id': rows[0][0], 'endpoint_token': token,
                     'revision_id': rid, 'generation': 1,
-                    'model_connection_id': model_connection_id}
+                    'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
 
     def list_deployments(self, owner, agent_id=None):
         with self.ledger._tx() as con:
@@ -682,7 +694,7 @@ class ProductStore:
             rows = con.run(
                 """SELECT r.id,r.generation,r.publication_id,r.version_id,
                           r.previous_revision_id,r.action,r.actor_user_id,r.reason,
-                          r.created_at,v.seq,r.model_connection_id
+                          r.created_at,v.seq,r.model_connection_id,r.memory_instance_id
                      FROM agent_service_revisions r
                      LEFT JOIN agent_versions v ON v.id=r.version_id
                     WHERE r.deployment_id=:d AND r.owner_id=:o
@@ -691,7 +703,7 @@ class ProductStore:
                      'version_id': r[3], 'previous_revision_id': r[4],
                      'action': r[5], 'actor_user_id': r[6],
                      'reason': r[7], 'created_at': r[8], 'version_seq': r[9],
-                     'model_connection_id': r[10]}
+                     'model_connection_id': r[10], 'memory_instance_id': r[11]}
                     for r in rows]
 
     def deployment_by_token(self, deployment_id, token):
@@ -709,7 +721,8 @@ class ProductStore:
                     'active_version_id': r[3], 'state': r[4]}
 
     def switch_deployment(self, owner, deployment_id, publication_id,
-                          actor_id=None, reason='', *, model_connection_id=_UNSET):
+                          actor_id=None, reason='', *, model_connection_id=_UNSET,
+                          memory_instance_id=_UNSET):
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             require_active(con, owner, 'deployments', deployment_id)
@@ -727,30 +740,33 @@ class ProductStore:
             generation, vid, _agent = rows[0]
             require_active(con, owner, 'agents', _agent)
             previous = con.run(
-                """SELECT id,model_connection_id FROM agent_service_revisions
+                """SELECT id,model_connection_id,memory_instance_id FROM agent_service_revisions
                     WHERE deployment_id=:d ORDER BY generation DESC LIMIT 1""",
                 d=deployment_id)
             previous_id = previous[0][0] if previous else None
             if model_connection_id is _UNSET:
                 model_connection_id = previous[0][1] if previous else None
+            if memory_instance_id is _UNSET:
+                memory_instance_id = previous[0][2] if previous else None
             self._require_model_connection(con, owner, model_connection_id)
+            self._require_memory_instance(con, owner, memory_instance_id)
             next_gen = int(generation) + 1
             rid = _id()
             con.run(
                 """INSERT INTO agent_service_revisions(
                        id,deployment_id,owner_id,generation,publication_id,version_id,
-                       previous_revision_id,action,actor_user_id,reason,model_connection_id)
-                   VALUES(:i,:d,:o,:g,:p,:v,:prev,'SWITCH',:a,:r,:mc)""",
+                       previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id)
+                   VALUES(:i,:d,:o,:g,:p,:v,:prev,'SWITCH',:a,:r,:mc,:mi)""",
                 i=rid, d=deployment_id, o=owner, g=next_gen, p=publication_id,
                 v=vid, prev=previous_id, a=actor_id, r=str(reason or '')[:500],
-                mc=model_connection_id)
+                mc=model_connection_id, mi=memory_instance_id)
             con.run(
                 """UPDATE agent_deployments SET publication_id=:p, active_version_id=:v,
                        generation=:g, updated_at=now()
                     WHERE id=:d AND owner_id=:o""",
                 p=publication_id, v=vid, g=next_gen, d=deployment_id, o=owner)
             return {'version_id': vid, 'revision_id': rid, 'generation': next_gen,
-                    'model_connection_id': model_connection_id}
+                    'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
 
     # ------------------------------------------------------ applications
     def create_application(self, owner, name):
@@ -950,6 +966,14 @@ class ProductStore:
                           revision,created_at,closed_at,application_id,end_user_id,
                           (SELECT r.model_connection_id FROM agent_service_revisions r
                             WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT r.memory_instance_id FROM agent_service_revisions r
+                            WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT jsonb_build_object('engine', m.engine, 'model_connection_id', m.model_connection_id)
+                             FROM agent_service_revisions r JOIN memory_instances m
+                               ON m.id=r.memory_instance_id AND m.owner_id=r.owner_id
+                            WHERE r.id=agent_sessions.service_revision_id
                               AND r.owner_id=agent_sessions.owner_id)
                      FROM agent_sessions
                     WHERE id=:i AND owner_id=:o
@@ -963,7 +987,8 @@ class ProductStore:
                     'deployment_id': r[3], 'version_id': r[4], 'title': r[5],
                     'state': r[6], 'revision': r[7], 'created_at': r[8],
                     'closed_at': r[9], 'application_id': r[10],
-                    'end_user_id': r[11], 'model_connection_id': r[12]}
+                    'end_user_id': r[11], 'model_connection_id': r[12],
+                    'memory_instance_id': r[13], 'memory_instance': r[14]}
 
     def list_sessions(self, owner, agent_id=None):
         with self.ledger._tx() as con:

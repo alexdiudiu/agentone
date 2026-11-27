@@ -114,10 +114,13 @@ CREATE TABLE IF NOT EXISTS memory_items (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS memory_items_key ON memory_items(
+ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS memory_instance_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS memory_items_instance_key ON memory_items(
   owner_id, COALESCE(application_id, ''), COALESCE(end_user_id, ''),
-  agent_id, COALESCE(session_id, ''), scope, key
+  COALESCE(memory_instance_id, ''), (CASE WHEN memory_instance_id IS NULL THEN agent_id ELSE '' END),
+  COALESCE(session_id, ''), scope, key
 );
+DROP INDEX IF EXISTS memory_items_key;
 CREATE INDEX IF NOT EXISTS memory_items_state ON memory_items(owner_id, state);
 ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS index_state TEXT NOT NULL DEFAULT 'PENDING';
 ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS content_sha256 TEXT;
@@ -143,6 +146,7 @@ CREATE TABLE IF NOT EXISTS memory_facts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS memory_instance_id TEXT;
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS revision INT NOT NULL DEFAULT 1;
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS supersedes TEXT;
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
@@ -566,13 +570,14 @@ class CapabilityStore:
                           WHERE owner_id=:o
                             AND COALESCE(application_id,'')=COALESCE(:a,'')
                             AND COALESCE(end_user_id,'')=COALESCE(:u,'')
-                            AND agent_id=:g
+                            AND (CAST(:m AS TEXT) IS NOT NULL OR agent_id=:g)
+                            AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
                             AND COALESCE(session_id,'')=COALESCE(:s,'')
                             AND scope=:sc AND key=:k""" +
                        (" FOR UPDATE" if for_update else ""),
                        o=scope_ctx['owner_id'], a=scope_ctx.get('application_id'),
                        u=scope_ctx.get('end_user_id'),
-                       g=scope_ctx['agent_id'], s=session_id, sc=scope, k=key)
+                       g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'), s=session_id, sc=scope, k=key)
         return rows[0] if rows else None, session_id
 
     def memory_get(self, scope_ctx, scope, key):
@@ -591,13 +596,14 @@ class CapabilityStore:
                               WHERE owner_id=:o
                                 AND COALESCE(application_id,'')=COALESCE(:a,'')
                                 AND COALESCE(end_user_id,'')=COALESCE(:u,'')
-                                AND agent_id=:g
+                                AND (CAST(:m AS TEXT) IS NOT NULL OR agent_id=:g)
+                            AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
                                 AND COALESCE(session_id,'')=COALESCE(:s,'')
                                 AND scope=:sc AND state='ACTIVE'
                               ORDER BY key""",
                            o=scope_ctx['owner_id'], a=scope_ctx.get('application_id'),
                            u=scope_ctx.get('end_user_id'),
-                           g=scope_ctx['agent_id'], s=session_id, sc=scope)
+                           g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'), s=session_id, sc=scope)
             return [{'key': r[0], 'revision': r[1], 'updated_at': r[2]}
                     for r in rows]
 
@@ -626,21 +632,22 @@ class CapabilityStore:
             row, session_id = self._memory_key(con, scope_ctx, scope, key, for_update=True)
             if row is None:
                 count = con.run("""SELECT count(*) FROM memory_items
-                                   WHERE owner_id=:o AND agent_id=:g
+                                   WHERE owner_id=:o AND (CAST(:m AS TEXT) IS NOT NULL OR agent_id=:g)
+                            AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
                                      AND scope=:sc AND state='ACTIVE'""",
                                 o=scope_ctx['owner_id'],
-                                g=scope_ctx['agent_id'], sc=scope)[0][0]
+                                g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'), sc=scope)[0][0]
                 if int(count) >= MAX_MEMORY_KEYS:
                     raise CapabilityError('memory key quota exceeded')
                 item_id = _id()
                 con.run("""INSERT INTO memory_items(id,owner_id,application_id,
-                           end_user_id,agent_id,session_id,scope,key,value,
+                           end_user_id,agent_id,session_id,scope,key,value,memory_instance_id,
                            revision,state,provenance,content_sha256,index_state)
-                           VALUES(:i,:o,:a,:u,:g,:s,:sc,:k,:v,1,'ACTIVE',
+                           VALUES(:i,:o,:a,:u,:g,:s,:sc,:k,:v,:m,1,'ACTIVE',
                                   (:p)::jsonb,:h,'PENDING')""",
                         i=item_id, o=scope_ctx['owner_id'],
                         a=scope_ctx.get('application_id'),
-                        u=scope_ctx.get('end_user_id'), g=scope_ctx['agent_id'],
+                        u=scope_ctx.get('end_user_id'), g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'),
                         s=session_id, sc=scope, k=key, v=value,
                         p=json.dumps(provenance or {}), h=digest)
                 result = {'id': item_id, 'key': key, 'revision': 1,
@@ -706,9 +713,16 @@ class CapabilityStore:
         owner = scope_ctx['owner_id']
         agent_id = scope_ctx['agent_id']
         session_id = scope_ctx.get('session_id')
-        clauses = ["owner_id=:o", "agent_id=:g", "state='ACTIVE'",
+        instance_id = scope_ctx.get("memory_instance_id")
+        clauses = ["owner_id=:o", "state='ACTIVE'",
                    "(expires_at IS NULL OR expires_at>now())"]
-        params = {"o": owner, "g": agent_id, "n": min(int(limit), 20)}
+        params = {"o": owner, "n": min(int(limit), 20)}
+        if instance_id:
+            clauses.append("memory_instance_id=:m")
+            params["m"] = instance_id
+        else:
+            clauses.extend(("memory_instance_id IS NULL", "agent_id=:g"))
+            params["g"] = agent_id
         for field in ("application_id", "end_user_id"):
             value = scope_ctx.get(field)
             if value is None:
@@ -726,7 +740,8 @@ class CapabilityStore:
                 must = [
                     {"key": "kind", "match": {"value": "fact"}},
                     {"key": "owner_id", "match": {"value": owner}},
-                    {"key": "agent_id", "match": {"value": agent_id}},
+                    {"key": "memory_instance_id" if instance_id else "agent_id",
+                     "match": {"value": instance_id or agent_id}},
                     {"key": "state", "match": {"value": "ACTIVE"}},
                 ]
                 if session_id:
@@ -828,19 +843,19 @@ class CapabilityStore:
     # ------------------------------------------------------- extracted facts
     def memory_fact_list(self, owner, state='ACTIVE', agent_id=None,
                          application_id=None, end_user_id=None, session_id=None,
-                         scope=None, limit=100):
+                         scope=None, limit=100, memory_instance_id=None):
         clauses = ["owner_id=:o", "state=:s"]
         params = {'o': owner, 's': state, 'n': min(int(limit), 200)}
         for name, value in (
                 ('agent_id', agent_id), ('application_id', application_id),
                 ('end_user_id', end_user_id), ('session_id', session_id),
-                ('scope', scope)):
+                ('scope', scope), ('memory_instance_id', memory_instance_id)):
             if value is not None:
                 clauses.append('%s=:%s' % (name, name))
                 params[name] = value
         sql = ("""SELECT id,agent_id,application_id,end_user_id,session_id,scope,
                          text,state,confidence,source_turn_id,extractor,
-                         superseded_by,expires_at,created_at,updated_at
+                         superseded_by,expires_at,created_at,updated_at,memory_instance_id
                     FROM memory_facts WHERE """ + " AND ".join(clauses) +
                " ORDER BY created_at DESC LIMIT :n")
         with self.ledger._tx() as con:
@@ -850,7 +865,7 @@ class CapabilityStore:
                      'text': r[6], 'state': r[7], 'confidence': r[8],
                      'source_turn_id': r[9], 'extractor': r[10],
                      'superseded_by': r[11], 'expires_at': r[12],
-                     'created_at': r[13], 'updated_at': r[14]}
+                     'created_at': r[13], 'updated_at': r[14], 'memory_instance_id': r[15]}
                     for r in rows]
 
     def memory_fact_get(self, owner, fact_id):
@@ -927,7 +942,7 @@ class CapabilityStore:
         revision = 1
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT state,supersedes,revision FROM memory_facts
+                """SELECT state,supersedes,revision,memory_instance_id,application_id,end_user_id,session_id,scope FROM memory_facts
                     WHERE id=:i AND owner_id=:o FOR UPDATE""",
                 i=fact_id, o=owner)
             if not rows or rows[0][0] != 'CANDIDATE':
@@ -936,8 +951,14 @@ class CapabilityStore:
             if target == 'ACTIVE' and supersedes:
                 old = con.run(
                     """SELECT state FROM memory_facts
-                        WHERE id=:old AND owner_id=:o FOR UPDATE""",
-                    old=supersedes, o=owner)
+                        WHERE id=:old AND owner_id=:o
+                          AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
+                          AND application_id IS NOT DISTINCT FROM CAST(:a AS TEXT)
+                          AND end_user_id IS NOT DISTINCT FROM CAST(:e AS TEXT)
+                          AND session_id IS NOT DISTINCT FROM CAST(:s AS TEXT)
+                          AND scope=:sc FOR UPDATE""",
+                    old=supersedes, o=owner, m=rows[0][3], a=rows[0][4],
+                    e=rows[0][5], s=rows[0][6], sc=rows[0][7])
                 if not old or old[0][0] != 'ACTIVE':
                     raise CapabilityError(
                         'superseded fact changed; review both candidates')

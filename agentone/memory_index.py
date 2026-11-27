@@ -13,16 +13,16 @@ from .lease import LeaseLost, check
 log = logging.getLogger("agentone.memory_index")
 
 ITEM_SQL = """SELECT id,owner_id,application_id,end_user_id,agent_id,session_id,
-                     scope,key,value,revision,state,content_sha256
+                     scope,key,value,revision,state,content_sha256,memory_instance_id
                 FROM memory_items WHERE id=:i AND owner_id=:o"""
 ITEM_KEYS = ("id", "owner_id", "application_id", "end_user_id", "agent_id",
-             "session_id", "scope", "key", "value", "revision", "state", "sha256")
+             "session_id", "scope", "key", "value", "revision", "state", "sha256", "memory_instance_id")
 
 FACT_SQL = """SELECT id,owner_id,application_id,end_user_id,agent_id,session_id,
-                     scope,text,state,content_sha256,revision
+                     scope,text,state,content_sha256,revision,memory_instance_id
                 FROM memory_facts WHERE id=:i AND owner_id=:o"""
 FACT_KEYS = ("id", "owner_id", "application_id", "end_user_id", "agent_id",
-             "session_id", "scope", "text", "state", "sha256", "revision")
+             "session_id", "scope", "text", "state", "sha256", "revision", "memory_instance_id")
 
 
 def _table(target):
@@ -66,6 +66,7 @@ def payload_of(row, target):
         "application_id": row.get("application_id"),
         "end_user_id": row.get("end_user_id"),
         "agent_id": row.get("agent_id"),
+        "memory_instance_id": row.get("memory_instance_id"),
         "session_id": row.get("session_id"),
         "scope": row.get("scope"),
         "state": row.get("state"),

@@ -38,6 +38,8 @@ def _scope_from(scope, payload):
         "application_id": scope.get("application_id", payload.get("application_id")),
         "end_user_id": scope.get("end_user_id", payload.get("end_user_id")),
         "agent_id": scope.get("agent_id") or payload.get("agent_id") or "",
+        "memory_instance_id": scope.get("memory_instance_id"),
+        "source_turn_id": scope.get("source_turn_id"),
         "session_id": scope.get("session_id", payload.get("session_id") or payload.get("run_id")),
         "scope": scope.get("scope") or payload.get("scope") or (
             "session" if (scope.get("session_id") or payload.get("run_id")) else "long_term"),
@@ -59,7 +61,9 @@ def _scope_from(scope, payload):
 def _row_matches(row, scope):
     if row.get("owner_id") != scope["owner_id"]:
         return False
-    if row.get("agent_id") != scope["agent_id"]:
+    if row.get("memory_instance_id") != scope.get("memory_instance_id"):
+        return False
+    if not scope.get("memory_instance_id") and row.get("agent_id") != scope["agent_id"]:
         return False
     if (row.get("application_id") or None) != (scope.get("application_id") or None):
         return False
@@ -230,6 +234,7 @@ class PgFactStore:
             "run_id": row.get("session_id"),
             "session_id": row.get("session_id"),
             "agent_id": row.get("agent_id"),
+            "memory_instance_id": row.get("memory_instance_id"),
             "application_id": row.get("application_id"),
             "end_user_id": row.get("end_user_id"),
             "scope": row.get("scope"),
@@ -240,7 +245,7 @@ class PgFactStore:
     def _load_row(self, con, fact_id):
         rows = con.run(
             """SELECT id,owner_id,application_id,end_user_id,agent_id,session_id,
-                      scope,text,state,content_sha256,revision,supersedes
+                      scope,text,state,content_sha256,revision,supersedes,memory_instance_id
                  FROM memory_facts WHERE id=:i""", i=fact_id)
         if not rows:
             return None
@@ -248,7 +253,7 @@ class PgFactStore:
         return {"id": r[0], "owner_id": r[1], "application_id": r[2],
                 "end_user_id": r[3], "agent_id": r[4], "session_id": r[5],
                 "scope": r[6], "text": r[7], "state": r[8], "sha256": r[9],
-                "revision": r[10], "supersedes": r[11]}
+                "revision": r[10], "supersedes": r[11], "memory_instance_id": r[12]}
 
     def _insert_row(self, pid, payload, scope):
         text = str(payload.get("data") or "")
@@ -259,13 +264,13 @@ class PgFactStore:
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
                        scope,text,state,source_turn_id,extractor,engine_id,
-                       content_sha256,index_state,revision)
-                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1)
+                       content_sha256,index_state,revision,memory_instance_id)
+                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:m)
                    ON CONFLICT (id) DO NOTHING""",
                 i=pid, o=scope["owner_id"], a=scope["application_id"],
                 u=scope["end_user_id"], g=scope["agent_id"],
                 s=scope["session_id"], sc=scope["scope"], t=text,
-                src=payload.get("source_turn_id"),
+                src=scope.get("source_turn_id"), m=scope.get("memory_instance_id"),
                 x=payload.get("extractor") or EXTRACTOR, e=pid, h=sha)
         return sha
 
@@ -291,6 +296,7 @@ class PgFactStore:
                 "application_id": scope["application_id"],
                 "end_user_id": scope["end_user_id"],
                 "agent_id": scope["agent_id"],
+                "memory_instance_id": scope.get("memory_instance_id"),
                 "session_id": scope["session_id"], "scope": scope["scope"],
                 "state": "CANDIDATE", "revision": 1})
             # Locator-only payload: the fact text stays in PostgreSQL.
@@ -306,7 +312,8 @@ class PgFactStore:
         must = [
             {"key": "kind", "match": {"value": "fact"}},
             {"key": "owner_id", "match": {"value": scope["owner_id"]}},
-            {"key": "agent_id", "match": {"value": scope["agent_id"]}},
+            {"key": "memory_instance_id" if scope.get("memory_instance_id") else "agent_id",
+             "match": {"value": scope.get("memory_instance_id") or scope["agent_id"]}},
             {"key": "scope", "match": {"value": scope["scope"]}},
             {"key": "state", "match": {"any": ["ACTIVE", "CANDIDATE"]}},
         ]
@@ -366,17 +373,18 @@ class PgFactStore:
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
                        scope,text,state,source_turn_id,extractor,engine_id,
-                       content_sha256,index_state,revision,supersedes)
-                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',NULL,:x,:e,:h,'INDEXED',1,:sup)""",
+                       content_sha256,index_state,revision,supersedes,memory_instance_id)
+                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:sup,:m)""",
                 i=new_id, o=old["owner_id"], a=old["application_id"],
                 u=old["end_user_id"], g=old["agent_id"], s=old["session_id"],
                 sc=old["scope"], t=text, x=EXTRACTOR, e=new_id, h=sha,
-                sup=old["id"])
+                sup=old["id"], src=scope.get("source_turn_id"), m=scope.get("memory_instance_id"))
         vector = vector or ai.embed([text])[0]
         point = self._row_payload({
             "text": text, "sha256": sha, "owner_id": old["owner_id"],
             "application_id": old["application_id"],
             "end_user_id": old["end_user_id"], "agent_id": old["agent_id"],
+            "memory_instance_id": old.get("memory_instance_id"),
             "session_id": old["session_id"], "scope": old["scope"],
             "state": "CANDIDATE", "revision": 1})
         point.pop("data", None)
@@ -393,6 +401,7 @@ class PgFactStore:
                 "application_id": payload.get("application_id"),
                 "end_user_id": payload.get("end_user_id"),
                 "agent_id": payload.get("agent_id"),
+                "memory_instance_id": payload.get("memory_instance_id"),
                 "session_id": payload.get("session_id"),
                 "scope": payload.get("scope"), "text": payload.get("data"),
                 "sha256": payload.get("hash"), "state": payload.get("state"),
@@ -415,11 +424,14 @@ class PgFactStore:
 
     def list(self, filters=None, top_k=None):
         scope = self._scope()
-        clauses = ["owner_id=:o", "agent_id=:g", "scope=:sc",
+        clauses = ["owner_id=:o", "scope=:sc",
                    "state IN ('ACTIVE','CANDIDATE')"]
-        params = {"o": scope["owner_id"], "g": scope["agent_id"],
+        params = {"o": scope["owner_id"],
                   "sc": scope["scope"], "n": int(top_k or 100)}
-        for field in ("application_id", "end_user_id", "session_id"):
+        if not scope.get("memory_instance_id"):
+            clauses.append("agent_id=:g")
+            params["g"] = scope["agent_id"]
+        for field in ("application_id", "end_user_id", "session_id", "memory_instance_id"):
             value = scope.get(field)
             if value is None:
                 clauses.append("%s IS NULL" % field)
@@ -429,14 +441,14 @@ class PgFactStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,owner_id,application_id,end_user_id,agent_id,
-                          session_id,scope,text,state,content_sha256,revision
+                          session_id,scope,text,state,content_sha256,revision,memory_instance_id
                      FROM memory_facts WHERE """ + " AND ".join(clauses) +
                 " ORDER BY updated_at DESC LIMIT :n", **params)
             return [_Hit(r[0], self._row_payload({
                 "owner_id": r[1], "application_id": r[2], "end_user_id": r[3],
                 "agent_id": r[4], "session_id": r[5], "scope": r[6],
                 "text": r[7], "state": r[8], "sha256": r[9],
-                "revision": r[10]})) for r in rows], None
+                "revision": r[10], "memory_instance_id": r[11]})) for r in rows], None
 
     def list_cols(self):
         return [self.collection]
@@ -454,7 +466,7 @@ class PgFactStore:
         return None
 
 
-def build_engine(ledger, scope=None, guard=None):
+def build_engine(ledger, scope=None, guard=None, llm=None):
     """Construct a Mem0 Memory with our storage, embedder and history."""
     from mem0 import Memory
     from mem0.configs.base import MemoryConfig
@@ -472,7 +484,7 @@ def build_engine(ledger, scope=None, guard=None):
     mem.config = cfg
     mem.embedding_model = BridgeEmbedder()
     mem.vector_store = PgFactStore(ledger, scope=scope, guard=guard)
-    mem.llm = LlmFactory.create("anthropic", llm_config)
+    mem.llm = llm if llm is not None else LlmFactory.create("anthropic", llm_config)
     mem.db = PgHistory(ledger, guard=guard)
     mem.collection_name = config.MEMORY_COLLECTION
     mem.api_version = "v1.1"
@@ -484,12 +496,13 @@ def build_engine(ledger, scope=None, guard=None):
 
 def extract(ledger, messages, owner, agent_id, session_id=None,
             application_id=None, end_user_id=None, scope="long_term",
-            guard=None):
+            guard=None, memory_instance_id=None, source_turn_id=None, llm=None):
     """Run Mem0 extraction; new facts land as CANDIDATE in PostgreSQL."""
     scope_ctx = {"owner_id": owner, "agent_id": agent_id,
                  "session_id": session_id, "application_id": application_id,
-                 "end_user_id": end_user_id, "scope": scope}
-    engine = build_engine(ledger, scope=scope_ctx, guard=guard)
+                 "end_user_id": end_user_id, "scope": scope,
+                 "memory_instance_id": memory_instance_id, "source_turn_id": source_turn_id}
+    engine = build_engine(ledger, scope=scope_ctx, guard=guard, llm=llm)
     metadata = {"application_id": application_id,
                 "end_user_id": end_user_id,
                 "scope": scope}
