@@ -34,6 +34,8 @@ class BatchAProductTests(unittest.TestCase):
             self.owner, "csv-analyst", "container", {})
 
     def tearDown(self):
+        if hasattr(self, "_experience_app"):
+            self._remove_experience_profile(self._experience_app)
         if getattr(self, "_test_memory", False):
             self._remove_test_memory()
         with self.db._tx() as con:
@@ -84,6 +86,26 @@ class BatchAProductTests(unittest.TestCase):
         with self.assertRaises(ProductError):
             self.product.create_version(self.other, self.agent, "configured",
                                         "container", "overwrite")
+
+    def test_application_experience_profile_is_owner_scoped(self):
+        app = self.product.create_application(self.owner, "experience")["id"]
+        self._experience_app = app
+        self.assertEqual(self.product.get_ui_profile(self.owner, app)["allowed_origins"], [])
+        result = self.product.save_ui_profile(
+            self.owner, app, title="Welcome", allowed_origins=["https://Example.test:443/"])
+        self.assertEqual(result["title"], "Welcome")
+        self.assertEqual(result["allowed_origins"], ["https://example.test"])
+        self.assertIsNone(self.product.get_ui_profile(self.other, app))
+        with self.assertRaises(ProductError):
+            self.product.save_ui_profile(self.other, app, title="wrong owner")
+        for origin in ("https://example.test/path", "https://secret@example.test", "null"):
+            with self.subTest(origin=origin), self.assertRaises(ProductError):
+                self.product.save_ui_profile(self.owner, app, allowed_origins=[origin])
+
+    def _remove_experience_profile(self, app):
+        with self.db._tx() as con:
+            con.run("DELETE FROM application_ui_profiles WHERE application_id=:a", a=app)
+            con.run("DELETE FROM customer_applications WHERE id=:a", a=app)
 
     def test_model_connections_are_owner_scoped_and_can_rotate_keys(self):
         local = model_gateway.create(

@@ -880,6 +880,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._objects_put(principal)
         if self.path.startswith("/api/files/"):
             return self._files_put(principal)
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/ui$", self.path)
+        if match:
+            user = (principal.get("user")
+                    if principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(403, {"error": "user credential required"})
+            body = self._body()
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "experience configuration requires an object"})
+            try:
+                profile = self.product.save_ui_profile(
+                    user["id"], match.group(1),
+                    title=body.get("title"), welcome=body.get("welcome"),
+                    theme=body.get("theme"), features=body.get("features"),
+                    allowed_origins=body.get("allowed_origins"))
+                return self._send(200, profile)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
         match = re.match(r"^/api/memory-instances/([0-9a-f-]+)/model$", self.path)
         if match:
             if principal["kind"] != "user":
@@ -1184,6 +1203,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, service) if service else self._send(404, {"error": "not found"})
         if self.path == "/api/applications":
             return self._send(200, {"items": self.product.list_applications(user["id"])})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/ui$", self.path)
+        if match:
+            profile = self.product.get_ui_profile(user["id"], match.group(1))
+            return (self._send(200, profile) if profile is not None
+                    else self._send(404, {"error": "application not found"}))
+
         match = re.match(r"^/api/applications/([0-9a-f-]+)$", self.path)
         if match:
             app = self.product.get_application(user["id"], match.group(1))

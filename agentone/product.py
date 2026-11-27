@@ -98,6 +98,16 @@ CREATE TABLE IF NOT EXISTS customer_applications (
   state TEXT NOT NULL DEFAULT 'ACTIVE',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS application_ui_profiles (
+  application_id TEXT PRIMARY KEY REFERENCES customer_applications(id),
+  title TEXT NOT NULL DEFAULT '',
+  welcome TEXT NOT NULL DEFAULT '',
+  theme JSONB NOT NULL DEFAULT '{}'::jsonb,
+  features JSONB NOT NULL DEFAULT '{}'::jsonb,
+  allowed_origins TEXT[] NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS application_credentials (
   id TEXT PRIMARY KEY,
   application_id TEXT NOT NULL REFERENCES customer_applications(id),
@@ -820,6 +830,78 @@ class ProductStore:
                 return None
             r = rows[0]
             return {'id': r[0], 'owner_id': r[1], 'name': r[2], 'state': r[3]}
+
+    def get_ui_profile(self, owner, application_id):
+        if not self.get_application(owner, application_id):
+            return None
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT application_id,title,welcome,theme,features,
+                          allowed_origins,state,updated_at
+                     FROM application_ui_profiles WHERE application_id=:a""",
+                a=application_id)
+            if not rows:
+                return {'application_id': application_id, 'title': '',
+                        'welcome': '', 'theme': {}, 'features': {},
+                        'allowed_origins': [], 'state': 'ACTIVE'}
+            r = rows[0]
+            return {'application_id': r[0], 'title': r[1], 'welcome': r[2],
+                    'theme': r[3], 'features': r[4],
+                    'allowed_origins': list(r[5] or []), 'state': r[6],
+                    'updated_at': r[7]}
+
+    def save_ui_profile(self, owner, application_id, title='', welcome='',
+                        theme=None, features=None, allowed_origins=None):
+        import urllib.parse
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        title = str(title or '')[:120]
+        welcome = str(welcome or '')[:500]
+        theme = theme if isinstance(theme, dict) else {}
+        features = features if isinstance(features, dict) else {}
+        features = {k: bool(features.get(k)) for k in
+                    ('files', 'citations', 'streaming')}
+        if allowed_origins is None:
+            allowed_origins = []
+        if not isinstance(allowed_origins, list) or len(allowed_origins) > 20:
+            raise ProductError('allowed_origins must be a list of up to 20 origins')
+        origins = []
+        for origin in allowed_origins:
+            if not isinstance(origin, str) or any(char.isspace() for char in origin):
+                raise ProductError('invalid origin')
+            try:
+                parsed = urllib.parse.urlsplit(origin)
+                port = parsed.port
+            except ValueError as exc:
+                raise ProductError('invalid origin') from exc
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                raise ProductError('allowed_origins must be http(s) origins')
+            if (parsed.username is not None or parsed.path not in ('', '/')
+                    or parsed.query or parsed.fragment):
+                raise ProductError('allowed_origins must not include a path')
+            host = parsed.hostname.lower()
+            if ':' in host:
+                host = '[' + host + ']'
+            default_port = 443 if parsed.scheme == 'https' else 80
+            target = host if port in (None, default_port) else f'{host}:{port}'
+            value = f'{parsed.scheme}://{target}'
+            if value not in origins:
+                origins.append(value)
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            require_active(con, owner, 'applications', application_id)
+            con.run(
+                """INSERT INTO application_ui_profiles(
+                       application_id,title,welcome,theme,features,allowed_origins)
+                   VALUES(:a,:t,:w,(:th)::jsonb,(:f)::jsonb,:o)
+                   ON CONFLICT (application_id) DO UPDATE SET
+                       title=EXCLUDED.title, welcome=EXCLUDED.welcome,
+                       theme=EXCLUDED.theme, features=EXCLUDED.features,
+                       allowed_origins=EXCLUDED.allowed_origins,
+                       updated_at=now()""",
+                a=application_id, t=title, w=welcome,
+                th=json.dumps(theme), f=json.dumps(features), o=origins)
+        return self.get_ui_profile(owner, application_id)
 
     def issue_application_credential(self, owner, application_id, label='',
                                      ttl_seconds=0):
