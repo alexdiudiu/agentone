@@ -1363,6 +1363,11 @@ class Handler(BaseHTTPRequestHandler):
                 end_user_id=s.get("end_user_id"))
             return self._send(200, data.encode() if isinstance(data, str) else data,
                               "application/octet-stream")
+        match = re.match(r"^/api/turns/([0-9a-f-]+)/steps$", self.path)
+        if match:
+            trace = self.product.turn_steps(user["id"], match.group(1))
+            return self._send(200, trace) if trace else self._send(404, {"error": "turn not found"})
+
         match = re.match(r"^/api/turns/([0-9a-f-]+)$", self.path)
         if match:
             t = self.product.get_turn(match.group(1))
@@ -1730,6 +1735,49 @@ class Handler(BaseHTTPRequestHandler):
                 output_tokens=int(usage.get("output_tokens") or 0))
             self.product.record_model_usage(session, job, "inference", connection_id, started, result)
             return self._send(200, result)
+
+        if self.path == "/api/runtime/step":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            if version["mode"] != "configured":
+                return self._send(403, {"error": "configured Loop required"})
+            budget = normalize_loop((version.get("capabilities") or {}).get("loop"))
+            body = self._body()
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "invalid Loop step"})
+            step = body.get("step")
+            if type(step) is not int or not 1 <= step <= budget["max_steps"]:
+                return self._send(400, {"error": "invalid Loop step"})
+            usage = (body.get("input_tokens", 0), body.get("output_tokens", 0))
+            if any(type(value) is not int or not 0 <= value <= 10000000 for value in usage):
+                return self._send(400, {"error": "invalid token usage"})
+            tools = body.get("tools", [])
+            if not isinstance(tools, list) or len(tools) > 64:
+                return self._send(400, {"error": "invalid Loop tool events"})
+            events = []
+            for event in tools:
+                if not isinstance(event, dict):
+                    return self._send(400, {"error": "invalid Loop tool event"})
+                name, status = event.get("name"), event.get("status")
+                duration_ms = event.get("duration_ms", 0)
+                if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name)
+                        or status not in ("OK", "FAILED", "SKIPPED")
+                        or type(duration_ms) is not int or not 0 <= duration_ms <= 3600000):
+                    return self._send(400, {"error": "invalid Loop tool event"})
+                events.append((name, status, duration_ms))
+            model, reason = body.get("model"), body.get("finish_reason")
+            if not all(value is None or isinstance(value, str) for value in (model, reason)):
+                return self._send(400, {"error": "invalid Loop step metadata"})
+            saved = self.product.record_step(
+                turn["owner_id"], job, turn["id"], step,
+                (model or "")[:160], usage, (reason or "")[:120], events)
+            return (self._send(200, {"recorded": True}) if saved
+                    else self._send(409, {"error": "turn is not active"}))
 
         if self.path == "/api/runtime/complete":
             principal = self._principal()

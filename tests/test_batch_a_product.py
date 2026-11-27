@@ -406,6 +406,37 @@ class BatchAProductTests(unittest.TestCase):
         self.assertIsNone(self.product.deployment_by_token(
             dep["id"], "not-the-token"))
 
+    def test_step_evidence_is_atomic_replayable_and_owner_scoped(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        version, publication = self._published()
+        deployment = self.product.deploy(self.owner, self.agent, publication["id"], "service")
+        session = self.product.create_session(self.owner, deployment["id"])
+        turn = self.product.create_turn(self.owner, session["id"], "hello")
+        job_id = self.db.enqueue("agent_turn", {}, tenant=self.owner)
+        self._tool_jobs = True
+        self.product.attach_turn_job(turn["id"], job_id)
+        self.product.create_execution(turn, job_id, "container", version["id"])
+        self.product.start_turn(turn["id"], job_id)
+        try:
+            def report(_):
+                return self.product.record_step(self.owner, job_id, turn["id"], 1,
+                                                "model", (12, 9), "tool_use",
+                                                [("code_run", "OK", 17)])
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertTrue(all(pool.map(report, range(4))))
+            trace = self.product.turn_steps(self.owner, turn["id"])
+            self.assertEqual([item["input_tokens"] for item in trace["steps"]], [12])
+            self.assertEqual([item["tool"] for item in trace["tools"]], ["code_run"])
+            self.assertIsNone(self.product.turn_steps(self.other, turn["id"]))
+            self.product.finish_turn(turn["id"], "CANCELLED")
+            self.assertFalse(report(None))
+        finally:
+            with self.db._tx() as con:
+                con.run("DELETE FROM agent_tool_calls WHERE turn_id=:t", t=turn["id"])
+                con.run("DELETE FROM agent_steps WHERE turn_id=:t", t=turn["id"])
+
     def test_model_budget_reservation_is_atomic_and_stops_at_terminal_turn(self):
         from concurrent.futures import ThreadPoolExecutor
 

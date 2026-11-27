@@ -134,6 +134,18 @@ def model_call(messages, tools, system):
     return body
 
 
+def report_step(step, reply, events):
+    usage = reply.get('usage') or {}
+    try:
+        api('POST', '/api/runtime/step', {
+            'step': step, 'model': reply.get('model'),
+            'input_tokens': int(usage.get('input_tokens') or 0),
+            'output_tokens': int(usage.get('output_tokens') or 0),
+            'finish_reason': reply.get('stop_reason'), 'tools': events[:64]})
+    except (OSError, RuntimeError, ValueError):
+        print('step evidence unavailable', file=sys.stderr)
+
+
 def summarize_csv():
     import csv
     from decimal import Decimal
@@ -282,15 +294,19 @@ def standard_loop(context):
         uses = [b for b in blocks if b.get('type') == 'tool_use']
         if uses:
             results = []
+            step_events = []
             for ordinal, use in enumerate(uses, start=1):
                 invocation = {'step': round_number, 'ordinal': ordinal}
                 name = use.get('name')
                 if tool_calls >= max_tool_calls:
-                    events.append({'name': name, 'status': 'SKIPPED'})
+                    skipped = {'name': name, 'status': 'SKIPPED'}
+                    events.append(skipped)
+                    step_events.append(skipped)
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
                                     'content': 'tool budget exhausted', 'is_error': True})
                     continue
                 tool_calls += 1
+                started = time.monotonic()
                 try:
                     if name == 'summarize_csv':
                         value = stats = summarize_csv()
@@ -321,16 +337,23 @@ def standard_loop(context):
                             'expected_revision': use['input'].get('expected_revision')})
                     else:
                         raise ValueError('tool not allowed')
-                    events.append({'name': name, 'status': 'OK'})
+                    failed = name in ('code_run', 'browser_open') and value.get('state') != 'SUCCEEDED'
+                    status = 'FAILED' if failed else 'OK'
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': json.dumps(value, ensure_ascii=False)})
+                                    'content': json.dumps(value, ensure_ascii=False),
+                                    'is_error': failed})
                 except Exception:
-                    events.append({'name': name, 'status': 'FAILED'})
+                    status = 'FAILED'
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
                                     'content': 'tool failed', 'is_error': True})
+                event = {'name': name, 'status': status}
+                events.append(event)
+                step_events.append({**event, 'duration_ms': int((time.monotonic() - started) * 1000)})
+            report_step(round_number, reply, step_events)
             messages.append({'role': 'user', 'content': results})
             continue
         answer = ''.join(b.get('text', '') for b in blocks if b.get('type') == 'text').strip()
+        report_step(round_number, reply, [])
         if answer:
             break
         if stats is None and round_number == 1 and any(

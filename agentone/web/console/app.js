@@ -598,7 +598,25 @@ async function renderSession(id) {
       if (Array.isArray(r.tool_events)) summary += `<dt>工具事件</dt><dd>${r.tool_events.map(x => `${esc(x.name)}: ${esc(x.status)}`).join(' · ')}</dd>`;
       if (r.stats) summary += `<dt>数据统计</dt><dd>${esc(JSON.stringify(r.stats))}</dd>`;
       const raw = Object.keys(r).length ? `<details style="margin-top:10px"><summary>原始结果</summary><pre class="codebox">${esc(JSON.stringify(r, null, 2))}</pre></details>` : '';
-      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${raw}`);
+      const trace = await get(`/api/turns/${t.id}/steps`).catch(() => null);
+      let timeline = '';
+      if (trace?.steps?.length) {
+        const toolsByStep = new Map();
+        for (const tool of trace.tools) {
+          if (!toolsByStep.has(tool.step)) toolsByStep.set(tool.step, []);
+          toolsByStep.get(tool.step).push(tool);
+        }
+        timeline = `<h3>步骤时间线</h3><div class="list">${trace.steps.map(step => {
+          const toolNotes = (toolsByStep.get(step.step) || []).map(tool =>
+            `${esc(tool.tool)} · ${esc(tool.status)} · ${tool.duration_ms ?? 0} ms`).join('<br>');
+          return `<div class="listrow"><div><b>第 ${step.step} 步 · ${esc(step.model || '模型')}</b>
+            <span>${step.input_tokens} / ${step.output_tokens} token · ${esc(step.finish_reason || '—')}</span>
+            ${toolNotes ? `<span>${toolNotes}</span>` : ''}</div></div>`;
+        }).join('')}</div>`;
+      } else if (!trace) {
+        timeline = '<p class="small muted">暂时无法读取步骤时间线。</p>';
+      }
+      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${timeline}${raw}`);
     } catch (e) { toast(e.message); }
   });
   $$('[data-preview]').forEach(b => b.onclick = async () => {

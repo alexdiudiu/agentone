@@ -181,6 +181,31 @@ CREATE TABLE IF NOT EXISTS agent_execution_events (
 );
 CREATE INDEX IF NOT EXISTS agent_execution_events_job
   ON agent_execution_events(job_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_steps (
+  id BIGSERIAL PRIMARY KEY,
+  turn_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  step_no INT NOT NULL,
+  model TEXT,
+  input_tokens INT NOT NULL DEFAULT 0,
+  output_tokens INT NOT NULL DEFAULT 0,
+  finish_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(turn_id, step_no)
+);
+CREATE TABLE IF NOT EXISTS agent_tool_calls (
+  id BIGSERIAL PRIMARY KEY,
+  turn_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  step_no INT NOT NULL,
+  tool TEXT NOT NULL,
+  status TEXT NOT NULL,
+  duration_ms INT,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_tool_calls_turn
+  ON agent_tool_calls(turn_id, step_no);
 CREATE TABLE IF NOT EXISTS session_files (
   session_id TEXT NOT NULL REFERENCES agent_sessions(id),
   name TEXT NOT NULL,
@@ -1715,6 +1740,59 @@ class ProductStore:
                 j=job_id, n=int(limit))
             return [{"stage": r[0], "detail": r[1], "at": r[2]}
                     for r in rows]
+
+    def record_step(self, owner, job_id, turn_id, step, model, usage, finish_reason, tools):
+        with self.ledger._tx() as con:
+            jobs = con.run(
+                """SELECT state FROM ledger_jobs WHERE id=:j AND tenant=:o FOR UPDATE""",
+                j=job_id, o=owner)
+            if not jobs or jobs[0][0] in TERMINAL:
+                return False
+            turns = con.run(
+                """SELECT id FROM agent_turns WHERE id=:t AND job_id=:j AND owner_id=:o
+                     AND state IN ('RUNNING','RECOVERING') FOR UPDATE""",
+                t=turn_id, j=job_id, o=owner)
+            if not turns:
+                return False
+            inserted = con.run(
+                """INSERT INTO agent_steps
+                       (turn_id,job_id,step_no,model,input_tokens,output_tokens,finish_reason)
+                   VALUES(:t,:j,:n,:m,:i,:o,:f)
+                   ON CONFLICT (turn_id,step_no) DO NOTHING RETURNING id""",
+                t=turn_id, j=job_id, n=step, m=model,
+                i=usage[0], o=usage[1], f=finish_reason)
+            if not inserted:
+                return True
+            for name, status, duration_ms in tools:
+                con.run(
+                    """INSERT INTO agent_tool_calls(turn_id,job_id,step_no,tool,status,duration_ms)
+                       VALUES(:t,:j,:n,:x,:s,:d)""",
+                    t=turn_id, j=job_id, n=step, x=name, s=status, d=duration_ms)
+            return True
+
+    def turn_steps(self, owner, turn_id):
+        with self.ledger._tx() as con:
+            turn = con.run(
+                "SELECT owner_id FROM agent_turns WHERE id=:t", t=turn_id)
+            if not turn or turn[0][0] != owner:
+                return None
+            steps = con.run(
+                """SELECT step_no,model,input_tokens,output_tokens,
+                          finish_reason,created_at
+                     FROM agent_steps WHERE turn_id=:t ORDER BY step_no""",
+                t=turn_id)
+            tools = con.run(
+                """SELECT step_no,tool,status,duration_ms,error,created_at
+                     FROM agent_tool_calls WHERE turn_id=:t
+                 ORDER BY step_no, id""", t=turn_id)
+            return {
+                'steps': [{'step': r[0], 'model': r[1],
+                           'input_tokens': r[2], 'output_tokens': r[3],
+                           'finish_reason': r[4], 'at': r[5]}
+                          for r in steps],
+                'tools': [{'step': r[0], 'tool': r[1], 'status': r[2],
+                           'duration_ms': r[3], 'error': r[4], 'at': r[5]}
+                          for r in tools]}
 
     def session_owner(self, session_id):
         with self.ledger._tx() as con:
