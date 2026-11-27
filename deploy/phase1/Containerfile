@@ -3,6 +3,12 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 RUN pip install --no-cache-dir pg8000==1.31.5 cubesandbox==0.8.0 kubernetes==31.0.0 \
     mem0ai==2.1.0 anthropic
+# Carry the Debian security update while the base image catches up.
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \
+    && rm -rf /var/lib/apt/lists/*
 COPY provider /app/provider
 COPY agentone /app/agentone
 ENV PYTHONPATH=/app
