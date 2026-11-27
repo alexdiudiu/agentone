@@ -838,7 +838,7 @@ class ProductStore:
 
     # ------------------------------------------------------ applications
     def issue_end_user_access(self, principal, session_id, widget_origin=None):
-        token = 'aou_' + secrets.token_urlsafe(32)
+        token = ('aow_' if widget_origin else 'aou_') + secrets.token_urlsafe(32)
         with self.ledger._tx() as con:
             lock_owner(con, principal['owner_id'])
             rows = con.run(

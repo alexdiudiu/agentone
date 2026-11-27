@@ -62,8 +62,9 @@ function showError(error) {
 }
 
 async function connect({service, session, token}, origin) {
+  const tokenPattern = origin ? /^aow_[A-Za-z0-9_-]{43}$/ : /^aou_[A-Za-z0-9_-]{43}$/;
   if (![service, session].every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id))
-      || typeof token !== 'string' || !/^aou_[A-Za-z0-9_-]{43}$/.test(token)) {
+      || typeof token !== 'string' || !tokenPattern.test(token)) {
     status.textContent = '请提供有效的服务 ID、会话 ID 和短期凭据。';
     return;
   }

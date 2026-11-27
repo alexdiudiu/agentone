@@ -120,6 +120,8 @@ class BatchAProductTests(unittest.TestCase):
                                      allowed_origins=[origin])
         self.assertEqual(self.product.widget_origins(self._access_app), [origin])
         widget = self.product.issue_end_user_access(principal, session, origin)
+        self.assertTrue(access["token"].startswith("aou_"))
+        self.assertTrue(widget["token"].startswith("aow_"))
         self.assertEqual(self.product.end_user_access(widget["token"], dep, origin)["session_id"], session)
         self.assertIsNone(self.product.end_user_access(widget["token"], dep))
         self.assertIsNone(self.product.end_user_access(widget["token"], dep, "https://other.example"))

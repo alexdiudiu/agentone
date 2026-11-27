@@ -493,7 +493,7 @@ class Handler(BaseHTTPRequestHandler):
         if not match:
             return None
         deployment_id, token = match.group(1), header[7:].strip()
-        if token.startswith("aou_"):
+        if token.startswith(("aou_", "aow_")):
             return self.product.end_user_access(
                 token, deployment_id, self.headers.get("X-AgentOne-Widget-Origin"))
         app = self._application_principal(deployment_id, token)
