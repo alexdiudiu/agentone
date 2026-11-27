@@ -326,6 +326,7 @@ CREATE TABLE IF NOT EXISTS end_user_access_tokens (
   expires_at TIMESTAMPTZ NOT NULL,
   revoked_at TIMESTAMPTZ
 );
+ALTER TABLE end_user_access_tokens ADD COLUMN IF NOT EXISTS widget_origin TEXT;
 CREATE INDEX IF NOT EXISTS end_user_access_tokens_session ON end_user_access_tokens(session_id);
 CREATE INDEX IF NOT EXISTS application_deployments_app
   ON application_deployments(application_id);
@@ -836,13 +837,13 @@ class ProductStore:
                     'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
 
     # ------------------------------------------------------ applications
-    def issue_end_user_access(self, principal, session_id):
+    def issue_end_user_access(self, principal, session_id, widget_origin=None):
         token = 'aou_' + secrets.token_urlsafe(32)
         with self.ledger._tx() as con:
             lock_owner(con, principal['owner_id'])
             rows = con.run(
-                """INSERT INTO end_user_access_tokens(token_hash, credential_id, session_id, expires_at)
-                   SELECT :h,c.id,s.id,now() + interval '15 minutes'
+                """INSERT INTO end_user_access_tokens(token_hash, credential_id, session_id, expires_at, widget_origin)
+                   SELECT :h,c.id,s.id,now() + interval '15 minutes',:origin::text
                    FROM agent_sessions s
                    JOIN customer_applications a ON a.id=s.application_id
                    JOIN application_credentials c ON c.application_id=a.id AND c.id=:c
@@ -851,15 +852,18 @@ class ProductStore:
                    WHERE s.id=:s AND s.owner_id=:o AND s.end_user_id=:u AND s.state='ACTIVE'
                      AND s.deployment_id=:d AND a.id=:a AND a.state='ACTIVE' AND d.state='ACTIVE'
                      AND c.state='ACTIVE' AND (c.expires_at IS NULL OR c.expires_at>now())
+                     AND (:origin::text IS NULL OR EXISTS (
+                         SELECT 1 FROM application_ui_profiles p WHERE p.application_id=a.id
+                           AND p.state='ACTIVE' AND :origin::text=ANY(p.allowed_origins)))
                    RETURNING expires_at""",
                 h=_sha(token), c=principal['credential_id'], s=session_id,
                 o=principal['owner_id'], u=principal['end_user_id'], d=principal['id'],
-                a=principal['application_id'])
+                a=principal['application_id'], origin=widget_origin)
             if not rows:
                 return None
         return {'token': token, 'expires_at': rows[0][0], 'session_id': session_id}
 
-    def end_user_access(self, token, deployment_id):
+    def end_user_access(self, token, deployment_id, widget_origin=None):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT s.owner_id,s.application_id,s.end_user_id,s.id
@@ -871,13 +875,26 @@ class ProductStore:
                    JOIN agent_deployments d ON d.id=b.deployment_id AND d.owner_id=s.owner_id
                    WHERE t.token_hash=:h AND t.expires_at>now() AND t.revoked_at IS NULL
                      AND s.deployment_id=:d AND s.state='ACTIVE' AND a.state='ACTIVE' AND d.state='ACTIVE'
+                     AND t.widget_origin IS NOT DISTINCT FROM :origin::text
+                     AND (t.widget_origin IS NULL OR EXISTS (
+                         SELECT 1 FROM application_ui_profiles p WHERE p.application_id=a.id
+                           AND p.state='ACTIVE' AND t.widget_origin=ANY(p.allowed_origins)))
                      AND c.state='ACTIVE' AND (c.expires_at IS NULL OR c.expires_at>now())""",
-                h=_sha(token), d=deployment_id)
+                h=_sha(token), d=deployment_id, origin=widget_origin)
         if not rows:
             return None
         owner, app, end_user, session_id = rows[0]
         return {'kind':'browser', 'id':deployment_id, 'owner_id':owner,
                 'application_id':app, 'end_user_id':end_user, 'session_id':session_id}
+
+    def widget_origins(self, application_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT p.allowed_origins FROM application_ui_profiles p
+                   JOIN customer_applications a ON a.id=p.application_id
+                   WHERE a.id=:a AND a.state='ACTIVE' AND p.state='ACTIVE'""",
+                a=application_id)
+        return rows[0][0] if rows else []
 
     def create_application(self, owner, name):
         name = str(name or '').strip()

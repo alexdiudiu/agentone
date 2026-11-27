@@ -6,12 +6,17 @@ const status = byId('status');
 let access;
 let timer;
 let busy = false;
+const widgetOrigins = document.body.dataset.widgetOrigins
+  ? JSON.parse(document.body.dataset.widgetOrigins) : null;
 
 async function request(path = '', message) {
   const response = await fetch(access.endpoint + path, {
     method: message === undefined ? 'GET' : 'POST',
     credentials: 'omit', cache: 'no-store',
-    headers: {'Authorization': 'Bearer ' + access.token, 'Content-Type': 'application/json'},
+    headers: {
+      'Authorization': 'Bearer ' + access.token, 'Content-Type': 'application/json',
+      ...(access.origin ? {'X-AgentOne-Widget-Origin': access.origin} : {})
+    },
     body: message === undefined ? undefined : JSON.stringify({input: message})
   });
   if (!response.ok) {
@@ -49,23 +54,20 @@ function showError(error) {
   status.textContent = error.message;
   if (error.expired) {
     access = undefined;
-    byId('connect').hidden = false;
+    byId('connect').hidden = Boolean(widgetOrigins);
     byId('chat').hidden = true;
   } else {
     byId('send').querySelector('button').disabled = false;
   }
 }
 
-byId('connect').addEventListener('submit', async event => {
-  event.preventDefault();
-  const service = byId('service').value.trim();
-  const session = byId('session').value.trim();
-  const token = byId('token').value.trim();
-  if (![service, session].every(id => /^[0-9a-f-]{36}$/.test(id)) || !token.startsWith('aou_')) {
-    status.textContent = '请填写有效的服务 ID、会话 ID 和短期凭据。';
+async function connect({service, session, token}, origin) {
+  if (![service, session].every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id))
+      || typeof token !== 'string' || !/^aou_[A-Za-z0-9_-]{43}$/.test(token)) {
+    status.textContent = '请提供有效的服务 ID、会话 ID 和短期凭据。';
     return;
   }
-  access = {endpoint: '/v1/endpoints/' + service + '/sessions/' + session, token};
+  access = {endpoint: '/v1/endpoints/' + service + '/sessions/' + session, token, origin};
   try {
     await refresh();
     byId('token').value = '';
@@ -75,7 +77,31 @@ byId('connect').addEventListener('submit', async event => {
     access = undefined;
     showError(error);
   }
-});
+}
+
+if (widgetOrigins) {
+  byId('connect').hidden = true;
+  document.body.classList.add('embedded');
+  status.textContent = '正在连接会话…';
+  function receive(event) {
+    if (window.parent === window || event.source !== window.parent
+        || !widgetOrigins.includes(event.origin) || event.data?.type !== 'agentone:session') return;
+    window.removeEventListener('message', receive);
+    connect(event.data.session || {}, event.origin);
+  }
+  window.addEventListener('message', receive);
+  if (window.parent !== window) {
+    for (const origin of widgetOrigins) window.parent.postMessage({type: 'agentone:ready'}, origin);
+  }
+} else {
+  byId('connect').addEventListener('submit', event => {
+    event.preventDefault();
+    connect({
+      service: byId('service').value.trim(), session: byId('session').value.trim(),
+      token: byId('token').value.trim()
+    });
+  });
+}
 
 byId('send').addEventListener('submit', async event => {
   event.preventDefault();

@@ -45,6 +45,7 @@ class BatchAProductTests(unittest.TestCase):
                 con.run("DELETE FROM agent_sessions WHERE application_id=:a", a=self._access_app)
                 con.run("DELETE FROM application_deployments WHERE application_id=:a", a=self._access_app)
                 con.run("DELETE FROM application_credentials WHERE application_id=:a", a=self._access_app)
+                con.run("DELETE FROM application_ui_profiles WHERE application_id=:a", a=self._access_app)
                 con.run("DELETE FROM customer_applications WHERE id=:a", a=self._access_app)
         if hasattr(self, "_experience_app"):
             self._remove_experience_profile(self._experience_app)
@@ -113,6 +114,18 @@ class BatchAProductTests(unittest.TestCase):
         self.assertEqual(self.product.end_user_access(access["token"], dep)["session_id"], session)
         self.assertIsNone(self.product.end_user_access(access["token"], "other"))
         self.assertIsNone(self.product.issue_end_user_access(dict(principal, end_user_id="bob"), session))
+        origin = "https://customer.example"
+        self.assertIsNone(self.product.issue_end_user_access(principal, session, origin))
+        self.product.save_ui_profile(self.owner, self._access_app, title="Widget",
+                                     allowed_origins=[origin])
+        self.assertEqual(self.product.widget_origins(self._access_app), [origin])
+        widget = self.product.issue_end_user_access(principal, session, origin)
+        self.assertEqual(self.product.end_user_access(widget["token"], dep, origin)["session_id"], session)
+        self.assertIsNone(self.product.end_user_access(widget["token"], dep))
+        self.assertIsNone(self.product.end_user_access(widget["token"], dep, "https://other.example"))
+        self.assertIsNone(self.product.end_user_access(access["token"], dep, origin))
+        self.product.save_ui_profile(self.owner, self._access_app, title="Widget")
+        self.assertIsNone(self.product.end_user_access(widget["token"], dep, origin))
         with self.db._tx() as con:
             con.run("UPDATE end_user_access_tokens SET expires_at=now() - interval '1 second' WHERE session_id=:s",
                     s=session)

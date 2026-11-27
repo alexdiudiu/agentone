@@ -101,3 +101,25 @@ def test_runtime_tool_result_scope(job_kind, parent, app, user, status):
     h.path = "/api/runtime/tools/code/abc"
     h.do_GET()
     assert h._send.call_args.args[0] == status
+
+
+def test_widget_frame_policy_uses_only_configured_origin():
+    import io
+    import json
+
+    h = object.__new__(Handler)
+    h.path = "/apps/abc/widget"
+    h.product = Mock()
+    h.product.widget_origins.return_value = ["https://customer.example", "https://bad.example;script-src"]
+    h.send_response = Mock()
+    h.send_header = Mock()
+    h.end_headers = Mock()
+    h.wfile = io.BytesIO()
+    h.do_GET()
+    h.send_response.assert_called_once_with(200)
+    headers = dict(call.args for call in h.send_header.call_args_list)
+    assert "frame-ancestors https://customer.example;" in headers["Content-Security-Policy"]
+    assert headers["Cache-Control"] == "no-store"
+    from html import unescape
+    rendered = h.wfile.getvalue().decode().split('data-widget-origins="', 1)[1].split('"', 1)[0]
+    assert json.loads(unescape(rendered)) == ["https://customer.example"]

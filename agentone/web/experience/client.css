@@ -12,3 +12,4 @@ button{background:#244eb1;color:white;justify-self:start}
 button:disabled{opacity:.6}
 ol{list-style:none;padding:0}
 li{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:0 0 8px;background:#eff4ff;border-radius:8px}
+.embedded main{margin:0;max-width:none;min-height:100vh;border:0;border-radius:0}

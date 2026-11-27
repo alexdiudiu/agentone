@@ -14,10 +14,14 @@ temp_dir=$(mktemp -d)
 registry_id=
 target=
 pinned=
+next_pinned=
+next_image=
 cleanup() {
     if [[ -n "$registry_id" ]]; then podman rm -f -v "$registry_id" >/dev/null; fi
     if [[ -n "$target" ]]; then podman untag "$target" "$target" >/dev/null 2>&1 || true; fi
     if [[ -n "$pinned" ]]; then podman untag "$pinned" "$pinned" >/dev/null 2>&1 || true; fi
+    if [[ -n "$next_pinned" ]]; then podman untag "$next_pinned" "$next_pinned" >/dev/null 2>&1 || true; fi
+    if [[ -n "$next_image" ]]; then podman rmi "$next_image" >/dev/null 2>&1 || true; fi
     rm -rf -- "$temp_dir"
 }
 trap cleanup EXIT
@@ -57,3 +61,38 @@ pinned="$endpoint/agentone-smoke/busybox@$digest"
 podman pull --authfile "$temp_dir/auth.json" --cert-dir "$temp_dir/cert" "$pinned"
 [[ "$(podman run --rm --network none --pull=never "$pinned" /bin/echo agentone-registry-smoke)" == agentone-registry-smoke ]]
 echo "Authenticated push, digest pull, and isolated execution verified at $digest"
+
+# Publish a second digest under the same fixture tag.
+next_image="localhost/agentone-registry-smoke:revision-${temp_dir##*.}"
+mkdir "$temp_dir/build"
+printf 'FROM %s\nLABEL org.agentone.fixture.revision="2"\n' "$test_image" > "$temp_dir/build/Containerfile"
+podman build --pull=false --network none -t "$next_image" "$temp_dir/build"
+podman push --authfile "$temp_dir/auth.json" --cert-dir "$temp_dir/cert" \
+    --digestfile "$temp_dir/next-digest" "$next_image" "docker://$target"
+next_digest=$(cat "$temp_dir/next-digest")
+[[ "$next_digest" =~ ^sha256:[0-9a-f]{64}$ && "$next_digest" != "$digest" ]]
+next_pinned="$endpoint/agentone-smoke/busybox@$next_digest"
+podman pull --authfile "$temp_dir/auth.json" --cert-dir "$temp_dir/cert" "$next_pinned"
+
+# Reload credentials on the same private registry and keep both manifests.
+openssl rand -hex 24 > "$temp_dir/new-password"
+htpasswd -i -n -B smoke < "$temp_dir/new-password" > "$temp_dir/registry/htpasswd"
+podman restart "$registry_id" >/dev/null
+[[ "$(podman port "$registry_id" 5000/tcp)" == "$endpoint" ]]
+for attempt in $(seq 1 30); do
+    status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+        --cacert "$temp_dir/cert/ca.crt" "https://$endpoint/v2/" || true)
+    [[ "$status" == 401 ]] && break
+    sleep 1
+done
+[[ "$status" == 401 ]]
+if podman login --authfile "$temp_dir/old-auth.json" --cert-dir "$temp_dir/cert" \
+    --username smoke --password-stdin "$endpoint" < "$temp_dir/password" >/dev/null 2>&1; then
+    echo 'Old registry credential remained valid' >&2
+    exit 1
+fi
+podman login --authfile "$temp_dir/new-auth.json" --cert-dir "$temp_dir/cert" \
+    --username smoke --password-stdin "$endpoint" < "$temp_dir/new-password" >/dev/null
+podman pull --authfile "$temp_dir/new-auth.json" --cert-dir "$temp_dir/cert" "$pinned"
+[[ "$(podman run --rm --network none --pull=never "$pinned" /bin/echo agentone-registry-smoke)" == agentone-registry-smoke ]]
+echo "Old credential denied; rollback pulled and ran $digest after publishing $next_digest"

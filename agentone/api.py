@@ -235,6 +235,11 @@ def _job_view(job):
     }
 
 
+def _valid_widget_origin(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"https?://(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?", value) is not None
+
+
 class Handler(BaseHTTPRequestHandler):
     ledger = None
     store = None
@@ -267,7 +272,8 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "_experience_response", False):
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
-                             "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+                             "connect-src 'self'; base-uri 'none'; frame-ancestors "
+                             + getattr(self, "_experience_ancestors", "'none'") + "; form-action 'none'")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
@@ -488,7 +494,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         deployment_id, token = match.group(1), header[7:].strip()
         if token.startswith("aou_"):
-            return self.product.end_user_access(token, deployment_id)
+            return self.product.end_user_access(
+                token, deployment_id, self.headers.get("X-AgentOne-Widget-Origin"))
         app = self._application_principal(deployment_id, token)
         if app:
             return app
@@ -558,7 +565,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "object body required"})
         exchange = re.fullmatch(r"/sessions/([0-9a-f-]+)/access-token", rest)
         if exchange and dep["kind"] == "application":
-            access = self.product.issue_end_user_access(dep, exchange.group(1))
+            origin = body.get("widget_origin")
+            if "widget_origin" in body and not _valid_widget_origin(origin):
+                return self._send(400, {"error": "invalid Widget origin"})
+            access = self.product.issue_end_user_access(dep, exchange.group(1), origin)
             if not access:
                 return self._send(404, {"error": "session not found"})
             self._sensitive_response = True
@@ -1017,6 +1027,27 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ GET
     def do_GET(self):
+        widget = re.fullmatch(r"/apps/([0-9a-f-]+)/widget", self.path)
+        if widget:
+            import html
+            from pathlib import Path
+
+            app = widget.group(1)
+            origins = [origin for origin in self.product.widget_origins(app)
+                       if _valid_widget_origin(origin)]
+            self._experience_response = self._sensitive_response = True
+            if not origins:
+                return self._send(404, {"error": "Widget unavailable"})
+            self._experience_ancestors = " ".join(origins)
+            template = (Path(__file__).with_name("web") / "experience" / "index.html").read_text()
+            data = html.escape(json.dumps(origins), quote=True)
+            page = template.replace("<body>", '<body data-widget-origins="' + data + '">', 1)
+            return self._send(200, page.encode(), "text/html; charset=utf-8")
+        if self.path == "/experience/widget.js":
+            from pathlib import Path
+            script = Path(__file__).with_name("web") / "experience" / "widget.js"
+            self._experience_response = True
+            return self._send(200, script.read_bytes(), "text/javascript; charset=utf-8")
         if re.fullmatch(r"/apps/[0-9a-f-]+/?", self.path) or self.path in ("/experience/client.js", "/experience/client.css"):
             from pathlib import Path
             assets = {
