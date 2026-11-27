@@ -96,6 +96,14 @@ AGENT_IMAGE = os.environ.get("AGENTONE_AGENT_IMAGE", "agentone/phase1:p3-hardeni
 MODEL_BASE_URL = os.environ.get("AGENTONE_MODEL_BASE_URL", "")
 MODEL_NAME = os.environ.get("AGENTONE_MODEL_NAME", "")
 MODEL_KEY = os.environ.get("AGENTONE_MODEL_KEY", "")
+# Envelope key for saved model API keys.
+MODEL_KEK = os.environ.get("AGENTONE_MODEL_KEK", "")
+MODEL_LOCAL_ORIGIN = "http://agentone-vllm.agentone-ai.svc.cluster.local:8000"
+MODEL_ALLOWED_ORIGINS = tuple(
+    item.strip() for item in os.environ.get("AGENTONE_MODEL_ALLOWED_ORIGINS", "").split(",")
+    if item.strip()
+)
+MODEL_CONNECT_TIMEOUT_SECONDS = _int("AGENTONE_MODEL_CONNECT_TIMEOUT_SECONDS", 15)
 DATA_API_URL_MICROVM = os.environ.get(
     "AGENTONE_DATA_API_URL_MICROVM",
     "http://%s:30088" % CUBE_PROXY_NODE_IP)

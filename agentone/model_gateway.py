@@ -1,0 +1,226 @@
+"""Tenant model connections and envelope encryption.
+
+The API never returns a provider key.  Connections are owner-scoped; the
+runtime resolves a connection by id and the gateway decrypts it in-process.
+"""
+import base64
+import hashlib
+import time
+import urllib.parse
+import uuid
+
+from . import config, model
+
+PROVIDERS = ("anthropic", "openai")
+
+
+class ModelGatewayError(ValueError):
+    pass
+
+
+def _fernet():
+    from cryptography.fernet import Fernet
+    raw = config.MODEL_KEK
+    if not raw:
+        raise ModelGatewayError("model gateway KEK is not configured")
+    try:
+        return Fernet(raw.encode())
+    except Exception:
+        # Accept an arbitrary high-entropy passphrase by deriving a key.
+        digest = hashlib.sha256(raw.encode()).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _encrypt(secret):
+    if not secret:
+        raise ModelGatewayError("api_key required")
+    return _fernet().encrypt(secret.encode()).decode()
+
+
+def _decrypt(ciphertext):
+    if not ciphertext:
+        raise ModelGatewayError("connection has no stored key")
+    return _fernet().decrypt(ciphertext.encode()).decode()
+
+
+def _validate_url(base_url):
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        origin = f"{parsed.scheme}://{parsed.netloc.lower()}"
+        allowed = origin == config.MODEL_LOCAL_ORIGIN or (
+            parsed.scheme == "https" and origin in config.MODEL_ALLOWED_ORIGINS)
+        if (not allowed or not parsed.hostname or parsed.username is not None
+                or parsed.query or parsed.fragment or parsed.path.rstrip("/") not in ("", "/v1")):
+            raise ModelGatewayError("model origin is not approved")
+    except ValueError as exc:
+        raise ModelGatewayError("model origin is not approved") from exc
+    return origin
+
+
+def _validate_auth(provider, base_url, has_key):
+    if not has_key and (provider != "openai" or base_url != config.MODEL_LOCAL_ORIGIN):
+        raise ModelGatewayError("api_key required for this connection")
+
+
+def _clean(value, limit=200):
+    value = str(value or "").strip()
+    if not value or len(value) > limit:
+        raise ModelGatewayError("value required and bounded")
+    return value
+
+
+def create(ledger, owner, name, provider, base_url, model, api_key):
+    provider = str(provider or "anthropic")
+    if provider not in PROVIDERS:
+        raise ModelGatewayError("provider must be anthropic|openai")
+    name = _clean(name, 120)
+    model = _clean(model, 160)
+    base_url = _validate_url(_clean(base_url, 500))
+    _validate_auth(provider, base_url, bool(api_key))
+    ciphertext = _encrypt(_clean(api_key, 4000)) if api_key else None
+    cid = str(uuid.uuid4())
+    with ledger._tx() as con:
+        con.run(
+            """INSERT INTO model_connections(
+                   id,owner_id,name,base_url,model,secret_ref,provider,
+                   secret_ciphertext,state)
+               VALUES(:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE')""",
+            i=cid, o=owner, n=name, b=base_url, m=model, p=provider,
+            c=ciphertext, r='fernet' if ciphertext else 'none')
+    return {'id': cid, 'name': name, 'provider': provider,
+            'base_url': base_url, 'model': model, 'state': 'ACTIVE',
+            'has_key': bool(ciphertext)}
+
+
+def list_connections(ledger, owner):
+    with ledger._tx() as con:
+        rows = con.run(
+            """SELECT id,name,provider,base_url,model,state,created_at,
+                      last_tested_at,last_test_error,secret_ciphertext
+                 FROM model_connections
+                WHERE owner_id=:o AND state!='DELETED'
+             ORDER BY created_at DESC""", o=owner)
+        return [{'id': r[0], 'name': r[1], 'provider': r[2],
+                 'base_url': r[3], 'model': r[4], 'state': r[5],
+                 'created_at': r[6], 'last_tested_at': r[7],
+                 'last_test_error': r[8], 'has_key': bool(r[9])} for r in rows]
+
+
+def get(ledger, owner, connection_id, with_secret=False):
+    with ledger._tx() as con:
+        rows = con.run(
+            """SELECT id,name,provider,base_url,model,state,secret_ciphertext,
+                      created_at,last_tested_at,last_test_error
+                 FROM model_connections
+                WHERE id=:i AND owner_id=:o AND state!='DELETED'""",
+            i=connection_id, o=owner)
+        if not rows:
+            return None
+        r = rows[0]
+        result = {'id': r[0], 'name': r[1], 'provider': r[2],
+                  'base_url': r[3], 'model': r[4], 'state': r[5],
+                  'created_at': r[7], 'last_tested_at': r[8],
+                  'last_test_error': r[9], 'has_key': bool(r[6])}
+        if with_secret:
+            if r[5] != 'ACTIVE':
+                return None
+            result['base_url'] = _validate_url(r[3])
+            _validate_auth(r[2], result['base_url'], bool(r[6]))
+            try:
+                result['api_key'] = _decrypt(r[6]) if r[6] else ''
+            except Exception as exc:
+                raise ModelGatewayError("model credential unavailable") from exc
+        return result
+
+
+def update(ledger, owner, connection_id, **fields):
+    allowed = {'name', 'provider', 'base_url', 'model', 'api_key', 'state'}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ModelGatewayError("unknown fields: %s" % ','.join(sorted(unknown)))
+    sets, params = [], {'i': connection_id, 'o': owner}
+    if 'name' in fields:
+        sets.append("name=:n")
+        params['n'] = _clean(fields['name'], 120)
+    if 'provider' in fields:
+        if fields['provider'] not in PROVIDERS:
+            raise ModelGatewayError("provider must be anthropic|openai")
+        sets.append("provider=:p")
+        params['p'] = fields['provider']
+    if 'base_url' in fields:
+        sets.append("base_url=:b")
+        params['b'] = _validate_url(_clean(fields['base_url'], 500))
+    if 'model' in fields:
+        sets.append("model=:m")
+        params['m'] = _clean(fields['model'], 160)
+    if 'api_key' in fields:
+        sets.extend(("secret_ciphertext=:c", "secret_ref=:r"))
+        params['c'] = _encrypt(_clean(fields['api_key'], 4000)) if fields['api_key'] else None
+        params['r'] = 'fernet' if params['c'] else 'none'
+    if 'state' in fields:
+        if fields['state'] not in ('ACTIVE', 'DISABLED', 'DELETED'):
+            raise ModelGatewayError("invalid state")
+        sets.append("state=:s")
+        params['s'] = fields['state']
+    if not sets:
+        raise ModelGatewayError("no changes")
+    with ledger._tx() as con:
+        if fields.get('state') not in ('DELETED', 'DISABLED'):
+            current = con.run(
+                """SELECT provider,base_url,secret_ciphertext
+                   FROM model_connections
+                   WHERE id=:i AND owner_id=:o AND state!='DELETED' FOR UPDATE""",
+                i=connection_id, o=owner)
+            if not current:
+                raise ModelGatewayError("connection not found")
+            provider, base_url, secret = current[0]
+            _validate_auth(params.get('p', provider),
+                           _validate_url(params.get('b', base_url)),
+                           bool(params.get('c', secret)))
+        rows = con.run(
+            "UPDATE model_connections SET %s, updated_at=now() "
+            "WHERE id=:i AND owner_id=:o AND state!='DELETED' RETURNING id"
+            % ", ".join(sets), **params)
+        if not rows:
+            raise ModelGatewayError("connection not found")
+    return get(ledger, owner, connection_id)
+
+
+def delete(ledger, owner, connection_id):
+    update(ledger, owner, connection_id, state='DELETED', api_key=None)
+    return {'id': connection_id, 'state': 'DELETED'}
+
+
+def resolve(ledger, owner, connection_id):
+    return get(ledger, owner, connection_id, with_secret=True)
+
+
+def _probe(connection):
+    """One minimal provider call; returns latency or raises."""
+    started = time.monotonic()
+    try:
+        model.invoke([{'role': 'user', 'content': 'ping'}], max_tokens=8,
+                     timeout=config.MODEL_CONNECT_TIMEOUT_SECONDS,
+                     connection=connection)
+    except model.ModelError as exc:
+        raise ModelGatewayError(str(exc)) from None
+    return round(time.monotonic() - started, 3)
+
+
+def test(ledger, owner, connection_id):
+    connection = resolve(ledger, owner, connection_id)
+    if not connection:
+        raise ModelGatewayError('connection not found')
+    try:
+        seconds = _probe(connection)
+        error = None
+    except ModelGatewayError as exc:
+        seconds, error = None, str(exc)
+    with ledger._tx() as con:
+        con.run("""UPDATE model_connections SET last_tested_at=now(),
+                   last_test_error=:e, updated_at=now()
+                   WHERE id=:i AND owner_id=:o""",
+                e=error, i=connection_id, o=owner)
+    if error:
+        raise ModelGatewayError(error)
+    return {'ok': True, 'latency_ms': int(seconds * 1000)}

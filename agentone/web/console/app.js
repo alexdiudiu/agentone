@@ -378,10 +378,27 @@ async function renderAgent(id) {
     catch (e) { toast(e.message); }
   });
   $$('[data-deploy]').forEach(b => b.onclick = async () => {
-    const name = prompt('服务名称', '生产服务');
-    if (!name) return;
-    try { const d = await post(`/api/agents/${id}/deployments`, {publication_id: b.dataset.deploy, name}); toast('服务已创建'); nav('services', d.id); }
-    catch (e) { toast(e.message); }
+    try {
+      const models = await get('/api/model-connections');
+      modal('部署服务', '<div class="field"><label for="service-name">服务名称</label>' +
+        '<input class="input" id="service-name" value="生产服务"></div>' +
+        serviceModelField(models.items || []), '<button class="btn primary" id="deploy-service">部署</button>');
+      $('#deploy-service').onclick = async () => {
+        const name = $('#service-name').value.trim();
+        if (!name) return toast('请输入服务名称');
+        const button = $('#deploy-service');
+        button.disabled = true;
+        try {
+          const d = await post(`/api/agents/${id}/deployments`, {
+            publication_id: b.dataset.deploy, name, model_connection_id: $('#service-model').value || null
+          });
+          closeModal();
+          toast('服务已创建');
+          nav('services', d.id);
+        } catch (e) { toast(e.message); }
+        finally { button.disabled = false; }
+      };
+    } catch (e) { toast(e.message); }
   });
   $$('[data-service]').forEach(b => b.onclick = () => nav('services', b.dataset.service));
   $$('[data-session]').forEach(b => b.onclick = async () => {
@@ -411,11 +428,25 @@ async function renderServices() {
   bindNav();
 }
 
+function serviceModelField(models, selected = null) {
+  const active = models.filter(model => model.state === 'ACTIVE');
+  const unavailable = selected && !active.some(model => model.id === selected);
+  const options = active.map(model =>
+    `<option value="${esc(model.id)}" ${model.id === selected ? 'selected' : ''}>${esc(model.name)} · ${esc(model.model)}</option>`
+  ).join('');
+  return `<div class="field"><label for="service-model">推理模型</label>
+    <select class="select" id="service-model">
+      <option value="">平台默认模型</option>
+      ${unavailable ? '<option value="' + esc(selected) + '" selected>当前连接不可用</option>' : ''}
+      ${options}
+    </select></div>`;
+}
+
 async function renderService(id) {
   setCrumb('智能体服务');
-  const [d, revisions, apps, sessions, publications] = await Promise.all([
+  const [d, revisions, apps, sessions, publications, models] = await Promise.all([
     get('/api/deployments/' + id), get('/api/deployments/' + id + '/revisions'),
-    get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications')
+    get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications'), get('/api/model-connections')
   ]);
   const agent = await get('/api/agents/' + d.agent_id);
   const allVersions = await get('/api/agents/' + d.agent_id + '/versions').catch(() => ({items: []}));
@@ -447,14 +478,17 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
   bindLifecycle((kind, resource, action) => action === 'delete' ? nav('services') : renderService(id));
   $('#back-services').onclick = () => nav('services');
   $('#new-session').onclick = async () => { try { const s = await post(`/api/deployments/${id}/sessions`, {title: '服务会话'}); nav('sessions', s.id); } catch (e) { toast(e.message); } };
-  const switchTo = async (pub, gen) => {
-    const reason = prompt('切换说明（可选）', gen ? `回退到 r${gen}` : '切换到新版本') || '';
+  const switchTo = async (pub, gen, modelConnection) => {
+    const reason = prompt('切换说明（可选）', gen ? `回退到 r${gen}` : '切换到新版本');
     if (reason === null) return;
-    try { await post(`/api/deployments/${id}`, {action: 'switch', publication_id: pub, reason}); toast('服务修订已写入'); nav('services', id); }
+    try { await post(`/api/deployments/${id}`, {action: 'switch', publication_id: pub, reason, model_connection_id: modelConnection}); toast('服务修订已写入'); nav('services', id); }
     catch (e) { toast(e.message); }
   };
   $$('[data-rollback]').forEach(b => { b.disabled = d.state !== 'ACTIVE'; if (b.disabled) b.title = '请先恢复服务'; });
-  $$('[data-rollback]').forEach(b => b.onclick = () => switchTo(b.dataset.rollback, b.dataset.gen));
+  $$('[data-rollback]').forEach(b => b.onclick = () => {
+    const revision = revs.find(r => r.generation === Number(b.dataset.gen));
+    if (revision) switchTo(revision.publication_id, revision.generation, revision.model_connection_id ?? null);
+  });
   $('#switch').onclick = () => {
     const pubs = (publications.items || []).filter(p => p.state === 'ONLINE');
     if (!pubs.length) return toast('没有可切换的 ONLINE 发布');
@@ -467,8 +501,8 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
       const latest = list[list.length - 1];
       return `<option value="${latest.id}">v${seq}${list.length > 1 ? ` · ${list.length} 条发布记录（使用最新）` : ''}</option>`;
     }).join('');
-    modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本。</div></div>`, '<button class="btn primary" id="do-switch">确认切换</button>');
-    $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; closeModal(); switchTo(pub, null); };
+    modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本和模型。</div></div>${serviceModelField(models.items || [], current?.model_connection_id)}`, '<button class="btn primary" id="do-switch">确认切换</button>');
+    $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; const connection = $('#service-model').value || null; closeModal(); switchTo(pub, null, connection); };
   };
 }
 
@@ -620,7 +654,10 @@ AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显
 
 async function renderCapabilities() {
   setCrumb('能力');
-  const [skills, knowledge, mcp] = await Promise.all([get('/api/skills'), get('/api/knowledge'), get('/api/mcp/service').catch(() => ({}))]);
+  const [skills, knowledge, mcp, models] = await Promise.all([
+    get('/api/skills'), get('/api/knowledge'), get('/api/mcp/service').catch(() => ({})),
+    get('/api/model-connections')
+  ]);
   const ingest = {};
   await Promise.all((knowledge.items || []).map(async k => {
     try {
@@ -634,12 +671,67 @@ async function renderCapabilities() {
     `<div class="grid g2"><div class="card"><h2>Skills</h2><div class="row"><input class="input" id="skill-name" placeholder="名称" style="max-width:180px"><button class="btn primary" id="create-skill">创建并发布 v1</button></div><textarea class="textarea" id="skill-content" placeholder="技能指令文本" style="margin-top:10px"></textarea>${(skills.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>名称</th><th>状态</th><th>修订</th><th>操作</th></tr></thead><tbody>${(skills.items||[]).map(s=>`<tr><td>${esc(s.name)}</td><td>${statusBadge(s.state)}</td><td>r${s.revision}</td><td><div class="actions">${s.state === 'ACTIVE' ? `<button class="btn small" data-skill-publish="${s.id}">发布</button>` : ''}${lifecycleActions('skills', s)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无 Skill。</div>'}</div>
       <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>处理</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${ingest[k.id] ? statusBadge(ingest[k.id].state) + (ingest[k.id].chunk_count ? ` <span class="small muted">· ${ingest[k.id].chunk_count} 块</span>` : '') : '<span class="small muted">-</span>'}${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<div class="small muted">${esc(String(ingest[k.id].error || '').slice(0, 60))}</div>` : ''}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<button class="btn small" data-kn-retry="${k.id}">重试处理</button>` : ''}${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
       <div class="card"><h2>固定 MCP</h2><table class="table"><thead><tr><th>服务</th><th>工具</th><th>状态</th></tr></thead><tbody><tr><td>${esc(mcp.name||mcp.id||'-')}</td><td>${(mcp.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td><td>${statusBadge(mcp.state||'ACTIVE')}</td></tr></tbody></table><div class="small muted" style="margin-top:8px">固定只读目录；不提供任意 MCP 地址或通用工具市场。</div></div>
+      <div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button><button class="btn small danger" data-mc-del="${esc(m.id)}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>
       <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
         <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${esc(f.preview || '')}</td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
   $('#create-skill').onclick = async () => { try{await post('/api/skills',{name:$('#skill-name').value,content:$('#skill-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
   $$('[data-skill-publish]').forEach(b=>b.onclick=async()=>{try{const v=await post(`/api/skills/${b.dataset.skillPublish}/publish`,{});toast('已发布版本');nav('capabilities')}catch(e){toast(e.message)}});
   $('#create-kn').onclick = async () => { try{await post('/api/knowledge',{title:$('#kn-title').value,content:$('#kn-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
   $$('[data-kn-retry]').forEach(b=>b.onclick=async()=>{try{await post(`/api/knowledge/${b.dataset.knRetry}/reingest`,{});toast('已重新排队');nav('capabilities')}catch(e){toast(e.message)}});
+  $('#mc-create').onclick = async () => {
+    const button = $('#mc-create');
+    button.disabled = true;
+    try {
+      await post('/api/model-connections', {
+        name: $('#mc-name').value, provider: $('#mc-provider').value,
+        base_url: $('#mc-base').value, model: $('#mc-model').value,
+        api_key: $('#mc-key').value
+      });
+      $('#mc-key').value = '';
+      toast('已创建');
+      await renderCapabilities();
+    } catch (e) { toast(e.message); }
+    finally { button.disabled = false; }
+  };
+  $$('[data-mc-test]').forEach(button => button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const result = await post(`/api/model-connections/${button.dataset.mcTest}/test`, {});
+      toast(`连接正常 ${result.latency_ms}ms`);
+    } catch (e) { toast(e.message); }
+    finally { button.disabled = false; }
+  });
+  $$('[data-mc-key]').forEach(button => button.onclick = () => {
+    modal('更新模型凭据',
+      '<div class="field"><label for="new-model-key">新 API Key</label>' +
+      '<input class="input" id="new-model-key" type="password" autocomplete="off"></div>',
+      '<button class="btn primary" id="save-model-key">保存</button>');
+    $('#save-model-key').onclick = async () => {
+      const field = $('#new-model-key');
+      if (!field.value) return toast('请输入新 Key');
+      const save = $('#save-model-key');
+      save.disabled = true;
+      try {
+        await api(`/api/model-connections/${button.dataset.mcKey}`, {
+          method: 'PUT', body: JSON.stringify({api_key: field.value})
+        });
+        field.value = '';
+        closeModal();
+        toast('凭据已更新');
+      } catch (e) { toast(e.message); }
+      finally { save.disabled = false; }
+    };
+  });
+  $$('[data-mc-del]').forEach(button => button.onclick = async () => {
+    if (!confirm('删除后，引用此连接的服务无法继续调用模型。确认删除？')) return;
+    button.disabled = true;
+    try {
+      await del(`/api/model-connections/${button.dataset.mcDel}`);
+      toast('已删除');
+      await renderCapabilities();
+    } catch (e) { toast(e.message); }
+    finally { button.disabled = false; }
+  });
   $$('[data-mem-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'item',id:b.dataset.memReveal});modal('记忆内容',`<pre class="codebox">${esc(r.value)}</pre>`)}catch(e){toast(e.message)}});
   $$('[data-fact-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'fact',id:b.dataset.factReveal});modal('记忆事实',`<pre class="codebox">${esc(r.text)}</pre>`)}catch(e){toast(e.message)}});
   $$('[data-mem-delete]').forEach(b=>b.onclick=()=>{

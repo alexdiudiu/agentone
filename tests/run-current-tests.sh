@@ -17,7 +17,7 @@ case "$mode" in
       tests/test_egress_proxy.py tests/test_netd_boundaries.py
       tests/test_vpc_vm_identity.py tests/test_workload_credentials.py
       tests/test_task_ledger.py tests/test_phase1_recovery.py tests/test_cluster_resource_lifecycle.py
-      tests/test_tool_idempotency.py tests/test_metrics.py
+      tests/test_tool_idempotency.py tests/test_metrics.py tests/test_model_gateway.py
       tests/test_memory_index.py tests/test_memory_engine.py
       tests/test_knowledge_index.py tests/test_v42_concurrency.py
     )

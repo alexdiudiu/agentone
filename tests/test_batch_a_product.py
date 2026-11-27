@@ -7,6 +7,9 @@ import os
 import unittest
 import uuid
 
+from unittest import mock
+
+from agentone import config, model_gateway
 from agentone.product import ProductError, ProductStore
 from agentone.store import PlatformStore, token_hash
 from provider.task_ledger import Ledger, ensure_test_database
@@ -45,6 +48,7 @@ class BatchAProductTests(unittest.TestCase):
                 con.run("DELETE FROM agent_publications WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_versions WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_drafts WHERE owner_id=:o", o=owner)
+                con.run("DELETE FROM memory_instances WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM model_connections WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM usage_events WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM audit_events WHERE owner_id=:o", o=owner)
@@ -77,6 +81,74 @@ class BatchAProductTests(unittest.TestCase):
         with self.assertRaises(ProductError):
             self.product.create_version(self.other, self.agent, "configured",
                                         "container", "overwrite")
+
+    def test_model_connections_are_owner_scoped_and_can_rotate_keys(self):
+        local = model_gateway.create(
+            self.db, self.owner, "local", "openai", config.MODEL_LOCAL_ORIGIN,
+            "qwen2.5-7b", None)
+        self.assertFalse(model_gateway.list_connections(self.db, self.owner)[0]["has_key"])
+        self.assertEqual(model_gateway.resolve(self.db, self.owner, local["id"])["api_key"], "")
+        self.assertIsNone(model_gateway.get(self.db, self.other, local["id"]))
+        self.assertEqual(model_gateway.list_connections(self.db, self.other), [])
+        with self.assertRaises(model_gateway.ModelGatewayError):
+            model_gateway.update(self.db, self.other, local["id"], name="other")
+        with mock.patch.multiple(config, MODEL_KEK="test-only-key-encryption",
+                                 MODEL_ALLOWED_ORIGINS=("https://model.example",)):
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, "api_key required"):
+                model_gateway.update(self.db, self.owner, local["id"],
+                                     base_url="https://model.example")
+            updated = model_gateway.update(
+                self.db, self.owner, local["id"], base_url="https://model.example",
+                api_key="test-provider-key")
+            self.assertTrue(updated["has_key"])
+            self.assertNotIn("api_key", updated)
+            self.assertEqual(model_gateway.resolve(
+                self.db, self.owner, local["id"])["api_key"], "test-provider-key")
+            model_gateway.update(self.db, self.owner, local["id"], state="DISABLED")
+            self.assertIsNone(model_gateway.resolve(self.db, self.owner, local["id"]))
+            model_gateway.delete(self.db, self.owner, local["id"])
+            with self.db._tx() as con:
+                stored = con.run(
+                    "SELECT secret_ciphertext FROM model_connections WHERE id=:i",
+                    i=local["id"])
+            self.assertIsNone(stored[0][0])
+
+    def test_service_model_is_pinned_by_session_and_owner(self):
+        _, publication = self._published()
+        target = config.MODEL_LOCAL_ORIGIN
+        first = model_gateway.create(self.db, self.owner, "one", "openai", target, "one", None)
+        second = model_gateway.create(self.db, self.owner, "two", "openai", target, "two", None)
+        foreign = model_gateway.create(self.db, self.other, "foreign", "openai", target, "other", None)
+        with self.assertRaisesRegex(ProductError, "active model connection not found"):
+            self.product.deploy(self.owner, self.agent, publication["id"], "foreign", foreign["id"])
+        dep = self.product.deploy(self.owner, self.agent, publication["id"], "one", first["id"])
+        old = self.product.create_session(self.owner, dep["id"])["id"]
+        self.product.switch_deployment(self.owner, dep["id"], publication["id"],
+                                       model_connection_id=second["id"])
+        new = self.product.create_session(self.owner, dep["id"])["id"]
+        self.assertEqual(self.product.get_endpoint_session(self.owner, old)["model_connection_id"], first["id"])
+        self.assertEqual(self.product.get_endpoint_session(self.owner, new)["model_connection_id"], second["id"])
+        self.product.switch_deployment(self.owner, dep["id"], publication["id"], model_connection_id=None)
+        cleared = self.product.create_session(self.owner, dep["id"])["id"]
+        self.assertIsNone(self.product.get_endpoint_session(self.owner, cleared)["model_connection_id"])
+
+    def test_memory_instance_registration_enforces_owner_and_engine(self):
+        connection = model_gateway.create(
+            self.db, self.owner, "local", "openai", config.MODEL_LOCAL_ORIGIN, "qwen", None)
+        mem = self.product.create_memory_instance(self.owner, "automatic", "mem0", connection["id"])
+        explicit = self.product.create_memory_instance(self.owner, "explicit", "explicit")
+        self.assertEqual({m["id"] for m in self.product.list_memory_instances(self.owner)},
+                         {mem["id"], explicit["id"]})
+        self.assertEqual(self.product.list_memory_instances(self.other), [])
+        self.assertIsNone(explicit["model_connection_id"])
+        for owner, name, engine, link in [
+            (self.other, "foreign", "mem0", connection["id"]),
+            (self.owner, "missing", "mem0", None),
+            (self.owner, "superfluous", "explicit", connection["id"]),
+            (self.owner, "automatic", "explicit", None),
+        ]:
+            with self.subTest(name=name), self.assertRaises(ProductError):
+                self.product.create_memory_instance(owner, name, engine, link)
 
     def test_session_is_pinned_when_deployment_switches(self):
         v1, p1 = self._published()

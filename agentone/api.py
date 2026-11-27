@@ -17,7 +17,9 @@ from .capabilities import CapabilityError, CapabilityStore
 from . import workload_token
 from .files import FileWorkspace
 from . import model as model_client
+from . import model_gateway
 from .model import ModelError
+from .model_gateway import ModelGatewayError
 from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
 from .product import ProductStore, ProductError
 from .runtime import get_runtime
@@ -877,6 +879,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._objects_put(principal)
         if self.path.startswith("/api/files/"):
             return self._files_put(principal)
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
+        if match:
+            user = (principal.get("user")
+                    if principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(403, {"error": "user credential required"})
+            body = self._body()
+            try:
+                result = model_gateway.update(
+                    self.ledger, user["id"], match.group(1), **body)
+                self.product.audit(user["id"], user["username"],
+                                   "model_connection.update",
+                                   "model:" + match.group(1),
+                                   {"fields": sorted(body.keys())})
+                return self._send(200, result)
+            except ModelGatewayError as exc:
+                return self._send(400, {"error": str(exc)})
+
         if self.path == "/api/memory":
             user = (principal.get("user")
                     if principal["kind"] == "user" else None)
@@ -983,6 +1003,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._files_get(principal)
         if user is None and not self.path.startswith("/api/runtime/"):
             return self._send(403, {"error": "workload credential cannot use this API"})
+
+        if self.path == "/api/memory-instances":
+            return self._send(200, {"items": self.product.list_memory_instances(user["id"])})
 
         if self.path.startswith("/api/memory"):
             return self._memory_get(user)
@@ -1238,6 +1261,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"configured": bool(config.MODEL_KEY and config.MODEL_BASE_URL and config.MODEL_NAME),
                                     "model": config.MODEL_NAME or "",
                                     "base_url": config.MODEL_BASE_URL or ""})
+        if self.path == "/api/model-connections":
+            return self._send(200, {"items": model_gateway.list_connections(
+                self.ledger, user["id"])})
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
+        if match:
+            connection = model_gateway.get(self.ledger, user["id"], match.group(1))
+            return (self._send(200, connection) if connection
+                    else self._send(404, {"error": "connection not found"}))
         if self.path == "/api/product-sample":
             try:
                 from pathlib import Path
@@ -1498,10 +1529,16 @@ class Handler(BaseHTTPRequestHandler):
             if execution and execution["model_calls"] >= 6:
                 return self._send(429, {"error": "model call budget exhausted"})
             try:
+                connection = None
+                if session.get("model_connection_id"):
+                    connection = model_gateway.resolve(
+                        self.ledger, session["owner_id"], session["model_connection_id"])
+                    if connection is None:
+                        raise ModelError("model connection unavailable")
                 result = model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
-                    body.get("tools") or [], max_tokens=2048)
-            except ModelError as exc:
+                    body.get("tools") or [], max_tokens=2048, connection=connection)
+            except (ModelError, ModelGatewayError) as exc:
                 self.product.audit(session["owner_id"], "workload", "model.denied",
                                    "turn:" + turn["id"], {"error": str(exc)})
                 return self._send(503, {"error": str(exc)})
@@ -1775,7 +1812,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 result = self.product.deploy(
                     user["id"], match.group(1), str(body.get("publication_id") or ""),
-                    str(body.get("name") or "service"))
+                    str(body.get("name") or "service"),
+                    model_connection_id=body.get("model_connection_id"))
                 self.product.audit(user["id"], user["username"], "deployment.create",
                                    "agent:" + match.group(1),
                                    {"deployment": result["id"],
@@ -1791,11 +1829,13 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 action = str(body.get("action") or "")
                 if action == "switch":
+                    binding = ({"model_connection_id": body["model_connection_id"]}
+                               if "model_connection_id" in body else {})
                     result = self.product.switch_deployment(
                         user["id"], match.group(1),
                         str(body.get("publication_id") or ""),
                         actor_id=user["id"],
-                        reason=str(body.get("reason") or ""))
+                        reason=str(body.get("reason") or ""), **binding)
                     self.product.audit(user["id"], user["username"],
                                        "deployment.revision.switch",
                                        "deployment:" + match.group(1),
@@ -2009,6 +2049,40 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
+        if self.path == "/api/memory-instances":
+            body = self._body()
+            try:
+                result = self.product.create_memory_instance(
+                    user["id"], body.get("name"), body.get("engine"),
+                    body.get("model_connection_id"))
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"], "memory_instance.create",
+                               "memory_instance:" + result["id"], {"engine": result["engine"]})
+            return self._send(201, result)
+
+        if self.path == "/api/model-connections":
+            body = self._body()
+            try:
+                result = model_gateway.create(
+                    self.ledger, user["id"], body.get("name"),
+                    body.get("provider"), body.get("base_url"),
+                    body.get("model"), body.get("api_key"))
+                self.product.audit(user["id"], user["username"],
+                                   "model_connection.create",
+                                   "model:" + result["id"],
+                                   {"provider": result["provider"]})
+                return self._send(201, result)
+            except ModelGatewayError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)/test$", self.path)
+        if match:
+            try:
+                return self._send(200, model_gateway.test(
+                    self.ledger, user["id"], match.group(1)))
+            except ModelGatewayError as exc:
+                return self._send(502, {"error": str(exc)})
+
         if self.path == "/api/agents":
             body = self._body()
             name = str(body.get("name") or "").strip()
@@ -2149,6 +2223,18 @@ class Handler(BaseHTTPRequestHandler):
                 if principal["kind"] == "user" else None)
         if user is None:
             return self._send(403, {"error": "workload credential cannot use this API"})
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                result = model_gateway.delete(
+                    self.ledger, user["id"], match.group(1))
+                self.product.audit(user["id"], user["username"],
+                                   "model_connection.delete",
+                                   "model:" + match.group(1))
+                return self._send(200, result)
+            except ModelGatewayError as exc:
+                return self._send(404, {"error": str(exc)})
+
         if self.path == "/api/memory":
             body = self._body()
             if body.get("id"):
