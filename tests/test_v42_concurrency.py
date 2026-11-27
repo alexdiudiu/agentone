@@ -192,6 +192,38 @@ class V42ConcurrencyTests(unittest.TestCase):
         self.assertIsNone(product.file("u1", "s1", "other.md"))
         self.assertEqual(self.db.get(job_id)["result"]["result"], {"answer": 42})
 
+    def test_old_worker_runtime_error_cannot_close_or_release_adopted_turn(self):
+        first = worker.Worker(self.db)
+        job_id = self.db.enqueue("agent_turn", {"kind": "agent_turn", "turn_id": "t1"},
+                                 tenant="u1")
+        self._agent_chain(job_id)
+        claim = self.db.claim(first.worker_id, lease_seconds=60)
+        adapter = mock.Mock()
+        adapter.create.return_value = adapter.find_by_job.return_value = "live-ref"
+        adapter.logs.return_value = ""
+
+        def run_then_lose_lease(*args):
+            with self.db._tx() as con:
+                con.run("""UPDATE ledger_jobs SET lease_until=now()-interval '1 second'
+                            WHERE id=:j""", j=job_id)
+            self.assertEqual(self.db.expire_leases(), [job_id])
+            recovering = self.db.list_recovering()[0]
+            observation = self.db.record_observation(
+                job_id, recovering["recovery_epoch"], "container", "live-ref", True)
+            self.db.resolve_recovery(job_id, "adopt", observation, worker="new-owner")
+            raise RuntimeError("old runtime waiter lost its connection")
+
+        adapter.run.side_effect = run_then_lose_lease
+        with mock.patch.object(worker, "get_runtime", return_value=adapter), \
+                mock.patch.object(first, "_data_credentials", return_value={}):
+            first.handle(claim)
+
+        self.assertEqual(self.db.get(job_id)["owner"], "new-owner")
+        self.assertEqual(first.product.get_turn("t1")["state"], "RUNNING")
+        self.assertEqual(first.product.execution_by_job(job_id)["state"], "RUNNING")
+        self.assertEqual(self.db.effect_state(job_id, "run")["state"], "UNKNOWN")
+        adapter.delete.assert_not_called()
+
     def test_late_delete_cannot_remove_a_newer_active_vector(self):
         self._fact("f1", "DELETED", 2)
         current = memory_index.point_id("fact", "f1", 3)

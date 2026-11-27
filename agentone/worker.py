@@ -485,19 +485,15 @@ class Worker:
                         log.error("agent turn runtime logs: %s", adapter.logs(ref)[-2000:])
                 except Exception:
                     pass
-                try:
-                    turn = self.product.get_turn(payload.get("turn_id"))
-                    if turn and turn.get("state") not in ("SUCCEEDED", "FAILED", "CANCELLED"):
-                        self.product.finish_turn(turn["id"], "FAILED", error=str(exc)[:500])
-                    execution = self.product.execution_by_job(job_id)
-                    if execution and execution.get("state") not in ("SUCCEEDED", "FAILED", "CANCELLED"):
-                        self.product.update_execution(job_id, state="FAILED")
-                except Exception:
-                    log.exception("failed to close agent turn %s", payload.get("turn_id"))
+                _close_runtime_turn(self.ledger, adapter, job_id, ref,
+                                    self.worker_id, fence, payload.get("turn_id"),
+                                    error=str(exc), adopted=False)
+                return
             try:
                 self.ledger.fail(job_id, self.worker_id, fence, str(exc))
             except LedgerError:
-                pass
+                # The reconciler or a newer owner is responsible for cleanup.
+                return
             _stage(self.product, job_id, "finished",
                    {"state": "FAILED", "error": str(exc)[:300]})
             _release(self.ledger, adapter, job_id, ref)
@@ -538,6 +534,12 @@ def _close_adopted(ledger, product, adapter, job_id, ref, worker, fence, turn):
 
 def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
                           fence, turn_id, turn=None, error=None):
+    return _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
+                               turn=turn, error=error, adopted=True)
+
+
+def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
+                        *, turn=None, error=None, adopted):
     """Atomic close: lease/fence check and turn/execution/ledger update.
 
     The turn row is locked and read *inside* the transaction, so a callback
@@ -545,37 +547,47 @@ def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
     whose fence is gone cannot write product state at all.
     """
     fallback = turn or {}
+    resolution = "adopt" if adopted else None
     try:
         with ledger._tx() as con:
             ledger._require_owner(con, job_id, worker, fence)
             rows = con.run(
-                """SELECT state,assistant_message,result
-                     FROM agent_turns WHERE id=:t FOR UPDATE""",
-                t=turn_id)
+                """SELECT state,assistant_message,result,error
+                     FROM agent_turns WHERE id=:t AND job_id=:j FOR UPDATE""",
+                t=turn_id, j=job_id)
             if rows:
-                current, message, payload = (
-                    rows[0][0], rows[0][1] or "", rows[0][2] or {})
+                current, message, payload, stored_error = rows[0]
             elif fallback.get("state") in TERMINAL_TURN_STATES:
                 # Unit tests may not persist product rows; production always
                 # takes the locked branch above.
                 current = fallback["state"]
                 message = fallback.get("assistant_message") or ""
                 payload = fallback.get("result") or {}
+                stored_error = fallback.get("error")
             else:
                 raise LedgerError("turn %s not found" % turn_id)
 
             if current == "SUCCEEDED":
-                result = {"exit_code": 0, "stdout": str(message),
-                          "stderr": "", "result": payload}
+                result = {"exit_code": 0, "stdout": message or "",
+                          "stderr": "", "result": payload or {}}
+                if not adopted:
+                    confirmed = con.run(
+                        """UPDATE ledger_effects SET state='CONFIRMED',
+                                  response=(:r)::jsonb, updated_at=now()
+                            WHERE job_id=:j AND effect_key='run' AND state='PENDING'
+                              AND owner=:w AND fence_token=:f RETURNING effect_key""",
+                        r=json.dumps(result), j=job_id, w=worker, f=fence)
+                    if confirmed:
+                        ledger._event(con, job_id, "effect_confirmed", {"key": "run"})
                 con.run(
                     """UPDATE ledger_jobs SET state='SUCCEEDED', owner=NULL,
                            lease_until=NULL, result=(:r)::jsonb,
-                           runtime_state='terminated',
+                           runtime_state=CASE WHEN :a THEN 'terminated' ELSE runtime_state END,
                            release_state=CASE WHEN runtime_ref IS NOT NULL
                                               THEN 'PENDING' ELSE 'NONE' END,
-                           recovery_resolution='adopt', updated_at=now()
+                           recovery_resolution=COALESCE(:resolution,recovery_resolution), updated_at=now()
                        WHERE id=:j""",
-                    r=json.dumps(result), j=job_id)
+                    r=json.dumps(result), j=job_id, a=adopted, resolution=resolution)
                 con.run("""UPDATE agent_executions SET state='SUCCEEDED',
                            updated_at=now() WHERE job_id=:j
                              AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
@@ -583,17 +595,17 @@ def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
             elif current == "CANCELLED":
                 con.run(
                     """UPDATE ledger_jobs SET state='CANCELLED', owner=NULL,
-                           lease_until=NULL, runtime_state='terminated',
+                           lease_until=NULL, runtime_state=CASE WHEN :a THEN 'terminated' ELSE runtime_state END,
                            release_state=CASE WHEN runtime_ref IS NOT NULL
                                               THEN 'PENDING' ELSE 'NONE' END,
-                           recovery_resolution='adopt', updated_at=now()
-                       WHERE id=:j""", j=job_id)
+                           recovery_resolution=COALESCE(:resolution,recovery_resolution), updated_at=now()
+                       WHERE id=:j""", j=job_id, a=adopted, resolution=resolution)
                 con.run("""UPDATE agent_executions SET state='CANCELLED',
                            updated_at=now() WHERE job_id=:j
                              AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
                         j=job_id)
             else:
-                message = str(error or "adopted execution failed")[:500]
+                message = str(stored_error or error or "runtime execution failed")[:500]
                 if current != "FAILED":
                     ProductStore.finish_turn_in_transaction(
                         con, turn_id, "FAILED", error=message)
@@ -601,20 +613,28 @@ def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
                 con.run(
                     """UPDATE ledger_jobs SET state='FAILED', owner=NULL,
                            lease_until=NULL, last_error=:e,
-                           runtime_state='terminated',
+                           runtime_state=CASE WHEN :a THEN 'terminated' ELSE runtime_state END,
                            release_state=CASE WHEN runtime_ref IS NOT NULL
                                               THEN 'PENDING' ELSE 'NONE' END,
-                           recovery_resolution='adopt', updated_at=now()
-                       WHERE id=:j""", e=message, j=job_id)
+                           recovery_resolution=COALESCE(:resolution,recovery_resolution), updated_at=now()
+                       WHERE id=:j""", e=message, j=job_id, a=adopted, resolution=resolution)
                 con.run("""UPDATE agent_executions SET state='FAILED',
                            updated_at=now() WHERE job_id=:j
                              AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
                         j=job_id)
-            ledger._event(con, job_id, "adopted_closed",
+            ledger._event(con, job_id, "adopted_closed" if adopted else current.lower(),
                           {"worker": worker, "fence": fence,
                            "turn_state": current})
-    except (LedgerError, LeaseExpired, StaleFence, InvalidState):
-        log.warning("adopted job %s could not be closed; lease moved on", job_id)
+            if not adopted:
+                detail = {"state": current}
+                if current == "FAILED":
+                    detail["error"] = message[:300]
+                con.run(
+                    """INSERT INTO agent_execution_events(job_id,stage,detail)
+                       VALUES(:j,'finished',(:d)::jsonb)""",
+                    j=job_id, d=json.dumps(detail))
+    except LedgerError:
+        log.warning("job %s could not be closed by %s fence %s", job_id, worker, fence)
         return False
     _release(ledger, adapter, job_id, ref)
     return True
