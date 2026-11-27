@@ -29,6 +29,21 @@ DATA_API_URL = os.environ.get(
     "http://agentone-api.agentone-system.svc.cluster.local:80",
 )
 
+EMBED_URL = os.environ.get(
+    "AGENTONE_EMBED_URL",
+    "http://agentone-embedder.agentone-ai.svc.cluster.local:11434",
+)
+QDRANT_URL = os.environ.get(
+    "AGENTONE_QDRANT_URL",
+    "http://agentone-qdrant.agentone-ai.svc.cluster.local:6333",
+)
+MEMORY_COLLECTION = os.environ.get(
+    "AGENTONE_MEMORY_COLLECTION", "mem_bge_m3_1024_v1")
+KNOWLEDGE_COLLECTION = os.environ.get(
+    "AGENTONE_KNOWLEDGE_COLLECTION", "kb_bge_m3_1024_v1")
+MEMORY_EMBED_DIM = _int("AGENTONE_MEMORY_EMBED_DIM", 1024)
+AI_TIMEOUT_SECONDS = _int("AGENTONE_AI_TIMEOUT_SECONDS", 30)
+
 CONTAINER_IMAGE = os.environ.get(
     "AGENTONE_CONTAINER_IMAGE",
     "docker.m.daocloud.io/library/busybox:1.37.0",

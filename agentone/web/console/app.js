@@ -276,7 +276,7 @@ async function renderAgent(id) {
           <div id="image-box" class="${draft.mode==='byo_image'?'':'hidden'}"><div class="formgrid"><div class="field"><label>镜像引用</label><input class="input" id="image-ref" value="${esc(draft.image_ref || '')}" placeholder="allowlist 中的固定镜像"></div><div class="field"><label>镜像 digest</label><input class="input" id="image-digest" value="${esc(draft.image_digest || '')}" placeholder="sha256:..."></div></div><div class="hint">固定镜像 + digest；不接受任意地址。</div></div>
         </div>
         <div class="card" id="sec-cap"><h2>能力绑定</h2>
-          <div class="cap"><div><b>Memory</b><span>会话与长期记忆；按应用/最终用户隔离</span></div><div class="row"><label class="chip"><input type="checkbox" id="mem-session" ${memory.session?'checked':''}> 会话</label><label class="chip"><input type="checkbox" id="mem-long" ${memory.long_term?'checked':''}> 长期</label></div></div>
+          <div class="cap"><div><b>Memory</b><span>会话与长期记忆；按应用/最终用户隔离</span></div><div class="row"><label class="chip"><input type="checkbox" id="mem-session" ${memory.session?'checked':''}> 会话</label><label class="chip"><input type="checkbox" id="mem-long" ${memory.long_term?'checked':''}> 长期</label><label class="chip"><input type="checkbox" id="mem-auto" ${memory.auto_extract?'checked':''}> 自动抽取候选</label><label>抽取范围 <select class="select" id="mem-scope"><option value="long_term" ${memory.scope !== 'session'?'selected':''}>长期</option><option value="session" ${memory.scope === 'session'?'selected':''}>会话</option></select></label></div></div>
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>固定 MCP</b><span>只读工具</span></div><div class="row">${(options.mcp.tools || []).map(t => `<label class="chip"><input type="checkbox" class="mcp-tool" value="${esc(t)}" ${((mcp.tools||[]).includes(t))?'checked':''}> ${esc(t)}</label>`).join('') || '<span class="small muted">未发现固定 MCP 工具</span>'}</div></div>
@@ -354,7 +354,8 @@ async function renderAgent(id) {
       system_prompt: $('#system')?.value || '', source: $('#source')?.value || '',
       image_ref: $('#image-ref')?.value || '', image_digest: $('#image-digest')?.value || '',
       capabilities: {
-        memory: {session: $('#mem-session').checked, long_term: $('#mem-long').checked},
+        memory: {session: $('#mem-session').checked, long_term: $('#mem-long').checked,
+                 auto_extract: $('#mem-auto').checked, scope: $('#mem-scope').value},
         skill_version_ids: $$('#skill-ids option:checked').map(x => x.value),
         knowledge_version_ids: $$('#kn-ids option:checked').map(x => x.value),
         mcp: mcpTools.length ? {service: options.mcp.id || 'runtime-docs-v1', tools: mcpTools} : {},
@@ -620,14 +621,36 @@ AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显
 async function renderCapabilities() {
   setCrumb('能力');
   const [skills, knowledge, mcp] = await Promise.all([get('/api/skills'), get('/api/knowledge'), get('/api/mcp/service').catch(() => ({}))]);
+  const ingest = {};
+  await Promise.all((knowledge.items || []).map(async k => {
+    try {
+      const rows = (await get(`/api/knowledge/${k.id}/ingestions`)).items || [];
+      ingest[k.id] = rows[0] || null;
+    } catch (e) { ingest[k.id] = null; }
+  }));
+  const memItems = (await get('/api/memory?limit=50').catch(() => ({items: []}))).items || [];
+  const memFacts = (await get('/api/memory/facts?state=CANDIDATE&limit=50').catch(() => ({items: []}))).items || [];
   view.innerHTML = pageHead('能力', 'Skills、Knowledge 与固定 MCP 的可用范围；能力在智能体版本中绑定并冻结。', '') +
     `<div class="grid g2"><div class="card"><h2>Skills</h2><div class="row"><input class="input" id="skill-name" placeholder="名称" style="max-width:180px"><button class="btn primary" id="create-skill">创建并发布 v1</button></div><textarea class="textarea" id="skill-content" placeholder="技能指令文本" style="margin-top:10px"></textarea>${(skills.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>名称</th><th>状态</th><th>修订</th><th>操作</th></tr></thead><tbody>${(skills.items||[]).map(s=>`<tr><td>${esc(s.name)}</td><td>${statusBadge(s.state)}</td><td>r${s.revision}</td><td><div class="actions">${s.state === 'ACTIVE' ? `<button class="btn small" data-skill-publish="${s.id}">发布</button>` : ''}${lifecycleActions('skills', s)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无 Skill。</div>'}</div>
-      <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
+      <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>处理</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${ingest[k.id] ? statusBadge(ingest[k.id].state) + (ingest[k.id].chunk_count ? ` <span class="small muted">· ${ingest[k.id].chunk_count} 块</span>` : '') : '<span class="small muted">-</span>'}${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<div class="small muted">${esc(String(ingest[k.id].error || '').slice(0, 60))}</div>` : ''}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<button class="btn small" data-kn-retry="${k.id}">重试处理</button>` : ''}${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
       <div class="card"><h2>固定 MCP</h2><table class="table"><thead><tr><th>服务</th><th>工具</th><th>状态</th></tr></thead><tbody><tr><td>${esc(mcp.name||mcp.id||'-')}</td><td>${(mcp.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td><td>${statusBadge(mcp.state||'ACTIVE')}</td></tr></tbody></table><div class="small muted" style="margin-top:8px">固定只读目录；不提供任意 MCP 地址或通用工具市场。</div></div>
-      <div class="card"><h2>Memory</h2><div class="notice">Memory 在智能体版本中绑定；当前不提供跨会话 owner 浏览页，避免越过应用/最终用户作用域。会话内读写仍由运行时 API 完成。</div></div></div>`;
+      <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
+        <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${esc(f.preview || '')}</td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
   $('#create-skill').onclick = async () => { try{await post('/api/skills',{name:$('#skill-name').value,content:$('#skill-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
   $$('[data-skill-publish]').forEach(b=>b.onclick=async()=>{try{const v=await post(`/api/skills/${b.dataset.skillPublish}/publish`,{});toast('已发布版本');nav('capabilities')}catch(e){toast(e.message)}});
   $('#create-kn').onclick = async () => { try{await post('/api/knowledge',{title:$('#kn-title').value,content:$('#kn-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
+  $$('[data-kn-retry]').forEach(b=>b.onclick=async()=>{try{await post(`/api/knowledge/${b.dataset.knRetry}/reingest`,{});toast('已重新排队');nav('capabilities')}catch(e){toast(e.message)}});
+  $$('[data-mem-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'item',id:b.dataset.memReveal});modal('记忆内容',`<pre class="codebox">${esc(r.value)}</pre>`)}catch(e){toast(e.message)}});
+  $$('[data-fact-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'fact',id:b.dataset.factReveal});modal('记忆事实',`<pre class="codebox">${esc(r.text)}</pre>`)}catch(e){toast(e.message)}});
+  $$('[data-mem-delete]').forEach(b=>b.onclick=()=>{
+    const {agent,scope,key,rev}=b.dataset;
+    const itemId=b.dataset.memDelete;
+    modal('删除记忆',`<p>删除 <b>${esc(key)}</b>（${esc(scope)}，修订 r${rev}）？删除后不能恢复。</p>`,`<button class="btn danger" id="mem-del-confirm">删除</button>`);
+    $('#mem-del-confirm').onclick=async()=>{try{await api('/api/memory',{method:'DELETE',body:JSON.stringify({id:itemId,expected_revision:Number(rev)})});closeModal();toast('已删除');nav('capabilities')}catch(e){toast(e.message)}};
+  });
+  const decide=(id,action)=>async()=>{try{await post(`/api/memory/facts/${id}/${action}`,{});toast(action==='accept'?'已接受':'已拒绝');nav('capabilities')}catch(e){toast(e.message)}};
+  $$('[data-fact-accept]').forEach(b=>b.onclick=decide(b.dataset.factAccept,'accept'));
+  $$('[data-fact-reject]').forEach(b=>b.onclick=decide(b.dataset.factReject,'reject'));
   bindLifecycle(() => renderCapabilities());
 }
 

@@ -83,7 +83,7 @@ spec:
           requests: {cpu: 100m, memory: 128Mi}
           limits: {cpu: 1, memory: 512Mi}
         readinessProbe:
-          httpGet: {path: /health, port: 8080}
+          httpGet: {path: /ready, port: 8080}
           initialDelaySeconds: 3
           periodSeconds: 5
 ---

@@ -75,6 +75,9 @@ class TransactionProbe:
         yield self
         self.committed = True
 
+    def get(self, job_id):
+        return None
+
     def run(self, sql, **params):
         self.calls.append((sql, params))
         if 'FOR UPDATE' in sql:

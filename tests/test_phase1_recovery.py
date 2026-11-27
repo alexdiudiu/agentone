@@ -46,12 +46,44 @@ class BoomLedger:
         raise RuntimeError("db down")
 
 
+class FakeProduct:
+    """Minimal product surface used by the adopt path."""
+
+    def __init__(self, turns=None):
+        self.turns = turns or {}
+        self.executions = {}
+        self.finished = []
+
+    def turn_by_job(self, job_id):
+        for turn in self.turns.values():
+            if turn.get("job_id") == job_id:
+                return turn
+        return None
+
+    def get_turn(self, turn_id):
+        return self.turns.get(turn_id)
+
+    def update_execution(self, job_id, runtime_ref=None, state=None, **_):
+        self.executions[job_id] = state
+
+    def finish_turn(self, turn_id, state, error=None, **_):
+        turn = self.turns.get(turn_id)
+        if turn and turn.get("state") not in ("SUCCEEDED", "FAILED", "CANCELLED"):
+            turn["state"] = state
+            turn["error"] = error
+        self.finished.append((turn_id, state))
+
+
 @unittest.skipUnless(DSN, "LEDGER_DSN not set; skipping PostgreSQL recovery tests")
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         self.db = L.Ledger(DSN)
         L.ensure_test_database(self.db.current_database())
         self.db.init_schema(reset=True)
+        from agentone.store import PlatformStore
+        from agentone.product import ProductStore
+        PlatformStore(self.db).init()
+        ProductStore(self.db).init()
 
     # --------------------------------------------------------------- helpers
     def force_expire(self, job_id):
@@ -64,12 +96,13 @@ class RecoveryTests(unittest.TestCase):
             con.run("UPDATE ledger_jobs SET updated_at=now()-interval '30 seconds' WHERE id=:j",
                     j=job_id)
 
-    def recovering_job(self, with_effect=True):
-        job_id = self.db.enqueue("job", {})
+    def recovering_job(self, with_effect=True, kind="job", payload=None):
+        payload = payload or {}
+        job_id = self.db.enqueue(kind, payload)
         claimed = self.db.claim("w1", lease_seconds=60)
         self.assertEqual(claimed["id"], job_id)
         if with_effect:
-            self.db.begin_effect(job_id, "run", worker.request_hash({}),
+            self.db.begin_effect(job_id, "run", worker.request_hash(payload),
                                  "w1", claimed["fence_token"])
         self.force_expire(job_id)
         self.db.expire_leases()
@@ -147,6 +180,103 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.db.get(job_id)["release_state"], L.RELEASE_RELEASED)
         self.assertEqual(self.db.get(job_id)["attempts"], 1)
         self.assertEqual(self.db.get(job_id)["state"], L.FAILED)
+
+    # ------------------------------------------------------- live adoption
+    def _agent_job(self):
+        return self.recovering_job(kind="agent_turn",
+                                   payload={"kind": "agent_turn",
+                                            "turn_id": "turn-1"})
+
+    def _turn(self, state, job_id=None, **extra):
+        turn = {"id": "turn-1", "job_id": job_id, "state": state,
+                "assistant_message": "", "result": {}, "error": None}
+        turn.update(extra)
+        return turn
+
+    def test_live_agent_turn_with_finished_turn_is_adopted(self):
+        job_id, job = self._agent_job()
+        product = FakeProduct({"turn-1": self._turn(
+            "SUCCEEDED", job_id=job_id, assistant_message="done",
+            result={"ok": True})})
+        adapter = FakeAdapter(status="alive", found="rt-1")
+        worker.reconcile_recovering(
+            self.db, job, adapter_factory=lambda kind, payload=None: adapter,
+            product_factory=lambda ledger: product, monitor=False)
+        row = self.db.get(job_id)
+        self.assertEqual(row["state"], L.SUCCEEDED)
+        self.assertEqual(row["release_state"], L.RELEASE_RELEASED)
+        self.assertEqual((row["result"] or {}).get("result"), {"ok": True})
+        self.assertEqual(row["recovery_resolution"], "adopt")
+        self.assertIn("rt-1", adapter.deleted)
+
+    def test_live_agent_turn_cancelled_is_adopted_as_cancelled(self):
+        job_id, job = self._agent_job()
+        product = FakeProduct({"turn-1": self._turn("CANCELLED", job_id=job_id)})
+        adapter = FakeAdapter(status="alive", found="rt-1")
+        worker.reconcile_recovering(
+            self.db, job, adapter_factory=lambda kind, payload=None: adapter,
+            product_factory=lambda ledger: product, monitor=False)
+        row = self.db.get(job_id)
+        self.assertEqual(row["state"], L.CANCELLED)
+        self.assertEqual(row["release_state"], L.RELEASE_RELEASED)
+        self.assertIn("rt-1", adapter.deleted)
+
+    def test_live_agent_turn_is_monitored_until_turn_finishes(self):
+        job_id, job = self._agent_job()
+        turn = self._turn("RUNNING", job_id=job_id)
+        product = FakeProduct({"turn-1": turn})
+        adapter = FakeAdapter(status="alive", found="rt-1")
+
+        def finish_later():
+            time.sleep(1)
+            turn.update(state="SUCCEEDED", assistant_message="late done",
+                        result={"late": True})
+
+        import threading
+        threading.Thread(target=finish_later, daemon=True).start()
+        worker.reconcile_recovering(
+            self.db, job, adapter_factory=lambda kind, payload=None: adapter,
+            product_factory=lambda ledger: product, monitor=True)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if self.db.get(job_id)["state"] in (L.SUCCEEDED, L.FAILED, L.CANCELLED):
+                break
+            time.sleep(0.5)
+        row = self.db.get(job_id)
+        self.assertEqual(row["state"], L.SUCCEEDED)
+        self.assertEqual(row["release_state"], L.RELEASE_RELEASED)
+        self.assertIn("rt-1", adapter.deleted)
+
+    def test_live_tool_job_is_not_adopted(self):
+        job_id, job = self.recovering_job(
+            kind="code_tool", payload={"kind": "code_tool"})
+        adapter = FakeAdapter(status="alive", found="rt-tool")
+        worker.reconcile_recovering(
+            self.db, job, adapter_factory=lambda kind, payload=None: adapter,
+            product_factory=lambda ledger: FakeProduct(), monitor=False)
+        row = self.db.get(job_id)
+        self.assertEqual(row["state"], L.FAILED)
+        # The fake still reports alive after delete, so reclaim is owed.
+        self.assertEqual(row["release_state"], L.RELEASE_PENDING)
+        self.assertIn("rt-tool", adapter.deleted)
+        adapter.status = "missing"
+        rows = [r for r in self.db.list_unreleased() if r[0] == job_id]
+        worker.release_unreleased(self.db, rows[0],
+                                  adapter_factory=lambda kind, payload=None: adapter)
+        self.assertEqual(self.db.get(job_id)["release_state"], L.RELEASE_RELEASED)
+
+    # ------------------------------------------------------- helper pods
+    def test_orphan_scan_reclaims_abandoned_helpers(self):
+        adapter = FakeAdapter(items=[
+            (None, "agentone-files-op-deadbee", 9999, None, "files"),
+            (None, "vm-abc-data-reader", 9999, None, "vm-reader"),
+            (None, "young-helper", 30, None, "files"),
+        ])
+        worker.sweep_orphans(self.db, min_age=600,
+                             adapter_factory=lambda kind, payload=None: adapter)
+        self.assertIn("agentone-files-op-deadbee", adapter.deleted)
+        self.assertIn("vm-abc-data-reader", adapter.deleted)
+        self.assertNotIn("young-helper", adapter.deleted)
 
     def test_release_discovery_failure_keeps_responsibility(self):
         job_id = self.db.enqueue("job", {})

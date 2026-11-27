@@ -68,6 +68,36 @@ CREATE TABLE IF NOT EXISTS knowledge_versions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(document_id, seq)
 );
+CREATE TABLE IF NOT EXISTS knowledge_ingestions (
+  id TEXT PRIMARY KEY,
+  version_id TEXT NOT NULL UNIQUE,
+  owner_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'PENDING',
+  stage TEXT,
+  attempts INT NOT NULL DEFAULT 0,
+  error TEXT,
+  chunk_count INT,
+  embedding_model TEXT,
+  embedding_dim INT,
+  collection TEXT,
+  truncated BOOLEAN NOT NULL DEFAULT FALSE,
+  omitted_chunks INT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+  id TEXT PRIMARY KEY,
+  version_id TEXT NOT NULL,
+  seq INT NOT NULL,
+  text TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  start_offset INT NOT NULL,
+  end_offset INT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(version_id, seq)
+);
+CREATE INDEX IF NOT EXISTS knowledge_chunks_version
+  ON knowledge_chunks(version_id, seq);
 CREATE TABLE IF NOT EXISTS memory_items (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -89,6 +119,64 @@ CREATE UNIQUE INDEX IF NOT EXISTS memory_items_key ON memory_items(
   agent_id, COALESCE(session_id, ''), scope, key
 );
 CREATE INDEX IF NOT EXISTS memory_items_state ON memory_items(owner_id, state);
+ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS index_state TEXT NOT NULL DEFAULT 'PENDING';
+ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS content_sha256 TEXT;
+CREATE TABLE IF NOT EXISTS memory_facts (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES platform_users(id),
+  application_id TEXT,
+  end_user_id TEXT,
+  agent_id TEXT NOT NULL,
+  session_id TEXT,
+  scope TEXT NOT NULL,
+  text TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'CANDIDATE',
+  confidence NUMERIC(4,3),
+  source_turn_id TEXT,
+  extractor TEXT NOT NULL,
+  engine_id TEXT,
+  content_sha256 TEXT NOT NULL,
+  superseded_by TEXT,
+  expires_at TIMESTAMPTZ,
+  last_used_at TIMESTAMPTZ,
+  index_state TEXT NOT NULL DEFAULT 'PENDING',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS revision INT NOT NULL DEFAULT 1;
+ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS supersedes TEXT;
+ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
+ALTER TABLE knowledge_ingestions ADD COLUMN IF NOT EXISTS truncated BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE knowledge_ingestions ADD COLUMN IF NOT EXISTS omitted_chunks INT;
+CREATE INDEX IF NOT EXISTS memory_facts_sha
+  ON memory_facts(owner_id, agent_id, COALESCE(session_id,''), content_sha256);
+CREATE TABLE IF NOT EXISTS memory_fact_changes (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  fact_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  text TEXT,
+  state TEXT NOT NULL DEFAULT 'PENDING',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ,
+  decided_by TEXT
+);
+CREATE INDEX IF NOT EXISTS memory_facts_scope
+  ON memory_facts(owner_id, agent_id, state, scope);
+CREATE INDEX IF NOT EXISTS memory_facts_expiry
+  ON memory_facts(expires_at) WHERE state='ACTIVE';
+CREATE TABLE IF NOT EXISTS memory_events (
+  id BIGSERIAL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  fact_id TEXT,
+  item_id TEXT,
+  action TEXT NOT NULL,
+  actor TEXT,
+  detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS memory_events_owner
+  ON memory_events(owner_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS mcp_services (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -243,6 +331,26 @@ class CapabilityStore:
                     'binding_state': r[7]}
 
     # ---------------------------------------------------------- knowledge
+    def _enqueue_knowledge_ingest(self, owner, version_id=None,
+                                  document_id=None, action='upsert',
+                                  force=False):
+        payload = {'kind': 'knowledge_ingest', 'action': action,
+                   'owner_id': owner}
+        if version_id:
+            payload['version_id'] = version_id
+            key = 'kb-ingest:%s' % version_id
+        else:
+            payload['document_id'] = document_id
+            key = 'kb-delete:%s' % document_id
+        if force:
+            key += ':attempt:' + _id()
+        try:
+            return self.ledger.enqueue('knowledge_ingest', payload,
+                                       tenant=owner, idempotency_key=key)
+        except Exception:
+            # Ingestion is repairable; the source text is already in PG.
+            return None
+
     def create_document(self, owner, title, content, application_id=None,
                         end_user_id=None):
         title = str(title or '').strip()
@@ -264,7 +372,9 @@ class CapabilityStore:
             con.run("""INSERT INTO knowledge_versions(id,document_id,seq,content,
                        content_sha256) VALUES(:v,:d,1,:c,:h)""",
                     v=vid, d=did, c=content, h=_sha(content))
-            return {'id': did, 'version_id': vid, 'title': title, 'seq': 1}
+            result = {'id': did, 'version_id': vid, 'title': title, 'seq': 1}
+        self._enqueue_knowledge_ingest(owner, version_id=vid)
+        return result
 
     def list_documents(self, owner):
         with self.ledger._tx() as con:
@@ -300,8 +410,10 @@ class CapabilityStore:
             con.run("""INSERT INTO knowledge_versions(id,document_id,seq,content,
                        content_sha256) VALUES(:v,:d,:n,:c,:h)""",
                     v=vid, d=document_id, n=seq, c=content, h=_sha(content))
-            return {'id': document_id, 'version_id': vid, 'revision': rows[0][0],
-                    'seq': seq}
+            result = {'id': document_id, 'version_id': vid,
+                      'revision': rows[0][0], 'seq': seq}
+        self._enqueue_knowledge_ingest(owner, version_id=vid)
+        return result
 
     def delete_document(self, owner, document_id):
         from .lifecycle import LifecycleStore, LifecycleError
@@ -309,6 +421,8 @@ class CapabilityStore:
             LifecycleStore(self.ledger).transition(owner, 'knowledge', document_id, 'delete', owner)
         except LifecycleError as exc:
             raise CapabilityError(str(exc)) from exc
+        self._enqueue_knowledge_ingest(owner, document_id=document_id,
+                                       action='delete_document')
         return True
 
     def list_knowledge_versions(self, owner, document_id):
@@ -320,6 +434,27 @@ class CapabilityStore:
                               ORDER BY v.seq DESC""", d=document_id, o=owner)
             return [{'id': r[0], 'seq': r[1], 'content_sha256': r[2],
                      'state': r[3], 'created_at': r[4]} for r in rows]
+
+    def knowledge_status(self, owner, document_id):
+        from . import knowledge_index
+        return knowledge_index.status(self.ledger, owner,
+                                      document_id=document_id)
+
+    def reingest_document(self, owner, document_id):
+        with self.ledger._tx() as con:
+            versions = [r[0] for r in con.run(
+                """SELECT v.id FROM knowledge_versions v
+                    JOIN knowledge_documents d ON d.id=v.document_id
+                   WHERE v.document_id=:d AND d.owner_id=:o
+                     AND v.state='ACTIVE' AND d.state='ACTIVE'""",
+                d=document_id, o=owner)]
+        jobs = []
+        for version_id in versions:
+            job_id = self._enqueue_knowledge_ingest(
+                owner, version_id=version_id, force=True)
+            if job_id:
+                jobs.append({'version_id': version_id, 'job_id': job_id})
+        return {'queued': len(jobs), 'jobs': jobs}
 
     def knowledge_version(self, owner, version_id):
         with self.ledger._tx() as con:
@@ -337,9 +472,9 @@ class CapabilityStore:
                     'content': r[4], 'content_sha256': r[5], 'state': r[6],
                     'application_id': r[7], 'end_user_id': r[8], 'binding_state': r[9]}
 
-    def search_knowledge(self, owner, version_ids, query, application_id=None,
-                         end_user_id=None):
-        if not version_ids or not str(query or '').strip():
+    def _knowledge_lexical(self, owner, version_ids, query,
+                           application_id=None, end_user_id=None):
+        if not version_ids:
             return []
         with self.ledger._tx() as con:
             rows = con.run("""SELECT d.id,v.id,d.title,v.seq,v.content,
@@ -384,6 +519,33 @@ class CapabilityStore:
                         'content_sha256': digest, 'score': score})
         return out
 
+    def search_knowledge(self, owner, version_ids, query, application_id=None,
+                         end_user_id=None):
+        if not version_ids or not str(query or '').strip():
+            return []
+        from . import knowledge_index
+        ready = knowledge_index.ready_versions(self.ledger, owner, version_ids)
+        vector_hits = None
+        if ready:
+            vector_hits = knowledge_index.search(
+                self.ledger, owner, ready, query,
+                application_id=application_id, end_user_id=end_user_id)
+        if vector_hits is None or not ready or not vector_hits:
+            # No usable vector result: every bound version stays lexical.
+            return self._knowledge_lexical(
+                owner, version_ids, query, application_id, end_user_id)
+        rest = [v for v in version_ids if v not in ready]
+        lexical = self._knowledge_lexical(
+            owner, rest, query, application_id, end_user_id) if rest else []
+        merged = list(vector_hits)
+        seen = {(hit['version_id'], hit['paragraph']) for hit in merged}
+        for hit in lexical:
+            key = (hit['version_id'], hit['paragraph'])
+            if key not in seen:
+                merged.append(hit)
+                seen.add(key)
+        return merged[:5]
+
     # ------------------------------------------------------------- memory
     @staticmethod
     def _memory_scope(scope_ctx, scope):
@@ -395,7 +557,7 @@ class CapabilityStore:
             raise CapabilityError('session memory requires a session')
         return scope
 
-    def _memory_key(self, con, scope_ctx, scope, key):
+    def _memory_key(self, con, scope_ctx, scope, key, for_update=False):
         scope = self._memory_scope(scope_ctx, scope)
         if not KEY_RE.match(str(key or '')):
             raise CapabilityError('invalid memory key')
@@ -406,7 +568,8 @@ class CapabilityStore:
                             AND COALESCE(end_user_id,'')=COALESCE(:u,'')
                             AND agent_id=:g
                             AND COALESCE(session_id,'')=COALESCE(:s,'')
-                            AND scope=:sc AND key=:k""",
+                            AND scope=:sc AND key=:k""" +
+                       (" FOR UPDATE" if for_update else ""),
                        o=scope_ctx['owner_id'], a=scope_ctx.get('application_id'),
                        u=scope_ctx.get('end_user_id'),
                        g=scope_ctx['agent_id'], s=session_id, sc=scope, k=key)
@@ -438,13 +601,29 @@ class CapabilityStore:
             return [{'key': r[0], 'revision': r[1], 'updated_at': r[2]}
                     for r in rows]
 
+    def _enqueue_memory_index(self, owner, target, target_id, action, revision=0):
+        """Index work is asynchronous and idempotent; PG stays authoritative."""
+        try:
+            self.ledger.enqueue(
+                'memory_index',
+                {'kind': 'memory_index', 'target': target, 'id': target_id,
+                 'action': action, 'owner_id': owner,
+                 'revision': int(revision or 0)},
+                tenant=owner,
+                idempotency_key='mem-index:%s:%s:%s:%s'
+                                % (target, target_id, revision, action))
+        except Exception:
+            # The write already committed; reconciliation can rebuild the index.
+            pass
+
     def memory_put(self, scope_ctx, scope, key, value, expected_revision=None,
                    provenance=None):
         scope = self._memory_scope(scope_ctx, scope)
         if not isinstance(value, str) or len(value.encode()) > MAX_MEMORY_VALUE:
             raise CapabilityError('memory value too large')
+        digest = _sha(key + '\x00' + value)
         with self.ledger._tx() as con:
-            row, session_id = self._memory_key(con, scope_ctx, scope, key)
+            row, session_id = self._memory_key(con, scope_ctx, scope, key, for_update=True)
             if row is None:
                 count = con.run("""SELECT count(*) FROM memory_items
                                    WHERE owner_id=:o AND agent_id=:g
@@ -456,36 +635,367 @@ class CapabilityStore:
                 item_id = _id()
                 con.run("""INSERT INTO memory_items(id,owner_id,application_id,
                            end_user_id,agent_id,session_id,scope,key,value,
-                           revision,state,provenance)
+                           revision,state,provenance,content_sha256,index_state)
                            VALUES(:i,:o,:a,:u,:g,:s,:sc,:k,:v,1,'ACTIVE',
-                                  (:p)::jsonb)""",
+                                  (:p)::jsonb,:h,'PENDING')""",
                         i=item_id, o=scope_ctx['owner_id'],
                         a=scope_ctx.get('application_id'),
                         u=scope_ctx.get('end_user_id'), g=scope_ctx['agent_id'],
                         s=session_id, sc=scope, k=key, v=value,
-                        p=json.dumps(provenance or {}))
-                return {'key': key, 'revision': 1, 'scope': scope}
-            if expected_revision is None:
-                raise CapabilityError('expected_revision required for update')
-            if int(expected_revision) != int(row[2]):
-                raise CapabilityError('memory revision conflict')
-            con.run("""UPDATE memory_items SET value=:v,revision=revision+1,
-                       state='ACTIVE',provenance=(:p)::jsonb,updated_at=now()
-                       WHERE id=:i""",
-                    v=value, p=json.dumps(provenance or {}), i=row[0])
-            return {'key': key, 'revision': int(row[2]) + 1, 'scope': scope}
+                        p=json.dumps(provenance or {}), h=digest)
+                result = {'id': item_id, 'key': key, 'revision': 1,
+                          'scope': scope}
+            else:
+                if expected_revision is None:
+                    raise CapabilityError('expected_revision required for update')
+                if int(expected_revision) != int(row[2]):
+                    raise CapabilityError('memory revision conflict')
+                con.run("""UPDATE memory_items SET value=:v,revision=revision+1,
+                           state='ACTIVE',provenance=(:p)::jsonb,
+                           content_sha256=:h,index_state='PENDING',updated_at=now()
+                           WHERE id=:i""",
+                        v=value, p=json.dumps(provenance or {}), h=digest,
+                        i=row[0])
+                result = {'id': row[0], 'key': key,
+                          'revision': int(row[2]) + 1, 'scope': scope}
+        self._enqueue_memory_index(scope_ctx['owner_id'], 'item', result['id'],
+                                   'upsert', result['revision'])
+        return result
 
     def memory_delete(self, scope_ctx, scope, key, expected_revision=None):
+        item_id = None
+        revision = 0
         with self.ledger._tx() as con:
-            row, _ = self._memory_key(con, scope_ctx, scope, key)
+            row, _ = self._memory_key(con, scope_ctx, scope, key, for_update=True)
             if not row or row[3] != 'ACTIVE':
                 return False
             if expected_revision is not None and int(expected_revision) != int(row[2]):
                 raise CapabilityError('memory revision conflict')
+            item_id, revision = row[0], int(row[2]) + 1
             con.run("""UPDATE memory_items SET state='DELETED',value='',
-                       revision=revision+1,updated_at=now() WHERE id=:i""",
-                    i=row[0])
-            return True
+                       revision=revision+1,index_state='PENDING',updated_at=now()
+                       WHERE id=:i""",
+                    i=item_id)
+        self._enqueue_memory_index(scope_ctx['owner_id'], 'item', item_id,
+                                   'delete', revision)
+        return True
+
+    def memory_delete_by_id(self, owner, item_id, expected_revision=None):
+        """Management delete by stable id, so the full scope is implicit."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT owner_id,application_id,end_user_id,agent_id,
+                          session_id,scope,key,revision
+                     FROM memory_items
+                    WHERE id=:i AND owner_id=:o AND state='ACTIVE' FOR UPDATE""",
+                i=item_id, o=owner)
+            if not rows:
+                return False
+            revision = int(rows[0][7])
+            if expected_revision is not None and int(expected_revision) != revision:
+                raise CapabilityError('memory revision conflict')
+            con.run("""UPDATE memory_items SET state='DELETED', value='',
+                       revision=revision+1, index_state='PENDING', updated_at=now()
+                       WHERE id=:i AND owner_id=:o""", i=item_id, o=owner)
+        self._enqueue_memory_index(owner, 'item', item_id, 'delete',
+                                   revision=revision + 1)
+        return True
+
+    def memory_facts_context(self, scope_ctx, limit=6, query=None):
+        """Feed accepted facts into the runtime; always re-read PG state."""
+        owner = scope_ctx['owner_id']
+        agent_id = scope_ctx['agent_id']
+        session_id = scope_ctx.get('session_id')
+        clauses = ["owner_id=:o", "agent_id=:g", "state='ACTIVE'",
+                   "(expires_at IS NULL OR expires_at>now())"]
+        params = {"o": owner, "g": agent_id, "n": min(int(limit), 20)}
+        for field in ("application_id", "end_user_id"):
+            value = scope_ctx.get(field)
+            if value is None:
+                clauses.append("%s IS NULL" % field)
+            else:
+                clauses.append("%s=:%s" % (field, field))
+                params[field] = value
+        clauses.append("session_id=:s" if session_id else "session_id IS NULL")
+        if session_id:
+            params["s"] = session_id
+        if query:
+            try:
+                from . import ai, memory_index
+                vector = ai.embed([str(query)])[0]
+                must = [
+                    {"key": "kind", "match": {"value": "fact"}},
+                    {"key": "owner_id", "match": {"value": owner}},
+                    {"key": "agent_id", "match": {"value": agent_id}},
+                    {"key": "state", "match": {"value": "ACTIVE"}},
+                ]
+                if session_id:
+                    must.append({"key": "session_id",
+                                 "match": {"value": session_id}})
+                must.append({"key": "scope", "match": {
+                    "value": "session" if session_id else "long_term"}})
+                for field in ("application_id", "end_user_id"):
+                    if scope_ctx.get(field) is not None:
+                        must.append({"key": field, "match": {"value": scope_ctx[field]}})
+                hits = ai.search(vector, query_filter={"must": must},
+                                 limit=max(int(limit) * 2, 10))
+                points = hits.get("result") or []
+                ids = [rid for p in points if (rid := memory_index.hit_record_id(p))]
+                if ids:
+                    with self.ledger._tx() as con:
+                        rows = con.run(
+                            """SELECT id,text,scope,confidence,source_turn_id,
+                                      revision FROM memory_facts
+                                WHERE id = ANY(:ids) AND """ +
+                            " AND ".join(clauses), ids=ids, **params)
+                    by_id = {row[0]: row for row in rows}
+                    matches = []
+                    for point in points:
+                        rid = memory_index.hit_record_id(point)
+                        row = by_id.get(rid)
+                        if row and memory_index.hit_matches_revision(point, row[5]):
+                            matches.append(row)
+                            del by_id[rid]
+                    if matches:
+                        return [{"id": r[0], "text": r[1], "scope": r[2],
+                                 "confidence": r[3], "source_turn_id": r[4],
+                                 "revision": r[5]} for r in matches[:int(limit)]]
+            except Exception:
+                # Semantic retrieval is best-effort; recent facts still apply.
+                pass
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,text,scope,confidence,source_turn_id,revision
+                     FROM memory_facts WHERE """ + " AND ".join(clauses) +
+                " ORDER BY updated_at DESC LIMIT :n", **params)
+            return [{"id": r[0], "text": r[1], "scope": r[2],
+                     "confidence": r[3], "source_turn_id": r[4],
+                     "revision": r[5]} for r in rows]
+
+    def memory_list_owner(self, owner, agent_id=None, scope=None,
+                          application_id=None, end_user_id=None,
+                          session_id=None, limit=200):
+        """Management view: metadata only, values are revealed separately."""
+        clauses = ["owner_id=:o", "state='ACTIVE'"]
+        params = {'o': owner, 'n': min(int(limit), 500)}
+        for name, value in (
+                ('agent_id', agent_id), ('scope', scope),
+                ('application_id', application_id),
+                ('end_user_id', end_user_id), ('session_id', session_id)):
+            if value is not None:
+                clauses.append('%s=:%s' % (name, name))
+                params[name] = value
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,agent_id,application_id,end_user_id,session_id,
+                          scope,key,revision,index_state,updated_at
+                     FROM memory_items WHERE """ + " AND ".join(clauses) +
+                " ORDER BY updated_at DESC LIMIT :n", **params)
+            return [{'id': r[0], 'agent_id': r[1], 'application_id': r[2],
+                     'end_user_id': r[3], 'session_id': r[4], 'scope': r[5],
+                     'key': r[6], 'revision': r[7], 'index_state': r[8],
+                     'updated_at': r[9]} for r in rows]
+
+    def memory_item_reveal(self, owner, item_id, actor='owner'):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT key,value,scope,revision FROM memory_items
+                    WHERE id=:i AND owner_id=:o AND state='ACTIVE'""",
+                i=item_id, o=owner)
+            if not rows:
+                return None
+            con.run("""INSERT INTO memory_events(owner_id,item_id,action,actor,detail)
+                       VALUES(:o,:i,'reveal',:a,'{}'::jsonb)""",
+                    o=owner, i=item_id, a=actor)
+            return {'id': item_id, 'key': rows[0][0], 'value': rows[0][1],
+                    'scope': rows[0][2], 'revision': rows[0][3]}
+
+    def memory_fact_reveal(self, owner, fact_id, actor='owner'):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT text,scope,state FROM memory_facts
+                    WHERE id=:i AND owner_id=:o
+                      AND state IN ('ACTIVE','CANDIDATE')""",
+                i=fact_id, o=owner)
+            if not rows:
+                return None
+            con.run("""INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
+                       VALUES(:o,:f,'reveal',:a,'{}'::jsonb)""",
+                    o=owner, f=fact_id, a=actor)
+            return {'id': fact_id, 'text': rows[0][0], 'scope': rows[0][1],
+                    'state': rows[0][2]}
+
+    # ------------------------------------------------------- extracted facts
+    def memory_fact_list(self, owner, state='ACTIVE', agent_id=None,
+                         application_id=None, end_user_id=None, session_id=None,
+                         scope=None, limit=100):
+        clauses = ["owner_id=:o", "state=:s"]
+        params = {'o': owner, 's': state, 'n': min(int(limit), 200)}
+        for name, value in (
+                ('agent_id', agent_id), ('application_id', application_id),
+                ('end_user_id', end_user_id), ('session_id', session_id),
+                ('scope', scope)):
+            if value is not None:
+                clauses.append('%s=:%s' % (name, name))
+                params[name] = value
+        sql = ("""SELECT id,agent_id,application_id,end_user_id,session_id,scope,
+                         text,state,confidence,source_turn_id,extractor,
+                         superseded_by,expires_at,created_at,updated_at
+                    FROM memory_facts WHERE """ + " AND ".join(clauses) +
+               " ORDER BY created_at DESC LIMIT :n")
+        with self.ledger._tx() as con:
+            rows = con.run(sql, **params)
+            return [{'id': r[0], 'agent_id': r[1], 'application_id': r[2],
+                     'end_user_id': r[3], 'session_id': r[4], 'scope': r[5],
+                     'text': r[6], 'state': r[7], 'confidence': r[8],
+                     'source_turn_id': r[9], 'extractor': r[10],
+                     'superseded_by': r[11], 'expires_at': r[12],
+                     'created_at': r[13], 'updated_at': r[14]}
+                    for r in rows]
+
+    def memory_fact_get(self, owner, fact_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,owner_id,agent_id,application_id,end_user_id,
+                          session_id,scope,text,state,content_sha256
+                     FROM memory_facts WHERE id=:i AND owner_id=:o""",
+                i=fact_id, o=owner)
+            if not rows:
+                return None
+            r = rows[0]
+            return {'id': r[0], 'owner_id': r[1], 'agent_id': r[2],
+                    'application_id': r[3], 'end_user_id': r[4],
+                    'session_id': r[5], 'scope': r[6], 'text': r[7],
+                    'state': r[8], 'sha256': r[9]}
+
+    def memory_change_list(self, owner, state='PENDING', limit=100):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT c.id,c.fact_id,c.action,c.text,c.state,c.created_at,
+                          f.text,f.state
+                     FROM memory_fact_changes c
+                     LEFT JOIN memory_facts f ON f.id=c.fact_id
+                    WHERE c.owner_id=:o AND c.state=:s
+                 ORDER BY c.created_at DESC LIMIT :n""",
+                o=owner, s=state, n=min(int(limit), 200))
+            return [{"id": r[0], "fact_id": r[1], "action": r[2],
+                     "proposed_text": r[3], "state": r[4], "created_at": r[5],
+                     "current_text": r[6], "fact_state": r[7]} for r in rows]
+
+    def memory_change_decide(self, owner, change_id, action, actor):
+        if action not in ('accept', 'reject'):
+            raise CapabilityError('action must be accept or reject')
+        revision = None
+        fact_id = None
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT fact_id,action FROM memory_fact_changes
+                    WHERE id=:i AND owner_id=:o AND state='PENDING'""",
+                i=change_id, o=owner)
+            if not rows:
+                raise CapabilityError('change not found or already decided')
+            fact_id, kind = rows[0]
+            con.run("""UPDATE memory_fact_changes SET state=:s,
+                       decided_at=now(),decided_by=:a WHERE id=:i""",
+                    s='ACCEPTED' if action == 'accept' else 'REJECTED',
+                    a=actor, i=change_id)
+            if action == 'accept' and kind == 'delete':
+                fact = con.run(
+                    """UPDATE memory_facts SET state='DELETED',
+                           revision=revision+1, index_state='PENDING',
+                           updated_at=now()
+                       WHERE id=:f AND owner_id=:o AND state='ACTIVE'
+                       RETURNING revision""", f=fact_id, o=owner)
+                if not fact:
+                    raise CapabilityError('fact is not active')
+                revision = fact[0][0]
+            con.run("""INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
+                       VALUES(:o,:f,:a,:u,(:d)::jsonb)""",
+                    o=owner, f=fact_id, a='change.' + action, u=actor,
+                    d=json.dumps({'change_id': change_id, 'kind': kind}))
+        if action == 'accept' and kind == 'delete':
+            self._enqueue_memory_index(owner, 'fact', fact_id, 'delete',
+                                       revision=revision)
+        return {'id': change_id, 'state': 'ACCEPTED' if action == 'accept'
+                else 'REJECTED'}
+
+    def memory_fact_decide(self, owner, fact_id, action, actor):
+        if action not in ('accept', 'reject'):
+            raise CapabilityError('action must be accept or reject')
+        target = 'ACTIVE' if action == 'accept' else 'DELETED'
+        supersedes = None
+        revision = 1
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT state,supersedes,revision FROM memory_facts
+                    WHERE id=:i AND owner_id=:o FOR UPDATE""",
+                i=fact_id, o=owner)
+            if not rows or rows[0][0] != 'CANDIDATE':
+                raise CapabilityError('candidate not found or already decided')
+            supersedes = rows[0][1]
+            if target == 'ACTIVE' and supersedes:
+                old = con.run(
+                    """SELECT state FROM memory_facts
+                        WHERE id=:old AND owner_id=:o FOR UPDATE""",
+                    old=supersedes, o=owner)
+                if not old or old[0][0] != 'ACTIVE':
+                    raise CapabilityError(
+                        'superseded fact changed; review both candidates')
+            rows = con.run(
+                """UPDATE memory_facts
+                      SET state=:t, index_state='PENDING', revision=revision+1,
+                          updated_at=now()
+                    WHERE id=:i AND owner_id=:o AND state='CANDIDATE'
+                RETURNING revision""",
+                t=target, i=fact_id, o=owner)
+            if not rows:
+                raise CapabilityError('candidate not found or already decided')
+            revision = rows[0][0]
+            if target == 'ACTIVE' and supersedes:
+                old = con.run(
+                    """UPDATE memory_facts
+                          SET state='SUPERSEDED', superseded_by=:new,
+                              revision=revision+1, index_state='PENDING',
+                              updated_at=now()
+                        WHERE id=:old AND owner_id=:o AND state='ACTIVE'
+                    RETURNING revision""",
+                    new=fact_id, old=supersedes, o=owner)
+                if not old:
+                    raise CapabilityError(
+                        'superseded fact changed; review both candidates')
+            con.run("""INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
+                       VALUES(:o,:f,:a,:u,(:d)::jsonb)""",
+                    o=owner, f=fact_id, a=action, u=actor,
+                    d=json.dumps({'state': target,
+                                  'supersedes': supersedes}))
+        if target == 'ACTIVE':
+            self._enqueue_memory_index(owner, 'fact', fact_id, 'upsert',
+                                       revision=revision)
+            if supersedes:
+                self._enqueue_memory_index(owner, 'fact', supersedes, 'delete',
+                                           revision=old[0][0])
+        else:
+            self._enqueue_memory_index(owner, 'fact', fact_id, 'delete',
+                                       revision=revision)
+        return {'id': fact_id, 'state': target, 'revision': revision,
+                'supersedes': supersedes}
+
+    def memory_event_list(self, owner, fact_id=None, limit=100):
+        with self.ledger._tx() as con:
+            if fact_id:
+                rows = con.run("""SELECT action,actor,detail,created_at
+                                    FROM memory_events
+                                   WHERE owner_id=:o AND fact_id=:f
+                                ORDER BY created_at DESC LIMIT :n""",
+                               o=owner, f=fact_id, n=min(int(limit), 200))
+            else:
+                rows = con.run("""SELECT action,actor,detail,created_at
+                                    FROM memory_events
+                                   WHERE owner_id=:o
+                                ORDER BY created_at DESC LIMIT :n""",
+                               o=owner, n=min(int(limit), 200))
+            return [{'action': r[0], 'actor': r[1], 'detail': r[2],
+                     'at': r[3]} for r in rows]
 
     # --------------------------------------------------------------- mcp
     def mcp_service(self):
@@ -543,7 +1053,14 @@ class CapabilityStore:
         if not isinstance(memory, dict):
             raise CapabilityError('memory binding must be an object')
         memory = {'session': bool(memory.get('session')),
-                  'long_term': bool(memory.get('long_term'))}
+                  'long_term': bool(memory.get('long_term')),
+                  'auto_extract': bool(memory.get('auto_extract')),
+                  'scope': memory.get('scope')
+                  if memory.get('scope') in ('session', 'long_term')
+                  else 'long_term'}
+        if memory['auto_extract'] and not memory[memory['scope']]:
+            raise CapabilityError(
+                'auto_extract requires the selected memory scope to be bound')
         skills = []
         for vid in raw.get('skill_version_ids') or []:
             version = self.skill_version(owner, str(vid))

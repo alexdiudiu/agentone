@@ -159,6 +159,15 @@ CREATE TABLE IF NOT EXISTS agent_executions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS agent_execution_events (
+  id BIGSERIAL PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_execution_events_job
+  ON agent_execution_events(job_id, created_at);
 CREATE TABLE IF NOT EXISTS session_files (
   session_id TEXT NOT NULL REFERENCES agent_sessions(id),
   name TEXT NOT NULL,
@@ -182,6 +191,7 @@ CREATE TABLE IF NOT EXISTS session_file_versions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY(session_id, name, version)
 );
+ALTER TABLE session_file_versions ADD COLUMN IF NOT EXISTS object_key TEXT;
 CREATE TABLE IF NOT EXISTS model_connections (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -1022,19 +1032,58 @@ class ProductStore:
         """Close a turn once.  Late worker/reconciler writes cannot overwrite a
         terminal state (for example a user cancellation)."""
         with self.ledger._tx() as con:
-            rows = con.run(
-                """UPDATE agent_turns SET state=:st,assistant_message=:m,
+            return self.finish_turn_in_transaction(
+                con, turn_id, state, assistant_message, result, checkpoint, error)
+
+    @staticmethod
+    def finish_turn_in_transaction(con, turn_id, state, assistant_message=None,
+                                   result=None, checkpoint=None, error=None):
+        rows = con.run(
+            """UPDATE agent_turns SET state=:st,assistant_message=:m,
                        result=(:r)::jsonb,checkpoint=(:c)::jsonb,error=:e,completed_at=now()
                     WHERE id=:i AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
                    RETURNING session_id""",
-                i=turn_id, st=state, m=assistant_message,
-                r=json.dumps(result or {}), c=json.dumps(checkpoint) if checkpoint is not None else None,
-                e=error)
-            if rows:
-                con.run("UPDATE agent_sessions SET revision=revision+1 WHERE id=:s",
-                        s=rows[0][0])
-                return True
+            i=turn_id, st=state, m=assistant_message,
+            r=json.dumps(result or {}), c=json.dumps(checkpoint) if checkpoint is not None else None,
+            e=error)
+        if not rows:
             return False
+        con.run("UPDATE agent_sessions SET revision=revision+1 WHERE id=:s",
+                s=rows[0][0])
+        return True
+
+    def complete_turn(self, turn, files, assistant_message, result, checkpoint):
+        """Publish staged object references only in the winning turn transaction."""
+        owner, session_id, job_id = turn['owner_id'], turn['session_id'], turn['job_id']
+        with self.ledger._tx() as con:
+            # Use the same job -> turn lock order as adoption. A task-level
+            # cancellation may have won before its product update is visible.
+            jobs = con.run(
+                "SELECT state FROM ledger_jobs WHERE id=:j AND tenant=:o FOR UPDATE",
+                j=job_id, o=owner)
+            if not jobs or jobs[0][0] in TERMINAL:
+                return False
+            if not self.finish_turn_in_transaction(
+                    con, turn['id'], 'SUCCEEDED', assistant_message, result, checkpoint):
+                return False
+            current = dict(con.run(
+                """SELECT name,bytes FROM session_files
+                    WHERE session_id=:s AND deleted=FALSE""", s=session_id))
+            added = sum(name not in current for name, _, _ in files)
+            growth = sum(len(raw) - current.get(name, 0) for name, raw, _ in files)
+            if added and not self.check_quota(
+                    owner, 'files_per_session', added, connection=con, session_id=session_id):
+                raise ProductError('workspace file quota exceeded')
+            if growth > 0 and not self.check_quota(
+                    owner, 'session_bytes', growth, connection=con, session_id=session_id):
+                raise ProductError('workspace quota exceeded')
+            for name, raw, key in sorted(files):
+                self.commit_file(owner, session_id, name, raw,
+                                 artifact=name.endswith('.md') or name not in current,
+                                 connection=con, object_key=key)
+            con.run("""UPDATE agent_executions SET state='SUCCEEDED', updated_at=now()
+                       WHERE job_id=:j AND turn_id=:t""", j=job_id, t=turn['id'])
+            return True
 
     def context(self, turn_id):
         with self.ledger._tx() as con:
@@ -1125,11 +1174,24 @@ class ProductStore:
             return {'version': r[0], 'sha256': r[1], 'bytes': r[2],
                     'revision': r[3], 'artifact': r[4], 'created_at': r[5]}
 
-    def commit_file(self, owner, session_id, name, data, artifact=False):
-        digest = hashlib.sha256(data).hexdigest()
+    def file_object_key(self, owner, session_id, name, version=None):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT revision FROM agent_sessions WHERE id=:s AND owner_id=:o""",
+                """SELECT v.object_key FROM session_file_versions v
+                    JOIN agent_sessions s ON s.id=v.session_id
+                   WHERE v.session_id=:s AND s.owner_id=:o AND v.name=:n
+                     AND v.version=COALESCE(:v::int, (
+                         SELECT f.version FROM session_files f
+                          WHERE f.session_id=v.session_id AND f.name=v.name AND NOT f.deleted))""",
+                s=session_id, o=owner, n=name, v=version)
+            return rows[0][0] if rows else None
+
+    def commit_file(self, owner, session_id, name, data, artifact=False,
+                    connection=None, object_key=None):
+        digest = hashlib.sha256(data).hexdigest()
+        with (nullcontext(connection) if connection is not None else self.ledger._tx()) as con:
+            rows = con.run(
+                """SELECT revision FROM agent_sessions WHERE id=:s AND owner_id=:o FOR UPDATE""",
                 s=session_id, o=owner)
             if not rows:
                 raise ProductError('session not found')
@@ -1146,6 +1208,10 @@ class ProductStore:
                     """UPDATE session_files SET revision=:r,artifact=:a,deleted=FALSE
                         WHERE session_id=:s AND name=:n""",
                     r=rev, a=artifact, s=session_id, n=name)
+                if object_key:
+                    con.run("""UPDATE session_file_versions SET object_key=:k
+                                WHERE session_id=:s AND name=:n AND version=:v""",
+                            k=object_key, s=session_id, n=name, v=current[0][0])
                 return {'name': name, 'sha256': digest, 'bytes': len(data),
                         'revision': rev, 'version': int(current[0][0]),
                         'artifact': artifact, 'unchanged': True}
@@ -1159,10 +1225,10 @@ class ProductStore:
                 raise ProductError('file version quota exceeded')
             con.run(
                 """INSERT INTO session_file_versions(session_id,name,version,sha256,
-                       bytes,revision,artifact)
-                   VALUES(:s,:n,:v,:h,:b,:r,:a)""",
+                       bytes,revision,artifact,object_key)
+                   VALUES(:s,:n,:v,:h,:b,:r,:a,:k)""",
                 s=session_id, n=name, v=version, h=digest, b=len(data),
-                r=rev, a=artifact)
+                r=rev, a=artifact, k=object_key)
             con.run(
                 """INSERT INTO session_files(session_id,name,sha256,bytes,revision,
                        version,artifact)
@@ -1329,6 +1395,23 @@ class ProductStore:
                        updated_at=now() WHERE job_id=:j""",
                 j=job_id, r=runtime_ref, s=state, mc=model_calls,
                 it=input_tokens, ot=output_tokens)
+
+    def record_execution_event(self, job_id, stage, detail=None):
+        """Append a timing stage for one execution/job (best-effort caller)."""
+        with self.ledger._tx() as con:
+            con.run(
+                """INSERT INTO agent_execution_events(job_id,stage,detail)
+                   VALUES(:j,:s,(:d)::jsonb)""",
+                j=job_id, s=str(stage), d=json.dumps(detail or {}))
+
+    def execution_events(self, job_id, limit=200):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT stage,detail,created_at FROM agent_execution_events
+                    WHERE job_id=:j ORDER BY created_at, id LIMIT :n""",
+                j=job_id, n=int(limit))
+            return [{"stage": r[0], "detail": r[1], "at": r[2]}
+                    for r in rows]
 
     def session_owner(self, session_id):
         with self.ledger._tx() as con:

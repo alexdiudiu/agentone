@@ -10,9 +10,12 @@ Both expose the same small contract used by worker/reconciler:
     list_managed()               -> [(job_id, ref, age_seconds)]
 """
 
+import logging
 import time
 
 from . import config
+
+log = logging.getLogger("agentone.runtime")
 
 
 def _truncate(text, limit=None):
@@ -363,7 +366,8 @@ class ContainerRuntime:
             fence = labels.get("agentone.io/fence")
             started = pod.metadata.creation_timestamp
             age = now - started.timestamp() if started else 0
-            out.append((job_id, pod.metadata.name, age, fence))
+            out.append((job_id, pod.metadata.name, age, fence,
+                        labels.get("agentone.io/kind")))
         return out
 
 
@@ -613,14 +617,29 @@ class VmRuntime:
             return VM_CONSOLE_DONE in (text or "")
         return False
 
-    def _read_block(self, pvc_name):
+    def _job_labels(self, ref):
+        """Carry the owning job's labels onto helper Pods for orphan sweeping."""
+        try:
+            item = self._custom.get_namespaced_custom_object(
+                self.GROUP, self.VERSION, self.namespace,
+                "virtualmachines", ref, _request_timeout=10)
+        except Exception:
+            return {}
+        labels = (item.get("metadata") or {}).get("labels") or {}
+        return {key: labels[key] for key in
+                ("agentone.io/job", "agentone.io/fence", "agentone.io/tenant")
+                if labels.get(key)}
+
+    def _read_block(self, pvc_name, labels=None):
         import base64 as _b64
 
         pod_name = pvc_name + "-reader"
+        pod_labels = {"agentone.io/managed": "true", "agentone.io/kind": "vm-reader"}
+        if labels:
+            pod_labels.update(labels)
         V1Pod = self._client.V1Pod
         body = V1Pod(
-            metadata=self._client.V1ObjectMeta(name=pod_name,
-                                               labels={"agentone.io/managed": "true"}),
+            metadata=self._client.V1ObjectMeta(name=pod_name, labels=pod_labels),
             spec=self._client.V1PodSpec(
                 restart_policy="Never",
                 containers=[self._client.V1Container(
@@ -699,14 +718,19 @@ class VmRuntime:
         # KubeVirt caps inline userData at 2048 bytes; a VPC netplan plus the
         # egress/data environment exceeds that, so keep it in a Secret.
         ci_secret = name + "-cloudinit"
+        secret_created = False
         try:
             self._core.create_namespaced_secret(self.namespace,
                 kc.V1Secret(
                     metadata=kc.V1ObjectMeta(name=ci_secret,
                                              labels=labels),
                     string_data={"userdata": user_data}))
+            secret_created = True
         except Exception as exc:
             if getattr(exc, "status", None) != 409:
+                # The PVC was created moments ago; do not leave it behind when
+                # this attempt never produced a VM.
+                self._cleanup_partial(name, pvc_name, ci_secret, delete_pvc=True)
                 raise
             self._core.patch_namespaced_secret(ci_secret, self.namespace,
                 {"stringData": {"userdata": user_data}})
@@ -760,9 +784,39 @@ class VmRuntime:
                 },
             },
         }
-        self._custom.create_namespaced_custom_object(
-            self.GROUP, self.VERSION, self.namespace, "virtualmachines", vm)
+        try:
+            self._custom.create_namespaced_custom_object(
+                self.GROUP, self.VERSION, self.namespace, "virtualmachines", vm)
+        except Exception:
+            self._cleanup_partial(name, pvc_name, ci_secret,
+                                  delete_pvc=True,
+                                  delete_secret=secret_created)
+            raise
         return name
+
+    def _cleanup_partial(self, name, pvc_name, secret_name,
+                         delete_pvc=False, delete_secret=False):
+        """Remove resources from a failed create, unless the VM now exists.
+
+        A concurrent/retried create can win the VM race; deleting its PVC or
+        cloud-init Secret then would break a live runtime.
+        """
+        try:
+            if self._vm_exists(name):
+                return
+        except Exception:
+            return
+        if delete_secret:
+            try:
+                self._core.delete_namespaced_secret(secret_name, self.namespace)
+            except Exception:
+                log.exception("partial cleanup: secret %s", secret_name)
+        if delete_pvc:
+            try:
+                self._core.delete_namespaced_persistent_volume_claim(
+                    pvc_name, self.namespace)
+            except Exception:
+                log.exception("partial cleanup: pvc %s", pvc_name)
 
     def run(self, ref, command, timeout=None):
         timeout = timeout or config.TASK_TIMEOUT_SECONDS
@@ -793,7 +847,7 @@ class VmRuntime:
                 time.sleep(3)
         except Exception as exc:
             return {"exit_code": -1, "stdout": "", "stderr": "vm run failed: %s" % exc}
-        text = self._read_block(ref + "-data")
+        text = self._read_block(ref + "-data", self._job_labels(ref))
         exit_code, out = -1, text
         if text.startswith("AGENTONE_EXIT:"):
             head, _, rest = text.partition("\n")

@@ -1,11 +1,14 @@
 """Data API scope: directory boundary, traversal, prefix listing."""
 import os
 import sys
+from unittest.mock import Mock
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agentone import workload_token as wt
-from agentone.api import Handler
+from agentone.api import Handler, ProductError
 
 
 def principal(agent="agent-1"):
@@ -44,3 +47,34 @@ def test_user_principal_keeps_full_tenant_scope():
     h = object.__new__(Handler)
     user = {"kind": "user", "tenant": "tenant", "user": {"id": "tenant"}}
     assert h._scope(user, "files", "any/dir/file") == "any/dir/file"
+
+
+def test_completion_stages_binary_separately_and_reads_the_committed_reference():
+    h = object.__new__(Handler)
+    h.product, h.s3, h.files = Mock(), Mock(), Mock()
+    turn = {"owner_id": "owner", "session_id": "session"}
+    first = h._stage_completion_files(turn, {"report.bin": "AP8="})
+    second = h._stage_completion_files(turn, {"report.bin": "AP8="})
+    _, raw, first_key = first[0]
+    _, _, second_key = second[0]
+    assert raw == b"\x00\xff"
+    assert first_key != second_key
+    assert h.product.mock_calls == []
+    h.files.write.assert_not_called()
+
+    h._discard_completion_files(second)
+    h.s3.delete.assert_called_once_with(h.TURN_ARTIFACT_BUCKET, second_key)
+    h.product.file_object_key.return_value = first_key
+    h.s3.get.return_value = raw
+    assert h._read_workspace("owner", "agent", "session", "report.bin", 1) == raw
+    h.product.file_object_key.assert_called_once_with("owner", "session", "report.bin", 1)
+    h.files.read.assert_not_called()
+
+
+def test_invalid_completion_batch_never_writes_the_first_file():
+    h = object.__new__(Handler)
+    h.s3 = Mock()
+    with pytest.raises(ProductError, match="invalid file name"):
+        h._stage_completion_files({"owner_id": "owner", "session_id": "session"},
+                                  {"valid.txt": "eA==", "../invalid": "eA=="})
+    h.s3.put.assert_not_called()
