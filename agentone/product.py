@@ -8,6 +8,7 @@ from contextlib import nullcontext
 import hashlib
 import json
 import secrets
+import time
 import uuid
 
 from .lifecycle import (LifecycleError as ProductError, lock_owner,
@@ -1544,6 +1545,39 @@ class ProductStore:
                 i=_id(), o=owner, app=application_id, eu=end_user_id, a=agent_id,
                 s=session_id, e=execution_id, k=kind, q=quantity, u=unit,
                 d=json.dumps(detail or {}))
+
+    def record_model_usage(self, session, execution_id, source, connection_id, started,
+                           result=None):
+        usage = (result or {}).get("usage") or {}
+        self.record_usage(
+            session["owner_id"], "model_call" if result is not None else "model_call_failed",
+            1, "call", agent_id=session["agent_id"], session_id=session["id"],
+            execution_id=execution_id, application_id=session.get("application_id"),
+            end_user_id=session.get("end_user_id"),
+            detail={"connection_id": connection_id, "source": source,
+                    "input_tokens": int(usage.get("input_tokens") or 0),
+                    "output_tokens": int(usage.get("output_tokens") or 0),
+                    "latency_ms": max(0, int((time.monotonic() - started) * 1000))})
+
+    def model_usage(self, owner):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT u.detail->>'connection_id',c.name,u.detail->>'source',
+                          count(*) FILTER (WHERE u.kind='model_call'),
+                          count(*) FILTER (WHERE u.kind='model_call_failed'),
+                          COALESCE(sum((u.detail->>'input_tokens')::bigint),0),
+                          COALESCE(sum((u.detail->>'output_tokens')::bigint),0),
+                          COALESCE(round(avg((u.detail->>'latency_ms')::bigint)),0)
+                   FROM usage_events u LEFT JOIN model_connections c
+                     ON c.owner_id=u.owner_id AND c.id=u.detail->>'connection_id'
+                   WHERE u.owner_id=:o AND u.kind IN ('model_call','model_call_failed')
+                     AND u.detail->>'source' IN ('inference','memory')
+                     AND u.created_at >= now() - interval '7 days'
+                   GROUP BY 1,2,3 ORDER BY 4 DESC,5 DESC,1,3""", o=owner)
+        return {"window_days": 7, "items": [
+            dict(connection_id=r[0], name=r[1], source=r[2], succeeded=r[3],
+                 failed=r[4], input_tokens=int(r[5]), output_tokens=int(r[6]),
+                 average_latency_ms=int(r[7])) for r in rows]}
 
     def usage(self, owner):
         with self.ledger._tx() as con:

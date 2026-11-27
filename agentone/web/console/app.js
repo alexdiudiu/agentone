@@ -856,10 +856,16 @@ async function renderMemory() {
 
 async function renderUsage() {
   setCrumb('用量与审计');
-  const u = await get('/api/usage');
+  const [u, modelUsage] = await Promise.all([get('/api/usage'), get('/api/usage/models')]);
   const totals = u.totals || {};
   view.innerHTML = pageHead('用量与审计', '真实用量计数；未接入计费/账单，不展示金额。', '') +
     `<div class="stats">${Object.entries(totals).map(([k,v])=>`<div class="stat"><span>${esc(k)}</span><b>${v}</b><small>平台计数</small></div>`).join('') || `<div class="stat"><span>暂无用量</span><b>0</b><small>还没有执行记录</small></div>`}</div>
+     <div class="card"><h2>模型用量 · 最近 ${modelUsage.window_days} 天</h2>
+       ${modelUsage.items.length ? `<table class="table"><thead><tr><th>连接</th><th>用途</th><th>成功</th><th>失败</th><th>输入 / 输出 Token</th><th>平均耗时</th></tr></thead>
+       <tbody>${modelUsage.items.map(item => `<tr><td>${esc(item.name || (item.connection_id ? '历史连接' : '平台默认模型'))}</td>
+         <td>${item.source === 'memory' ? 'Memory 抽取' : '服务推理'}</td><td>${item.succeeded}</td><td>${item.failed}</td>
+         <td>${item.input_tokens} / ${item.output_tokens}</td><td>${item.average_latency_ms} ms</td></tr>`).join('')}</tbody></table>` : empty('近 7 天尚无模型用量。')}
+     </div>
      <div class="card"><h2>最近用量</h2>${(u.recent||[]).length ? `<table class="table"><thead><tr><th>类型</th><th>数量</th><th>时间</th></tr></thead><tbody>${u.recent.map(x=>`<tr><td>${esc(x.kind)}</td><td>${x.quantity} ${esc(x.unit)}</td><td>${new Date(x.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无用量。')}</div>`;
 }
 

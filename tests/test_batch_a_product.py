@@ -207,6 +207,24 @@ class BatchAProductTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ProductError):
                 self.product.create_memory_instance(owner, name, engine, link)
 
+    def test_model_usage_isolated_and_grouped_by_connection_and_purpose(self):
+        import time
+        conn = model_gateway.create(self.db, self.owner, "counted", "openai",
+                                    config.MODEL_LOCAL_ORIGIN, "model", None)["id"]
+        session = {"owner_id": self.owner, "agent_id": self.agent, "id": "session"}
+        started = time.monotonic()
+        self.product.record_model_usage(session, "job", "inference", conn, started,
+                                        {"usage": {"input_tokens": 12, "output_tokens": 5}})
+        self.product.record_model_usage(session, "job", "inference", conn, started)
+        self.product.record_model_usage(session, "job", "memory", conn, started,
+                                        {"usage": {"input_tokens": 7, "output_tokens": 3}})
+        rows = {item["source"]: item for item in self.product.model_usage(self.owner)["items"]}
+        self.assertEqual(rows["inference"]["name"], "counted")
+        self.assertEqual([rows["inference"][key] for key in
+                          ("succeeded", "failed", "input_tokens", "output_tokens")], [1, 1, 12, 5])
+        self.assertEqual(rows["memory"]["input_tokens"], 7)
+        self.assertEqual(self.product.model_usage(self.other)["items"], [])
+
     def test_embedding_connection_is_typed_and_cannot_bind_generation(self):
         item = model_gateway.create(
             self.db, self.owner, "bge", "ollama", model_gateway.OLLAMA_ORIGIN,

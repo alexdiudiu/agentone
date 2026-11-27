@@ -1342,6 +1342,8 @@ class Handler(BaseHTTPRequestHandler):
             if t.get("job_id"):
                 t["execution"] = self.product.execution_by_job(t["job_id"])
             return self._send(200, t)
+        if self.path == "/api/usage/models":
+            return self._send(200, self.product.model_usage(user["id"]))
         if self.path == "/api/usage":
             return self._send(200, self.product.usage(user["id"]))
         if self.path == "/api/model-status":
@@ -1462,14 +1464,18 @@ class Handler(BaseHTTPRequestHandler):
             'Return only JSON {"memory":[{"text":"user fact"}]}, or {"memory":[]} if nothing is new.'
         )
         conversation = [message for message in messages if message["role"] != "system"]
+        started = time.monotonic()
+        connection_id = instance["model_connection_id"]
         try:
-            connection = model_gateway.resolve(self.ledger, job["tenant"], instance["model_connection_id"])
+            connection = model_gateway.resolve(self.ledger, job["tenant"], connection_id)
             if not connection:
                 raise ModelError("memory model connection unavailable")
             result = model_client.invoke(conversation, system=system, max_tokens=1500,
                                          connection=connection, json_output=True)
         except (ModelError, ModelGatewayError) as exc:
+            self.product.record_model_usage(session, job["id"], "memory", connection_id, started)
             return self._send(503, {"error": str(exc)})
+        self.product.record_model_usage(session, job["id"], "memory", connection_id, started, result)
         if not self.ledger.check_lease(job["id"], job["owner"], job["fence_token"]):
             return self._send(409, {"error": "memory extraction lease is invalid"})
         return self._send(200, {"text": "".join(
@@ -1670,17 +1676,20 @@ class Handler(BaseHTTPRequestHandler):
             execution = self.product.execution_by_job(job)
             if execution and execution["model_calls"] >= 6:
                 return self._send(429, {"error": "model call budget exhausted"})
+            started = time.monotonic()
+            connection_id = session.get("model_connection_id")
             try:
                 connection = None
-                if session.get("model_connection_id"):
+                if connection_id:
                     connection = model_gateway.resolve(
-                        self.ledger, session["owner_id"], session["model_connection_id"])
+                        self.ledger, session["owner_id"], connection_id)
                     if connection is None:
                         raise ModelError("model connection unavailable")
                 result = model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
                     body.get("tools") or [], max_tokens=2048, connection=connection)
             except (ModelError, ModelGatewayError) as exc:
+                self.product.record_model_usage(session, job, "inference", connection_id, started)
                 self.product.audit(session["owner_id"], "workload", "model.denied",
                                    "turn:" + turn["id"], {"error": str(exc)})
                 return self._send(503, {"error": str(exc)})
@@ -1688,12 +1697,7 @@ class Handler(BaseHTTPRequestHandler):
             self.product.update_execution(
                 job, model_calls=1, input_tokens=int(usage.get("input_tokens") or 0),
                 output_tokens=int(usage.get("output_tokens") or 0))
-            self.product.record_usage(
-                session["owner_id"], "model_call", 1, "call",
-                agent_id=session["agent_id"], session_id=session["id"],
-                execution_id=job, detail={"version": version["id"],
-                                          "input_tokens": usage.get("input_tokens", 0),
-                                          "output_tokens": usage.get("output_tokens", 0)})
+            self.product.record_model_usage(session, job, "inference", connection_id, started, result)
             return self._send(200, result)
 
         if self.path == "/api/runtime/complete":
