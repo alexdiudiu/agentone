@@ -1,6 +1,7 @@
 """Worker and reconciler for the Phase 1 platform."""
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -349,6 +350,9 @@ class Worker:
         beat.start()
         ref = None
         try:
+            deadline = payload.get("hard_deadline_at") if is_agent_turn else None
+            if deadline is not None and time.time() >= deadline:
+                raise TimeoutError("configured Loop deadline exceeded")
             decision = self.ledger.begin_effect(
                 job_id, "run", request_hash(payload), self.worker_id, fence
             )["decision"]
@@ -427,6 +431,10 @@ class Worker:
                        if payload.get("tool_kind") == "code"
                        else config.TASK_TIMEOUT_SECONDS)
             try:
+                if deadline is not None:
+                    timeout = min(timeout, math.ceil(deadline - time.time()))
+                    if timeout <= 0:
+                        raise TimeoutError("configured Loop deadline exceeded")
                 result = adapter.run(ref, command, timeout)
             finally:
                 cancel_watch.set()
@@ -445,6 +453,8 @@ class Worker:
             if is_agent_turn:
                 turn = self.product.get_turn(payload.get("turn_id"))
                 if not turn or turn.get("state") != "SUCCEEDED":
+                    if deadline is not None and time.time() >= deadline:
+                        raise TimeoutError("configured Loop deadline exceeded")
                     detail = ""
                     if isinstance(result, dict):
                         stdout_text = str(result.get("stdout") or "").strip()
@@ -727,6 +737,9 @@ def _adopt_alive(ledger, job, adapter, ref, product, monitor=True):
     deadline = float(payload.get("deadline_at") or 0) or (
         time.time() + config.TASK_TIMEOUT_SECONDS + 30)
     deadline = min(deadline + 30, time.time() + config.TASK_TIMEOUT_SECONDS + 30)
+    if payload.get("hard_deadline_at") is not None:
+        deadline = min(deadline, payload["hard_deadline_at"])
+
     threading.Thread(
         target=_monitor_adopted,
         args=(ledger, product, adapter, job_id, ref, RECOVERY_OWNER, fence,

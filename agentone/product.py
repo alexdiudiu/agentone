@@ -1361,6 +1361,11 @@ class ProductStore:
                 j=job_id, o=owner)
             if not jobs or jobs[0][0] in TERMINAL:
                 return False
+            expired = con.run(
+                """SELECT (payload->>'hard_deadline_at')::bigint <= EXTRACT(EPOCH FROM clock_timestamp())
+                     FROM ledger_jobs WHERE id=:j""", j=job_id)
+            if expired[0][0]:
+                return False
             if not self.finish_turn_in_transaction(
                     con, turn['id'], 'SUCCEEDED', assistant_message, result, checkpoint):
                 return False

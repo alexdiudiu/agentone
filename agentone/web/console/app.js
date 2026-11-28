@@ -292,6 +292,7 @@ async function renderAgent(id) {
             <div class="field"><label for="loop-steps">最大步骤数</label><input class="input" id="loop-steps" type="number" min="1" max="12" value="${esc(loop.max_steps ?? 6)}"></div>
             <div class="field"><label for="loop-model">最大模型调用数</label><input class="input" id="loop-model" type="number" min="1" max="24" value="${esc(loop.max_model_calls ?? 6)}"></div>
             <div class="field"><label for="loop-tools">最大工具调用数</label><input class="input" id="loop-tools" type="number" min="1" max="64" value="${esc(loop.max_tool_calls ?? 12)}"></div>
+            <div class="field"><label for="loop-timeout">超时秒数</label><input class="input" id="loop-timeout" type="number" min="30" max="7200" placeholder="平台默认" value="${esc(loop.timeout_seconds ?? '')}"></div>
           </div>
         </div>
         <div class="card" id="sec-versions"><h2>版本与发布</h2><div class="small muted">“保存为新版本”只创建不可变版本；在版本行点“发布”后才进入 ONLINE，之后才能部署服务。</div><div class="row" style="margin-top:10px"><button class="btn primary" id="create-version">保存为新版本</button></div><div id="version-msg" class="small muted" style="margin-top:8px"></div>
@@ -372,7 +373,8 @@ async function renderAgent(id) {
         mcp: mcpTools.length ? {service: options.mcp.id || 'runtime-docs-v1', tools: mcpTools} : {},
         tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked},
         loop: {max_steps: Number($('#loop-steps').value), max_model_calls: Number($('#loop-model').value),
-               max_tool_calls: Number($('#loop-tools').value)}
+               max_tool_calls: Number($('#loop-tools').value),
+               ...($('#loop-timeout').value ? {timeout_seconds: Number($('#loop-timeout').value)} : {})}
       }
     };
   };

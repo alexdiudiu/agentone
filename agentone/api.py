@@ -793,6 +793,11 @@ class Handler(BaseHTTPRequestHandler):
             payload["request_id"] = request_id
         # Adopted executions must not restart a fresh full budget.
         payload["deadline_at"] = int(time.time()) + config.TASK_TIMEOUT_SECONDS
+        if version["mode"] == "configured":
+            timeout = normalize_loop((version.get("capabilities") or {}).get("loop")).get("timeout_seconds")
+            if timeout is not None:
+                payload["hard_deadline_at"] = int(time.time()) + min(timeout, config.TASK_TIMEOUT_SECONDS)
+
         spec = agent.get("spec") or {}
         if isinstance(spec, str):
             try:

@@ -42,6 +42,11 @@ def normalize_loop(raw):
         if type(value) is not int or not 1 <= value <= maximum:
             raise CapabilityError('loop.%s must be an integer between 1 and %d' % (name, maximum))
         limits[name] = value
+    if 'timeout_seconds' in raw:
+        value = raw['timeout_seconds']
+        if type(value) is not int or not 30 <= value <= 7200:
+            raise CapabilityError('loop.timeout_seconds must be an integer between 30 and 7200')
+        limits['timeout_seconds'] = value
     return limits
 
 SCHEMA = """
