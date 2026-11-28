@@ -255,11 +255,25 @@ def delete_document(ledger, owner, document_id, guard=None):
         for version_id, connection_id in versions:
             collection = _collection(connection_id)
             retired.setdefault(collection, []).extend(r[0] for r in con.run(
-                "DELETE FROM knowledge_chunks WHERE version_id=:v RETURNING id", v=version_id))
+                "SELECT id FROM knowledge_chunks WHERE version_id=:v", v=version_id))
+    for collection, ids in retired.items():
+        if not ids:
+            continue
+        check(guard)
+        try:
+            ai.delete(ids, name=collection)
+        except ai.AiError as exc:
+            if exc.status != 404:
+                raise
+
+    # A deleted document cannot publish new chunks. Keep its locator IDs until
+    # the external cleanup is confirmed, so an interrupted job can retry.
+    with ledger._tx() as con:
+        check(guard, con)
+        for version_id, _ in versions:
+            con.run("DELETE FROM knowledge_chunks WHERE version_id=:v", v=version_id)
             con.run("UPDATE knowledge_ingestions SET state='DELETED', "
                     "updated_at=now() WHERE version_id=:v", v=version_id)
-    for collection, ids in retired.items():
-        _delete_vectors(ids, collection)
     return {"deleted_versions": len(versions)}
 
 

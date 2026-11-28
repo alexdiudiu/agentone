@@ -330,6 +330,21 @@ class V42ConcurrencyTests(unittest.TestCase):
                 self.assertEqual(len(points), 2)
                 self.assertEqual([call.args[1] for call in external.call_args_list],
                                  [["replacement text"], ["fixture"]])
+            from agentone.lifecycle import LifecycleStore
+            lifecycle = LifecycleStore(self.db)
+            for action in ("offline", "delete"):
+                lifecycle.transition("u1", "knowledge", document["id"], action, "u1")
+            with mock.patch.object(knowledge_index.ai, "delete",
+                                   side_effect=knowledge_index.ai.AiError(503, {})):
+                with self.assertRaises(knowledge_index.ai.AiError):
+                    knowledge_index.delete_document(self.db, "u1", document["id"])
+            with self.db._tx() as con:
+                self.assertEqual(con.run("SELECT count(*) FROM knowledge_chunks")[0][0], 2)
+            with mock.patch.object(knowledge_index.ai, "delete") as delete:
+                knowledge_index.delete_document(self.db, "u1", document["id"])
+                self.assertEqual({call.kwargs["name"] for call in delete.call_args_list}, set(points))
+            with self.db._tx() as con:
+                self.assertEqual(con.run("SELECT count(*) FROM knowledge_chunks")[0][0], 0)
         finally:
             with self.db._tx() as con:
                 con.run("DELETE FROM model_connections WHERE id=:i", i=connection_id)
