@@ -72,7 +72,12 @@ async function refresh() {
   byId('welcome').hidden = !payload.profile.welcome;
   byId('messages').replaceChildren(...payload.turns.flatMap(turn => {
     const reply = turn.assistant_message || (turn.state === 'FAILED' ? '执行失败' : turn.state);
-    return [appendMessage('你：' + turn.input), appendMessage('Agent：' + reply)];
+    const messages = [appendMessage('你：' + turn.input), appendMessage('Agent：' + reply)];
+    if (turn.sources?.length) {
+      messages.push(appendMessage('检索来源：\n' + turn.sources.map(source =>
+        source.title + ' · v' + source.version + ' · 第 ' + source.paragraph + ' 段').join('\n')));
+    }
+    return messages;
   }));
   busy = payload.turns.some(turn => ['QUEUED', 'RUNNING', 'RECOVERING'].includes(turn.state));
   byId('send').querySelector('button').disabled = busy;

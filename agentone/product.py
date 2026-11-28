@@ -1749,6 +1749,30 @@ class ProductStore:
                    VALUES(:j,:s,(:d)::jsonb)""",
                 j=job_id, s=str(stage), d=json.dumps(detail or {}))
 
+    def session_sources(self, owner, session_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT DISTINCT t.id,d.title,v.seq,c.ref->>'paragraph',v.id
+                     FROM agent_turns t
+                     JOIN agent_sessions s ON s.id=t.session_id
+                     JOIN agent_execution_events e ON e.job_id=t.job_id
+                     CROSS JOIN LATERAL jsonb_array_elements(e.detail->'sources') c(ref)
+                     JOIN knowledge_versions v ON v.id=c.ref->>'version_id'
+                     JOIN knowledge_documents d ON d.id=v.document_id
+                    WHERE t.session_id=:s AND t.owner_id=:o AND t.state='SUCCEEDED'
+                      AND e.stage='knowledge_sources'
+                      AND d.owner_id=:o AND d.state='ACTIVE' AND v.state='ACTIVE'
+                      AND d.application_id IS NOT DISTINCT FROM s.application_id
+                      AND (d.end_user_id IS NULL OR d.end_user_id=s.end_user_id)
+                    ORDER BY t.id,d.title,v.seq,c.ref->>'paragraph',v.id""",
+                s=session_id, o=owner)
+        sources = {}
+        for turn, title, revision, paragraph, _ in rows:
+            items = sources.setdefault(turn, [])
+            if len(items) < 8:
+                items.append({"title": title, "version": revision, "paragraph": int(paragraph) + 1})
+        return sources
+
     def execution_events(self, job_id, limit=200):
         with self.ledger._tx() as con:
             rows = con.run(

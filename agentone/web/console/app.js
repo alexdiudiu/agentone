@@ -706,6 +706,7 @@ async function renderAppExperience(id) {
       <div class="field"><label for="experience-welcome">欢迎语</label><textarea class="textarea" id="experience-welcome" maxlength="500">${esc(profile.welcome || '')}</textarea></div>
       <div class="field"><label for="experience-origins">允许来源（每行一个）</label><textarea class="textarea" id="experience-origins" placeholder="https://app.example.com">${esc((profile.allowed_origins || []).join('\n'))}</textarea></div>
       <label class="chip"><input type="checkbox" id="experience-files" ${profile.features?.files ? 'checked' : ''}>允许最终用户下载会话产物</label>
+      <label class="chip"><input type="checkbox" id="experience-citations" ${profile.features?.citations ? 'checked' : ''}>显示已检索的知识来源</label>
       <button class="btn primary" type="submit" ${app.state === 'ACTIVE' ? '' : 'disabled'}>保存体验配置</button>
     </form>`;
   $('#app-back').onclick = () => nav('apps', id);
@@ -717,7 +718,8 @@ async function renderAppExperience(id) {
       await api(url, {method: 'PUT', body: JSON.stringify({
         title: $('#experience-title').value, welcome: $('#experience-welcome').value,
         allowed_origins: $('#experience-origins').value.split('\n').map(item => item.trim()).filter(Boolean),
-        theme: profile.theme, features: {...profile.features, files: $('#experience-files').checked}
+        theme: profile.theme, features: {...profile.features, files: $('#experience-files').checked,
+          citations: $('#experience-citations').checked}
       })});
       toast('体验配置已保存');
     } catch (e) { toast(e.message); }

@@ -564,12 +564,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         turns = self.product.list_turns(dep["owner_id"], session["id"])
         if browser:
+            citations = (profile.get("state") == "ACTIVE"
+                         and (profile.get("features") or {}).get("citations") is True)
+            sources = self.product.session_sources(dep["owner_id"], session["id"]) if citations else {}
             return self._send(200, {
                 "session": {"id": session["id"], "application_id": dep["application_id"]},
                 "profile": {"title": profile.get("title"), "welcome": profile.get("welcome"),
                             "files": artifacts_enabled},
                 "turns": [{key: turn.get(key) for key in
-                           ("id", "input", "assistant_message", "state")} for turn in turns],
+                           ("id", "input", "assistant_message", "state")} |
+                          {"sources": sources.get(turn["id"], [])} for turn in turns],
             })
         return self._send(200, {"session": session, "turns": turns})
 
@@ -1715,9 +1719,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "knowledge not bound"})
             body = self._body()
             try:
-                return self._send(200, {"items": self.capabilities.search_knowledge(
+                items = self.capabilities.search_knowledge(
                     turn["owner_id"], ids, str(body.get("query") or ""),
-                    session.get("application_id"), session.get("end_user_id"))})
+                    session.get("application_id"), session.get("end_user_id"))
+                if items:
+                    self.product.record_execution_event(job, "knowledge_sources", {
+                        "sources": [{"version_id": hit["version_id"], "paragraph": hit["paragraph"]}
+                                    for hit in items]})
+                return self._send(200, {"items": items})
             except CapabilityError as exc:
                 return self._send(409, {"error": str(exc)})
 
