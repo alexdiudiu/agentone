@@ -96,6 +96,16 @@ CREATE TABLE IF NOT EXISTS customer_applications (
   state TEXT NOT NULL DEFAULT 'ACTIVE',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS application_ui_profiles (
+  application_id TEXT PRIMARY KEY REFERENCES customer_applications(id),
+  title TEXT NOT NULL DEFAULT '',
+  welcome TEXT NOT NULL DEFAULT '',
+  theme JSONB NOT NULL DEFAULT '{}'::jsonb,
+  features JSONB NOT NULL DEFAULT '{}'::jsonb,
+  allowed_origins TEXT[] NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS application_credentials (
   id TEXT PRIMARY KEY,
   application_id TEXT NOT NULL REFERENCES customer_applications(id),
@@ -159,6 +169,40 @@ CREATE TABLE IF NOT EXISTS agent_executions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS agent_execution_events (
+  id BIGSERIAL PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_execution_events_job
+  ON agent_execution_events(job_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_steps (
+  id BIGSERIAL PRIMARY KEY,
+  turn_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  step_no INT NOT NULL,
+  model TEXT,
+  input_tokens INT NOT NULL DEFAULT 0,
+  output_tokens INT NOT NULL DEFAULT 0,
+  finish_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(turn_id, step_no)
+);
+CREATE TABLE IF NOT EXISTS agent_tool_calls (
+  id BIGSERIAL PRIMARY KEY,
+  turn_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  step_no INT NOT NULL,
+  tool TEXT NOT NULL,
+  status TEXT NOT NULL,
+  duration_ms INT,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_tool_calls_turn
+  ON agent_tool_calls(turn_id, step_no);
 CREATE TABLE IF NOT EXISTS session_files (
   session_id TEXT NOT NULL REFERENCES agent_sessions(id),
   name TEXT NOT NULL,
@@ -182,6 +226,7 @@ CREATE TABLE IF NOT EXISTS session_file_versions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY(session_id, name, version)
 );
+ALTER TABLE session_file_versions ADD COLUMN IF NOT EXISTS object_key TEXT;
 CREATE TABLE IF NOT EXISTS model_connections (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -192,6 +237,11 @@ CREATE TABLE IF NOT EXISTS model_connections (
   state TEXT NOT NULL DEFAULT 'ACTIVE',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'anthropic';
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS secret_ciphertext TEXT;
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS last_tested_at TIMESTAMPTZ;
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS last_test_error TEXT;
 CREATE TABLE IF NOT EXISTS usage_events (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -703,6 +753,60 @@ class ProductStore:
             r = rows[0]
             return {'id': r[0], 'owner_id': r[1], 'name': r[2], 'state': r[3]}
 
+    def get_ui_profile(self, owner, application_id):
+        if not self.get_application(owner, application_id):
+            return None
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT application_id,title,welcome,theme,features,
+                          allowed_origins,state,updated_at
+                     FROM application_ui_profiles WHERE application_id=:a""",
+                a=application_id)
+            if not rows:
+                return {'application_id': application_id, 'title': '',
+                        'welcome': '', 'theme': {}, 'features': {},
+                        'allowed_origins': [], 'state': 'ACTIVE'}
+            r = rows[0]
+            return {'application_id': r[0], 'title': r[1], 'welcome': r[2],
+                    'theme': r[3], 'features': r[4],
+                    'allowed_origins': list(r[5] or []), 'state': r[6],
+                    'updated_at': r[7]}
+
+    def save_ui_profile(self, owner, application_id, title='', welcome='',
+                        theme=None, features=None, allowed_origins=None):
+        import urllib.parse
+        if not self.get_application(owner, application_id):
+            raise ProductError('application not found')
+        title = str(title or '')[:120]
+        welcome = str(welcome or '')[:500]
+        theme = theme if isinstance(theme, dict) else {}
+        features = features if isinstance(features, dict) else {}
+        features = {k: bool(features.get(k)) for k in
+                    ('files', 'citations', 'streaming')}
+        origins = []
+        for origin in (allowed_origins or [])[:20]:
+            parsed = urllib.parse.urlsplit(str(origin or ''))
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                raise ProductError('allowed_origins must be http(s) origins')
+            if parsed.path not in ('', '/') or parsed.query or parsed.fragment:
+                raise ProductError('allowed_origins must not include a path')
+            value = '%s://%s' % (parsed.scheme, parsed.netloc)
+            if value not in origins:
+                origins.append(value)
+        with self.ledger._tx() as con:
+            con.run(
+                """INSERT INTO application_ui_profiles(
+                       application_id,title,welcome,theme,features,allowed_origins)
+                   VALUES(:a,:t,:w,(:th)::jsonb,(:f)::jsonb,:o)
+                   ON CONFLICT (application_id) DO UPDATE SET
+                       title=EXCLUDED.title, welcome=EXCLUDED.welcome,
+                       theme=EXCLUDED.theme, features=EXCLUDED.features,
+                       allowed_origins=EXCLUDED.allowed_origins,
+                       updated_at=now()""",
+                a=application_id, t=title, w=welcome,
+                th=json.dumps(theme), f=json.dumps(features), o=origins)
+        return self.get_ui_profile(owner, application_id)
+
     def issue_application_credential(self, owner, application_id, label='',
                                      ttl_seconds=0):
         if not self.get_application(owner, application_id):
@@ -1022,19 +1126,58 @@ class ProductStore:
         """Close a turn once.  Late worker/reconciler writes cannot overwrite a
         terminal state (for example a user cancellation)."""
         with self.ledger._tx() as con:
-            rows = con.run(
-                """UPDATE agent_turns SET state=:st,assistant_message=:m,
+            return self.finish_turn_in_transaction(
+                con, turn_id, state, assistant_message, result, checkpoint, error)
+
+    @staticmethod
+    def finish_turn_in_transaction(con, turn_id, state, assistant_message=None,
+                                   result=None, checkpoint=None, error=None):
+        rows = con.run(
+            """UPDATE agent_turns SET state=:st,assistant_message=:m,
                        result=(:r)::jsonb,checkpoint=(:c)::jsonb,error=:e,completed_at=now()
                     WHERE id=:i AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
                    RETURNING session_id""",
-                i=turn_id, st=state, m=assistant_message,
-                r=json.dumps(result or {}), c=json.dumps(checkpoint) if checkpoint is not None else None,
-                e=error)
-            if rows:
-                con.run("UPDATE agent_sessions SET revision=revision+1 WHERE id=:s",
-                        s=rows[0][0])
-                return True
+            i=turn_id, st=state, m=assistant_message,
+            r=json.dumps(result or {}), c=json.dumps(checkpoint) if checkpoint is not None else None,
+            e=error)
+        if not rows:
             return False
+        con.run("UPDATE agent_sessions SET revision=revision+1 WHERE id=:s",
+                s=rows[0][0])
+        return True
+
+    def complete_turn(self, turn, files, assistant_message, result, checkpoint):
+        """Publish staged object references only in the winning turn transaction."""
+        owner, session_id, job_id = turn['owner_id'], turn['session_id'], turn['job_id']
+        with self.ledger._tx() as con:
+            # Use the same job -> turn lock order as adoption. A task-level
+            # cancellation may have won before its product update is visible.
+            jobs = con.run(
+                "SELECT state FROM ledger_jobs WHERE id=:j AND tenant=:o FOR UPDATE",
+                j=job_id, o=owner)
+            if not jobs or jobs[0][0] in TERMINAL:
+                return False
+            if not self.finish_turn_in_transaction(
+                    con, turn['id'], 'SUCCEEDED', assistant_message, result, checkpoint):
+                return False
+            current = dict(con.run(
+                """SELECT name,bytes FROM session_files
+                    WHERE session_id=:s AND deleted=FALSE""", s=session_id))
+            added = sum(name not in current for name, _, _ in files)
+            growth = sum(len(raw) - current.get(name, 0) for name, raw, _ in files)
+            if added and not self.check_quota(
+                    owner, 'files_per_session', added, connection=con, session_id=session_id):
+                raise ProductError('workspace file quota exceeded')
+            if growth > 0 and not self.check_quota(
+                    owner, 'session_bytes', growth, connection=con, session_id=session_id):
+                raise ProductError('workspace quota exceeded')
+            for name, raw, key in sorted(files):
+                self.commit_file(owner, session_id, name, raw,
+                                 artifact=name.endswith('.md') or name not in current,
+                                 connection=con, object_key=key)
+            con.run("""UPDATE agent_executions SET state='SUCCEEDED', updated_at=now()
+                       WHERE job_id=:j AND turn_id=:t""", j=job_id, t=turn['id'])
+            return True
 
     def context(self, turn_id):
         with self.ledger._tx() as con:
@@ -1125,11 +1268,24 @@ class ProductStore:
             return {'version': r[0], 'sha256': r[1], 'bytes': r[2],
                     'revision': r[3], 'artifact': r[4], 'created_at': r[5]}
 
-    def commit_file(self, owner, session_id, name, data, artifact=False):
-        digest = hashlib.sha256(data).hexdigest()
+    def file_object_key(self, owner, session_id, name, version=None):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT revision FROM agent_sessions WHERE id=:s AND owner_id=:o""",
+                """SELECT v.object_key FROM session_file_versions v
+                    JOIN agent_sessions s ON s.id=v.session_id
+                   WHERE v.session_id=:s AND s.owner_id=:o AND v.name=:n
+                     AND v.version=COALESCE(:v::int, (
+                         SELECT f.version FROM session_files f
+                          WHERE f.session_id=v.session_id AND f.name=v.name AND NOT f.deleted))""",
+                s=session_id, o=owner, n=name, v=version)
+            return rows[0][0] if rows else None
+
+    def commit_file(self, owner, session_id, name, data, artifact=False,
+                    connection=None, object_key=None):
+        digest = hashlib.sha256(data).hexdigest()
+        with (nullcontext(connection) if connection is not None else self.ledger._tx()) as con:
+            rows = con.run(
+                """SELECT revision FROM agent_sessions WHERE id=:s AND owner_id=:o FOR UPDATE""",
                 s=session_id, o=owner)
             if not rows:
                 raise ProductError('session not found')
@@ -1146,6 +1302,10 @@ class ProductStore:
                     """UPDATE session_files SET revision=:r,artifact=:a,deleted=FALSE
                         WHERE session_id=:s AND name=:n""",
                     r=rev, a=artifact, s=session_id, n=name)
+                if object_key:
+                    con.run("""UPDATE session_file_versions SET object_key=:k
+                                WHERE session_id=:s AND name=:n AND version=:v""",
+                            k=object_key, s=session_id, n=name, v=current[0][0])
                 return {'name': name, 'sha256': digest, 'bytes': len(data),
                         'revision': rev, 'version': int(current[0][0]),
                         'artifact': artifact, 'unchanged': True}
@@ -1159,10 +1319,10 @@ class ProductStore:
                 raise ProductError('file version quota exceeded')
             con.run(
                 """INSERT INTO session_file_versions(session_id,name,version,sha256,
-                       bytes,revision,artifact)
-                   VALUES(:s,:n,:v,:h,:b,:r,:a)""",
+                       bytes,revision,artifact,object_key)
+                   VALUES(:s,:n,:v,:h,:b,:r,:a,:k)""",
                 s=session_id, n=name, v=version, h=digest, b=len(data),
-                r=rev, a=artifact)
+                r=rev, a=artifact, k=object_key)
             con.run(
                 """INSERT INTO session_files(session_id,name,sha256,bytes,revision,
                        version,artifact)
@@ -1329,6 +1489,76 @@ class ProductStore:
                        updated_at=now() WHERE job_id=:j""",
                 j=job_id, r=runtime_ref, s=state, mc=model_calls,
                 it=input_tokens, ot=output_tokens)
+
+    def record_execution_event(self, job_id, stage, detail=None):
+        """Append a timing stage for one execution/job (best-effort caller)."""
+        with self.ledger._tx() as con:
+            con.run(
+                """INSERT INTO agent_execution_events(job_id,stage,detail)
+                   VALUES(:j,:s,(:d)::jsonb)""",
+                j=job_id, s=str(stage), d=json.dumps(detail or {}))
+
+    def execution_events(self, job_id, limit=200):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT stage,detail,created_at FROM agent_execution_events
+                    WHERE job_id=:j ORDER BY created_at, id LIMIT :n""",
+                j=job_id, n=int(limit))
+            return [{"stage": r[0], "detail": r[1], "at": r[2]}
+                    for r in rows]
+
+    def record_step(self, job_id, turn_id, step_no, model=None,
+                    input_tokens=0, output_tokens=0, finish_reason=None,
+                    tools=None):
+        with self.ledger._tx() as con:
+            con.run(
+                """INSERT INTO agent_steps(
+                       turn_id,job_id,step_no,model,input_tokens,output_tokens,
+                       finish_reason)
+                   VALUES(:t,:j,:n,:m,:i,:o,:f)
+                   ON CONFLICT (turn_id,step_no) DO UPDATE SET
+                       model=EXCLUDED.model,
+                       input_tokens=EXCLUDED.input_tokens,
+                       output_tokens=EXCLUDED.output_tokens,
+                       finish_reason=EXCLUDED.finish_reason""",
+                t=turn_id, j=job_id, n=int(step_no), m=str(model or '')[:160],
+                i=int(input_tokens or 0), o=int(output_tokens or 0),
+                f=str(finish_reason or '')[:120])
+            for tool in tools or []:
+                con.run(
+                    """INSERT INTO agent_tool_calls(
+                           turn_id,job_id,step_no,tool,status,duration_ms,error)
+                       VALUES(:t,:j,:n,:x,:s,:d,:e)""",
+                    t=turn_id, j=job_id, n=int(step_no),
+                    x=str(tool.get('name') or '')[:120],
+                    s=str(tool.get('status') or 'UNKNOWN')[:40],
+                    d=int(tool.get('duration_ms') or 0),
+                    e=(str(tool.get('error'))[:300]
+                       if tool.get('error') else None))
+
+    def turn_steps(self, owner, turn_id):
+        with self.ledger._tx() as con:
+            turn = con.run(
+                "SELECT owner_id FROM agent_turns WHERE id=:t", t=turn_id)
+            if not turn or turn[0][0] != owner:
+                return None
+            steps = con.run(
+                """SELECT step_no,model,input_tokens,output_tokens,
+                          finish_reason,created_at
+                     FROM agent_steps WHERE turn_id=:t ORDER BY step_no""",
+                t=turn_id)
+            tools = con.run(
+                """SELECT step_no,tool,status,duration_ms,error,created_at
+                     FROM agent_tool_calls WHERE turn_id=:t
+                 ORDER BY step_no, id""", t=turn_id)
+            return {
+                'steps': [{'step': r[0], 'model': r[1],
+                           'input_tokens': r[2], 'output_tokens': r[3],
+                           'finish_reason': r[4], 'at': r[5]}
+                          for r in steps],
+                'tools': [{'step': r[0], 'tool': r[1], 'status': r[2],
+                           'duration_ms': r[3], 'error': r[4], 'at': r[5]}
+                          for r in tools]}
 
     def session_owner(self, session_id):
         with self.ledger._tx() as con:

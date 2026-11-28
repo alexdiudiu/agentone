@@ -239,10 +239,11 @@ async function capabilityOptions() {
 
 async function renderAgent(id) {
   setCrumb('智能体');
-  const [agent, draftResp, versionsResp, publicationsResp, deploymentsResp, options] = await Promise.all([
+  const [agent, draftResp, versionsResp, publicationsResp, deploymentsResp, options, models] = await Promise.all([
     get('/api/agents/' + id), get('/api/agents/' + id + '/draft'),
     get('/api/agents/' + id + '/versions'), get('/api/agents/' + id + '/publications'),
-    get('/api/agents/' + id + '/deployments'), capabilityOptions()
+    get('/api/agents/' + id + '/deployments'), capabilityOptions(),
+    get('/api/model-connections').catch(() => ({items: []}))
   ]);
   const draft = draftResp.draft || {};
   const versions = versionsResp.items || [];
@@ -282,7 +283,7 @@ async function renderAgent(id) {
           <div class="cap"><div><b>固定 MCP</b><span>只读工具</span></div><div class="row">${(options.mcp.tools || []).map(t => `<label class="chip"><input type="checkbox" class="mcp-tool" value="${esc(t)}" ${((mcp.tools||[]).includes(t))?'checked':''}> ${esc(t)}</label>`).join('') || '<span class="small muted">未发现固定 MCP 工具</span>'}</div></div>
           <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
         </div>
-        <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
+        <div class="card" id="sec-model"><h2>模型与策略</h2><div class="field"><label>模型连接</label><select class="select" id="model-conn"><option value="">平台默认连接</option>${(models.items||[]).map(m=>`<option value="${esc(m.id)}" ${draft.model_connection_id===m.id?'selected':''}>${esc(m.name)} · ${esc(m.provider)}/${esc(m.model)}</option>`).join('')}</select><div class="hint">连接密钥只存平台侧；在“能力”页创建或测试。</div></div><div class="formgrid" style="margin-top:10px"><div class="field"><label>最大步数</label><input class="input" id="loop-steps" type="number" min="1" max="12" value="${caps.loop?.max_steps ?? 6}"></div><div class="field"><label>最大模型调用</label><input class="input" id="loop-model" type="number" min="1" max="24" value="${caps.loop?.max_model_calls ?? 6}"></div><div class="field"><label>最大工具调用</label><input class="input" id="loop-tools" type="number" min="1" max="64" value="${caps.loop?.max_tool_calls ?? 12}"></div><div class="field"><label>超时（秒）</label><input class="input" id="loop-timeout" type="number" min="30" max="7200" value="${caps.loop?.timeout_seconds ?? 1800}"></div></div><dl class="kv"><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl></div>
         <div class="card" id="sec-versions"><h2>版本与发布</h2><div class="small muted">“保存为新版本”只创建不可变版本；在版本行点“发布”后才进入 ONLINE，之后才能部署服务。</div><div class="row" style="margin-top:10px"><button class="btn primary" id="create-version">保存为新版本</button></div><div id="version-msg" class="small muted" style="margin-top:8px"></div>
           ${liveVersions.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>版本</th><th>方式</th><th>发布状态</th><th>操作</th></tr></thead><tbody>${liveVersions.map(v => { const pub = pubByVersion[v.id]; return `<tr><td>v${v.seq}</td><td>${esc(modeLabel(v.mode))}</td><td>${pub ? statusBadge(pub.state) : '<span class="badge gray">未发布</span>'}</td><td>${pub ? `<div class="actions">${pub.state === 'ONLINE' ? `<button class="btn small" data-deploy="${pub.id}">部署服务</button>` : ''}${lifecycleActions('publications', pub)}</div>` : `<button class="btn small" data-publish="${v.id}">发布</button>`}</td></tr>`; }).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">还没有版本。</div>'}
           ${versions.some(v=>v.debug) ? '<div class="small muted" style="margin-top:8px">调试快照不列入普通版本。</div>' : ''}
@@ -353,12 +354,17 @@ async function renderAgent(id) {
       mode: mode.value, runtime_kind: $('#runtime').value,
       system_prompt: $('#system')?.value || '', source: $('#source')?.value || '',
       image_ref: $('#image-ref')?.value || '', image_digest: $('#image-digest')?.value || '',
+      model_connection_id: $('#model-conn')?.value || null,
       capabilities: {
         memory: {session: $('#mem-session').checked, long_term: $('#mem-long').checked},
         skill_version_ids: $$('#skill-ids option:checked').map(x => x.value),
         knowledge_version_ids: $$('#kn-ids option:checked').map(x => x.value),
         mcp: mcpTools.length ? {service: options.mcp.id || 'runtime-docs-v1', tools: mcpTools} : {},
-        tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked}
+        tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked},
+        loop: {max_steps: Number($('#loop-steps')?.value || 6),
+               max_model_calls: Number($('#loop-model')?.value || 6),
+               max_tool_calls: Number($('#loop-tools')?.value || 12),
+               timeout_seconds: Number($('#loop-timeout')?.value || 1800)}
       }
     };
   };
@@ -539,7 +545,11 @@ async function renderSession(id) {
       if (Array.isArray(r.tool_events)) summary += `<dt>工具事件</dt><dd>${r.tool_events.map(x => `${esc(x.name)}: ${esc(x.status)}`).join(' · ')}</dd>`;
       if (r.stats) summary += `<dt>数据统计</dt><dd>${esc(JSON.stringify(r.stats))}</dd>`;
       const raw = Object.keys(r).length ? `<details style="margin-top:10px"><summary>原始结果</summary><pre class="codebox">${esc(JSON.stringify(r, null, 2))}</pre></details>` : '';
-      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${raw}`);
+      const trace = await get(`/api/turns/${t.id}/steps`).catch(() => ({steps: [], tools: []}));
+      const stepRows = (trace.steps || []).map(x => `<tr><td>${x.step}</td><td>${esc(x.model || '-')}</td><td>${x.input_tokens} / ${x.output_tokens}</td><td>${esc(x.finish_reason || '-')}</td></tr>`).join('');
+      const toolRows = (trace.tools || []).map(x => `<tr><td>${x.step}</td><td>${esc(x.tool)}</td><td>${statusBadge(x.status)}</td><td>${x.duration_ms ?? 0}ms</td><td>${esc(x.error || '')}</td></tr>`).join('');
+      const traceHtml = (stepRows || toolRows) ? `<h3 style="margin-top:14px">步骤时间线</h3>${stepRows ? `<table class="table"><thead><tr><th>Step</th><th>模型</th><th>Token 入/出</th><th>结束原因</th></tr></thead><tbody>${stepRows}</tbody></table>` : ''}${toolRows ? `<table class="table" style="margin-top:8px"><thead><tr><th>Step</th><th>工具</th><th>状态</th><th>耗时</th><th>错误</th></tr></thead><tbody>${toolRows}</tbody></table>` : ''}` : '';
+      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${traceHtml}${raw}`);
     } catch (e) { toast(e.message); }
   });
   $$('[data-preview]').forEach(b => b.onclick = async () => {
@@ -619,15 +629,41 @@ AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显
 
 async function renderCapabilities() {
   setCrumb('能力');
-  const [skills, knowledge, mcp] = await Promise.all([get('/api/skills'), get('/api/knowledge'), get('/api/mcp/service').catch(() => ({}))]);
+  const [skills, knowledge, mcp, models] = await Promise.all([get('/api/skills'), get('/api/knowledge'), get('/api/mcp/service').catch(() => ({})), get('/api/model-connections').catch(() => ({items: []}))]);
+  const ingest = {};
+  await Promise.all((knowledge.items || []).map(async k => {
+    try {
+      const rows = (await get(`/api/knowledge/${k.id}/ingestions`)).items || [];
+      ingest[k.id] = rows[0] || null;
+    } catch (e) { ingest[k.id] = null; }
+  }));
+  const memItems = (await get('/api/memory?limit=50').catch(() => ({items: []}))).items || [];
+  const memFacts = (await get('/api/memory/facts?state=CANDIDATE&limit=50').catch(() => ({items: []}))).items || [];
   view.innerHTML = pageHead('能力', 'Skills、Knowledge 与固定 MCP 的可用范围；能力在智能体版本中绑定并冻结。', '') +
     `<div class="grid g2"><div class="card"><h2>Skills</h2><div class="row"><input class="input" id="skill-name" placeholder="名称" style="max-width:180px"><button class="btn primary" id="create-skill">创建并发布 v1</button></div><textarea class="textarea" id="skill-content" placeholder="技能指令文本" style="margin-top:10px"></textarea>${(skills.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>名称</th><th>状态</th><th>修订</th><th>操作</th></tr></thead><tbody>${(skills.items||[]).map(s=>`<tr><td>${esc(s.name)}</td><td>${statusBadge(s.state)}</td><td>r${s.revision}</td><td><div class="actions">${s.state === 'ACTIVE' ? `<button class="btn small" data-skill-publish="${s.id}">发布</button>` : ''}${lifecycleActions('skills', s)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无 Skill。</div>'}</div>
-      <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
+      <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>处理</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${ingest[k.id] ? statusBadge(ingest[k.id].state) + (ingest[k.id].chunk_count ? ` <span class="small muted">· ${ingest[k.id].chunk_count} 块</span>` : '') : '<span class="small muted">-</span>'}${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<div class="small muted">${esc(String(ingest[k.id].error || '').slice(0, 60))}</div>` : ''}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<button class="btn small" data-kn-retry="${k.id}">重试处理</button>` : ''}${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
       <div class="card"><h2>固定 MCP</h2><table class="table"><thead><tr><th>服务</th><th>工具</th><th>状态</th></tr></thead><tbody><tr><td>${esc(mcp.name||mcp.id||'-')}</td><td>${(mcp.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td><td>${statusBadge(mcp.state||'ACTIVE')}</td></tr></tbody></table><div class="small muted" style="margin-top:8px">固定只读目录；不提供任意 MCP 地址或通用工具市场。</div></div>
-      <div class="card"><h2>Memory</h2><div class="notice">Memory 在智能体版本中绑定；当前不提供跨会话 owner 浏览页，避免越过应用/最终用户作用域。会话内读写仍由运行时 API 完成。</div></div></div>`;
+      <div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" placeholder="只写不回显"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small danger" data-mc-del="${esc(m.id)}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>
+      <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
+        <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${esc(f.preview || '')}</td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
   $('#create-skill').onclick = async () => { try{await post('/api/skills',{name:$('#skill-name').value,content:$('#skill-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
   $$('[data-skill-publish]').forEach(b=>b.onclick=async()=>{try{const v=await post(`/api/skills/${b.dataset.skillPublish}/publish`,{});toast('已发布版本');nav('capabilities')}catch(e){toast(e.message)}});
   $('#create-kn').onclick = async () => { try{await post('/api/knowledge',{title:$('#kn-title').value,content:$('#kn-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
+  $$('[data-kn-retry]').forEach(b=>b.onclick=async()=>{try{await post(`/api/knowledge/${b.dataset.knRetry}/reingest`,{});toast('已重新排队');nav('capabilities')}catch(e){toast(e.message)}});
+  $('#mc-create').onclick=async()=>{try{await post('/api/model-connections',{name:$('#mc-name').value,provider:$('#mc-provider').value,base_url:$('#mc-base').value,model:$('#mc-model').value,api_key:$('#mc-key').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)}};
+  $$('[data-mc-test]').forEach(b=>b.onclick=async()=>{try{const r=await post(`/api/model-connections/${b.dataset.mcTest}/test`,{});toast(`连接正常 ${r.latency_ms}ms`);nav('capabilities')}catch(e){toast(e.message)}});
+  $$('[data-mc-del]').forEach(b=>b.onclick=async()=>{try{await api(`/api/model-connections/${b.dataset.mcDel}`,{method:'DELETE'});toast('已删除');nav('capabilities')}catch(e){toast(e.message)}});
+  $$('[data-mem-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'item',id:b.dataset.memReveal});modal('记忆内容',`<pre class="codebox">${esc(r.value)}</pre>`)}catch(e){toast(e.message)}});
+  $$('[data-fact-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'fact',id:b.dataset.factReveal});modal('记忆事实',`<pre class="codebox">${esc(r.text)}</pre>`)}catch(e){toast(e.message)}});
+  $$('[data-mem-delete]').forEach(b=>b.onclick=()=>{
+    const {agent,scope,key,rev}=b.dataset;
+    const itemId=b.dataset.memDelete;
+    modal('删除记忆',`<p>删除 <b>${esc(key)}</b>（${esc(scope)}，修订 r${rev}）？删除后不能恢复。</p>`,`<button class="btn danger" id="mem-del-confirm">删除</button>`);
+    $('#mem-del-confirm').onclick=async()=>{try{await api('/api/memory',{method:'DELETE',body:JSON.stringify({id:itemId,expected_revision:Number(rev)})});closeModal();toast('已删除');nav('capabilities')}catch(e){toast(e.message)}};
+  });
+  const decide=(id,action)=>async()=>{try{await post(`/api/memory/facts/${id}/${action}`,{});toast(action==='accept'?'已接受':'已拒绝');nav('capabilities')}catch(e){toast(e.message)}};
+  $$('[data-fact-accept]').forEach(b=>b.onclick=decide(b.dataset.factAccept,'accept'));
+  $$('[data-fact-reject]').forEach(b=>b.onclick=decide(b.dataset.factReject,'reject'));
   bindLifecycle(() => renderCapabilities());
 }
 

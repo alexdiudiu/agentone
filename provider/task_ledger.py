@@ -356,6 +356,15 @@ class Ledger:
             self._event(con, job_id, "started", {"worker": worker, "fence": fence})
             return ok
 
+    def check_lease(self, job_id, worker, fence):
+        """Read-only lease check for cooperative guards between writes."""
+        try:
+            with self._tx() as con:
+                self._require_owner(con, job_id, worker, fence)
+            return True
+        except (LeaseExpired, StaleFence, InvalidState, LedgerError):
+            return False
+
     def heartbeat(self, job_id, worker, fence, lease_seconds=60):
         with self._tx() as con:
             return self._guarded_update(
@@ -773,6 +782,81 @@ class Ledger:
                 "effect %s/%s is %s owned by %r fence %s"
                 % (job_id, effect_key, state, owner, effect_fence)
             )
+
+    def reopen_unknown_effect(self, job_id, effect_key, expected_fence,
+                              new_fence, worker):
+        """Turn an UNKNOWN effect into a fresh intent for a new generation.
+
+        Unlike resolve_unknown_effect(observed=False), this keeps an explicit
+        event that the previous outcome was unknown; it does not claim the
+        operation never happened.  Callers must only use it for work that is
+        safe to rebuild.
+        """
+        with self._tx() as con:
+            self._require_owner(con, job_id, worker, new_fence)
+            rows = con.run(
+                """UPDATE ledger_effects
+                      SET state='PENDING', fence_token=:nf, owner=:w,
+                          updated_at=now()
+                    WHERE job_id=:j AND effect_key=:k AND state='UNKNOWN'
+                      AND fence_token=:ef AND fence_token < :nf
+                RETURNING state""",
+                j=job_id, k=effect_key, nf=new_fence, w=worker,
+                ef=expected_fence,
+            )
+            if not rows:
+                raise StaleObservation(
+                    "effect %s/%s is not reopenable from generation %s"
+                    % (job_id, effect_key, expected_fence))
+            self._event(con, job_id, "effect_reopened",
+                        {"key": effect_key, "previous": "UNKNOWN",
+                         "from_generation": expected_fence,
+                         "to_generation": new_fence})
+            return True
+
+    def complete_recovery(self, job_id, observation_id, worker, result=None):
+        """Close a RECOVERING job as SUCCEEDED from a terminal product turn.
+
+        Used when the runtime is already gone/completed but the guest wrote a
+        successful turn before the worker died; re-running would duplicate it.
+        """
+        if not worker:
+            raise InvalidState("complete recovery requires a worker id")
+        with self._tx() as con:
+            obs = con.run(
+                """SELECT job_id,recovery_epoch,runtime_ref,alive
+                     FROM ledger_observations WHERE id=:o FOR UPDATE""",
+                o=observation_id)
+            if not obs:
+                raise InvalidState("observation %s not found" % observation_id)
+            obs_job, obs_epoch, obs_ref, alive = obs[0]
+            if obs_job != job_id:
+                raise StaleObservation("observation belongs to another job")
+            rows = con.run(
+                """SELECT state,recovery_epoch,runtime_ref
+                     FROM ledger_jobs WHERE id=:j FOR UPDATE""", j=job_id)
+            if not rows:
+                raise InvalidState("job %s not found" % job_id)
+            state, epoch, ref = rows[0]
+            if state != RECOVERING or int(epoch) != int(obs_epoch):
+                raise StaleObservation("job %s is not RECOVERING at epoch %s"
+                                       % (job_id, obs_epoch))
+            if obs_ref is not None and ref is not None and obs_ref != ref:
+                raise StaleObservation("observation runtime does not match")
+            con.run(
+                """UPDATE ledger_jobs
+                      SET state='SUCCEEDED', owner=NULL, lease_until=NULL,
+                          result=(:r)::jsonb, runtime_state='terminated',
+                          release_state=CASE WHEN runtime_ref IS NOT NULL
+                                             THEN 'PENDING' ELSE 'NONE' END,
+                          recovery_resolution='complete',
+                          fence_token=fence_token+1, updated_at=now()
+                    WHERE id=:j""",
+                r=json.dumps(result or {}), j=job_id)
+            self._event(con, job_id, "recovery_completed",
+                        {"worker": worker, "observation": observation_id,
+                         "runtime_ref": ref})
+            return {"state": SUCCEEDED}
 
     def effect_state(self, job_id, effect_key):
         with self._tx() as con:

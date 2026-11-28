@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-vllm
+  namespace: agentone-ai
+  labels:
+    app: agentone-vllm
+    agentone.io/managed: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agentone-vllm
+  template:
+    metadata:
+      labels:
+        app: agentone-vllm
+        agentone.io/managed: "true"
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ecm0001
+      runtimeClassName: nvidia
+      tolerations:
+        - {key: agentone.io/ai, operator: Exists, effect: NoSchedule}
+      containers:
+        - name: vllm
+          image: docker.m.daocloud.io/vllm/vllm-openai:v0.8.5
+          imagePullPolicy: IfNotPresent
+          args:
+            - --model
+            - /models/vllm/Qwen2.5-7B-Instruct-AWQ
+            - --served-model-name
+            - qwen2.5-7b
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --max-model-len
+            - "8192"
+            - --gpu-memory-utilization
+            - "0.85"
+            - --dtype
+            - float16
+            - --quantization
+            - awq
+            - --enforce-eager
+            - --enable-auto-tool-choice
+            - --tool-call-parser
+            - hermes
+          env:
+            - {name: VLLM_USE_V1, value: "0"}
+            - {name: HF_HUB_OFFLINE, value: "1"}
+            - {name: HF_HOME, value: /tmp/hf}
+            - {name: VLLM_CACHE_ROOT, value: /tmp/vllm-cache}
+            - {name: TRITON_CACHE_DIR, value: /tmp/triton}
+            - {name: TORCHINDUCTOR_CACHE_DIR, value: /tmp/torchinductor}
+          ports:
+            - {name: http, containerPort: 8000}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: shm, mountPath: /dev/shm}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 10
+            failureThreshold: 3
+          startupProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 10
+            failureThreshold: 90
+          resources:
+            requests:
+              cpu: "8"
+              memory: 32Gi
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "16"
+              memory: 48Gi
+              nvidia.com/gpu: "1"
+      volumes:
+        - name: models
+          hostPath:
+            path: /models
+            type: Directory
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentone-vllm
+  namespace: agentone-ai
+  labels:
+    agentone.io/managed: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app: agentone-vllm
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}

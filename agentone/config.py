@@ -29,6 +29,21 @@ DATA_API_URL = os.environ.get(
     "http://agentone-api.agentone-system.svc.cluster.local:80",
 )
 
+EMBED_URL = os.environ.get(
+    "AGENTONE_EMBED_URL",
+    "http://agentone-embedder.agentone-ai.svc.cluster.local:11434",
+)
+QDRANT_URL = os.environ.get(
+    "AGENTONE_QDRANT_URL",
+    "http://agentone-qdrant.agentone-ai.svc.cluster.local:6333",
+)
+MEMORY_COLLECTION = os.environ.get(
+    "AGENTONE_MEMORY_COLLECTION", "mem_bge_m3_1024_v1")
+KNOWLEDGE_COLLECTION = os.environ.get(
+    "AGENTONE_KNOWLEDGE_COLLECTION", "kb_bge_m3_1024_v1")
+MEMORY_EMBED_DIM = _int("AGENTONE_MEMORY_EMBED_DIM", 1024)
+AI_TIMEOUT_SECONDS = _int("AGENTONE_AI_TIMEOUT_SECONDS", 30)
+
 CONTAINER_IMAGE = os.environ.get(
     "AGENTONE_CONTAINER_IMAGE",
     "docker.m.daocloud.io/library/busybox:1.37.0",
@@ -81,6 +96,10 @@ AGENT_IMAGE = os.environ.get("AGENTONE_AGENT_IMAGE", "agentone/phase1:p3-hardeni
 MODEL_BASE_URL = os.environ.get("AGENTONE_MODEL_BASE_URL", "")
 MODEL_NAME = os.environ.get("AGENTONE_MODEL_NAME", "")
 MODEL_KEY = os.environ.get("AGENTONE_MODEL_KEY", "")
+# Envelope key for user-supplied model API keys.  Required before any
+# model_connections row can be created; never returned by an API.
+MODEL_KEK = os.environ.get("AGENTONE_MODEL_KEK", "")
+MODEL_CONNECT_TIMEOUT_SECONDS = _int("AGENTONE_MODEL_CONNECT_TIMEOUT_SECONDS", 15)
 DATA_API_URL_MICROVM = os.environ.get(
     "AGENTONE_DATA_API_URL_MICROVM",
     "http://%s:30088" % CUBE_PROXY_NODE_IP)

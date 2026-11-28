@@ -7,11 +7,12 @@ import time
 import uuid
 
 from provider.task_ledger import (
-    Ledger, LeaseExpired, StaleFence, InvalidState, LedgerError,
+    Ledger, LeaseExpired, StaleFence, StaleObservation, InvalidState, LedgerError,
     SUCCEEDED, FAILED, CANCELLED,
 )
 
-from . import config, workload_token
+from . import config, knowledge_index, memory_engine, memory_index, workload_token
+from .lease import LeaseLost
 from .product import ProductStore
 from .runtime import get_runtime, vpc_mac
 from .store import PlatformStore
@@ -20,6 +21,8 @@ from .vpc import VpcLedger
 log = logging.getLogger("agentone.worker")
 
 ATTEMPTED_STATES = ("PENDING", "UNKNOWN", "CONFIRMED")
+TERMINAL_TURN_STATES = ("SUCCEEDED", "FAILED", "CANCELLED")
+RECOVERY_OWNER = "reconciler-%s" % uuid.uuid4().hex[:6]
 
 
 def payload_of(job):
@@ -42,6 +45,14 @@ def request_hash(payload):
 
 def runtime_kind_of(job):
     return job.get("runtime_kind") or payload_of(job).get("runtime_kind") or "container"
+
+
+def _stage(product, job_id, stage, detail=None):
+    """Record a timing stage without ever failing the job for it."""
+    try:
+        product.record_execution_event(job_id, stage, detail)
+    except Exception:
+        log.exception("execution event %s failed for %s", stage, job_id)
 
 
 def _release(ledger, adapter, job_id, ref):
@@ -67,6 +78,128 @@ class Worker:
         self.vpcs = VpcLedger(ledger)
         self.product = ProductStore(ledger)
         self.worker_id = "%s-%s" % (config.WORKER_ID, uuid.uuid4().hex[:6])
+
+    def _run_control(self, job, payload, work):
+        """Lease-guarded execution for jobs that create no runtime.
+
+        The heartbeat starts before any AI call, and a lost lease stops the
+        job from committing.  Index work is rebuildable; extraction output is
+        candidates and never an in-place mutation of an accepted fact.
+        """
+        job_id = job["id"]
+        fence = job["fence_token"]
+        self.ledger.start(job_id, self.worker_id, fence)
+        stop, lost = threading.Event(), threading.Event()
+
+        def heartbeat():
+            while not stop.wait(config.HEARTBEAT_SECONDS):
+                try:
+                    self.ledger.heartbeat(job_id, self.worker_id, fence)
+                except (LeaseExpired, StaleFence, InvalidState):
+                    lost.set()
+                    return
+                except Exception:
+                    # Do not keep working on an unconfirmed lease.
+                    log.exception("control heartbeat failed for %s", job_id)
+                    lost.set()
+                    return
+
+        def guard(connection=None):
+            # Read the lease from PostgreSQL, not the last heartbeat's memory.
+            if lost.is_set():
+                return False
+            if connection is not None:
+                try:
+                    self.ledger._require_owner(connection, job_id, self.worker_id, fence)
+                except (LeaseExpired, StaleFence, InvalidState):
+                    return False
+                return True
+            return self.ledger.check_lease(job_id, self.worker_id, fence)
+
+        threading.Thread(target=heartbeat, daemon=True).start()
+        try:
+            decision = self.ledger.begin_effect(
+                job_id, "run", request_hash(payload), self.worker_id, fence
+            )["decision"]
+            if decision == "DONE":
+                effect = self.ledger.effect_state(job_id, "run") or {}
+                self.ledger.complete(job_id, self.worker_id, fence,
+                                     effect.get("response") or {})
+                return
+            if decision == "OBSERVE" and payload.get("kind") in (
+                    "memory_index", "knowledge_ingest"):
+                # Rebuildable index work: keep the UNKNOWN record, open a new
+                # intent owned by this generation, then rebuild.
+                effect = self.ledger.effect_state(job_id, "run") or {}
+                self.ledger.reopen_unknown_effect(
+                    job_id, "run", effect.get("fence_token"), fence,
+                    self.worker_id)
+                decision = "CALL"
+            if decision != "CALL":
+                self.ledger.fail(job_id, self.worker_id, fence,
+                                 "effect decision %s" % decision)
+                return
+            if not guard():
+                return
+            result = work(guard)
+            if not guard():
+                log.warning("control job %s lost its lease; not committing", job_id)
+                return
+            self.ledger.confirm_effect(job_id, "run", self.worker_id, fence,
+                                       result)
+            self.ledger.complete(job_id, self.worker_id, fence, result)
+            _stage(self.product, job_id, "finished", {"state": "SUCCEEDED"})
+        except LeaseLost:
+            log.warning("control job %s lost its lease; stopping", job_id)
+        except (LeaseExpired, StaleFence):
+            log.warning("control job %s lost its lease", job_id)
+        except Exception as exc:
+            if lost.is_set():
+                return
+            log.exception("control job %s failed", job_id)
+            try:
+                self.ledger.fail(job_id, self.worker_id, fence, str(exc)[:500])
+            except LedgerError:
+                pass
+            _stage(self.product, job_id, "finished",
+                   {"state": "FAILED", "error": str(exc)[:300]})
+        finally:
+            stop.set()
+
+    def _handle_memory_index(self, job, payload):
+        return self._run_control(job, payload, lambda guard: memory_index.index_one(
+            self.ledger, payload.get("target"), payload.get("id"),
+            payload.get("owner_id"), payload.get("action") or "upsert",
+            revision=payload.get("revision") or None, guard=guard))
+
+    def _handle_memory_extract(self, job, payload):
+        def work(guard):
+            turn = self.product.get_turn(payload.get("turn_id"))
+            if not turn or turn.get("state") != "SUCCEEDED":
+                raise RuntimeError("turn is not successful; nothing to extract")
+            messages = [{"role": "user", "content": str(turn.get("input") or "")}]
+            if turn.get("assistant_message"):
+                messages.append({"role": "assistant",
+                                 "content": str(turn["assistant_message"])})
+            result = memory_engine.extract(
+                self.ledger, messages, payload.get("owner_id"),
+                payload.get("agent_id"), session_id=payload.get("session_id"),
+                application_id=payload.get("application_id"),
+                end_user_id=payload.get("end_user_id"),
+                scope=payload.get("scope") or "long_term", guard=guard)
+            return {"memories": result if isinstance(result, list) else result}
+        return self._run_control(job, payload, work)
+
+    def _handle_knowledge_ingest(self, job, payload):
+        def work(guard):
+            if payload.get("action") == "delete_document":
+                return knowledge_index.delete_document(
+                    self.ledger, payload.get("owner_id"),
+                    payload.get("document_id"), guard=guard)
+            return knowledge_index.ingest(
+                self.ledger, payload.get("owner_id"),
+                payload.get("version_id"), guard=guard)
+        return self._run_control(job, payload, work)
 
     def loop(self):
         log.info("worker %s started", self.worker_id)
@@ -136,11 +269,34 @@ class Worker:
         job_id = job["id"]
         fence = job["fence_token"]
         payload = payload_of(job)
+        if payload.get("kind") == "memory_index":
+            return self._handle_memory_index(job, payload)
+        if payload.get("kind") == "memory_extract":
+            return self._handle_memory_extract(job, payload)
+        if payload.get("kind") == "knowledge_ingest":
+            return self._handle_knowledge_ingest(job, payload)
         kind = payload.get("runtime_kind") or "container"
+        known_runtime_kinds = ("agent_turn", "byo_image_turn",
+                               "code_tool", "browser_tool")
+        if (payload.get("kind") and payload["kind"] not in known_runtime_kinds
+                and not payload.get("runtime_kind")):
+            # An older worker may claim a newer control job (for example
+            # memory_index) during a rolling update; fail it cleanly instead of
+            # treating it as a runtime with a missing command.
+            self.ledger.start(job_id, self.worker_id, fence)
+            try:
+                self.ledger.fail(job_id, self.worker_id, fence,
+                                 "unsupported job kind %r; upgrade the worker"
+                                 % payload.get("kind"))
+            except LedgerError:
+                pass
+            return
         is_agent_turn = payload.get("kind") in ("agent_turn", "byo_image_turn")
         driver = "byo_image" if payload.get("kind") == "byo_image_turn" else kind
         adapter = get_runtime(driver, payload)
         self.ledger.start(job_id, self.worker_id, fence)
+        _stage(self.product, job_id, "claimed",
+               {"runtime_kind": kind, "request_id": payload.get("request_id")})
 
         stop, lost = threading.Event(), threading.Event()
 
@@ -207,6 +363,7 @@ class Worker:
                     create_spec.get("agent_id") or job_id))
             ref = adapter.create(job_id, job["tenant"], create_spec)
             self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
+            _stage(self.product, job_id, "runtime_created", {"ref": ref})
             if is_agent_turn:
                 self.product.update_execution(job_id, runtime_ref=ref)
             cancel_watch = threading.Event()
@@ -270,6 +427,7 @@ class Worker:
                 self.product.update_execution(job_id, state="SUCCEEDED")
             self.ledger.confirm_effect(job_id, "run", self.worker_id, fence, result)
             self.ledger.complete(job_id, self.worker_id, fence, result)
+            _stage(self.product, job_id, "finished", {"state": "SUCCEEDED"})
             _release(self.ledger, adapter, job_id, ref)
         except (LeaseExpired, StaleFence):
             log.warning("lease lost for %s; reconciler owns recovery", job_id)
@@ -305,6 +463,8 @@ class Worker:
                 self.ledger.fail(job_id, self.worker_id, fence, str(exc))
             except LedgerError:
                 pass
+            _stage(self.product, job_id, "finished",
+                   {"state": "FAILED", "error": str(exc)[:300]})
             _release(self.ledger, adapter, job_id, ref)
         finally:
             stop.set()
@@ -334,7 +494,196 @@ def _fail_product_turn(ledger, job_id, error):
         log.exception("failed to close recovered product turn for %s", job_id)
 
 
-def reconcile_recovering(ledger, job, adapter_factory=None):
+def _close_adopted(ledger, product, adapter, job_id, ref, worker, fence, turn):
+    """Close an adopted job and its product turn in one fence-checked tx."""
+    return _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
+                                 fence, turn.get("id"),
+                                 turn=turn)
+
+
+def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
+                          fence, turn_id, turn=None, error=None):
+    """Atomic close: lease/fence check and turn/execution/ledger update.
+
+    The turn row is locked and read *inside* the transaction, so a callback
+    that completed before the lock contributes its full result, and a monitor
+    whose fence is gone cannot write product state at all.
+    """
+    fallback = turn or {}
+    try:
+        with ledger._tx() as con:
+            ledger._require_owner(con, job_id, worker, fence)
+            rows = con.run(
+                """SELECT state,assistant_message,result
+                     FROM agent_turns WHERE id=:t FOR UPDATE""",
+                t=turn_id)
+            if rows:
+                current, message, payload = (
+                    rows[0][0], rows[0][1] or "", rows[0][2] or {})
+            elif fallback.get("state") in TERMINAL_TURN_STATES:
+                # Unit tests may not persist product rows; production always
+                # takes the locked branch above.
+                current = fallback["state"]
+                message = fallback.get("assistant_message") or ""
+                payload = fallback.get("result") or {}
+            else:
+                raise LedgerError("turn %s not found" % turn_id)
+
+            if current == "SUCCEEDED":
+                result = {"exit_code": 0, "stdout": str(message),
+                          "stderr": "", "result": payload}
+                con.run(
+                    """UPDATE ledger_jobs SET state='SUCCEEDED', owner=NULL,
+                           lease_until=NULL, result=(:r)::jsonb,
+                           runtime_state='terminated',
+                           release_state=CASE WHEN runtime_ref IS NOT NULL
+                                              THEN 'PENDING' ELSE 'NONE' END,
+                           recovery_resolution='adopt', updated_at=now()
+                       WHERE id=:j""",
+                    r=json.dumps(result), j=job_id)
+                con.run("""UPDATE agent_executions SET state='SUCCEEDED',
+                           updated_at=now() WHERE job_id=:j
+                             AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
+                        j=job_id)
+            elif current == "CANCELLED":
+                con.run(
+                    """UPDATE ledger_jobs SET state='CANCELLED', owner=NULL,
+                           lease_until=NULL, runtime_state='terminated',
+                           release_state=CASE WHEN runtime_ref IS NOT NULL
+                                              THEN 'PENDING' ELSE 'NONE' END,
+                           recovery_resolution='adopt', updated_at=now()
+                       WHERE id=:j""", j=job_id)
+                con.run("""UPDATE agent_executions SET state='CANCELLED',
+                           updated_at=now() WHERE job_id=:j
+                             AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
+                        j=job_id)
+            else:
+                message = str(error or "adopted execution failed")[:500]
+                if current != "FAILED":
+                    ProductStore.finish_turn_in_transaction(
+                        con, turn_id, "FAILED", error=message)
+                    current = "FAILED"
+                con.run(
+                    """UPDATE ledger_jobs SET state='FAILED', owner=NULL,
+                           lease_until=NULL, last_error=:e,
+                           runtime_state='terminated',
+                           release_state=CASE WHEN runtime_ref IS NOT NULL
+                                              THEN 'PENDING' ELSE 'NONE' END,
+                           recovery_resolution='adopt', updated_at=now()
+                       WHERE id=:j""", e=message, j=job_id)
+                con.run("""UPDATE agent_executions SET state='FAILED',
+                           updated_at=now() WHERE job_id=:j
+                             AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
+                        j=job_id)
+            ledger._event(con, job_id, "adopted_closed",
+                          {"worker": worker, "fence": fence,
+                           "turn_state": current})
+    except (LedgerError, LeaseExpired, StaleFence, InvalidState):
+        log.warning("adopted job %s could not be closed; lease moved on", job_id)
+        return False
+    _release(ledger, adapter, job_id, ref)
+    return True
+
+
+def _monitor_adopted(ledger, product, adapter, job_id, ref, worker, fence,
+                     turn_id, deadline):
+    """Follow an adopted runtime until the guest turn finishes or time runs out."""
+    next_beat = time.time() + config.HEARTBEAT_SECONDS
+    while time.time() < deadline:
+        if time.time() >= next_beat:
+            try:
+                ledger.heartbeat(job_id, worker, fence, config.LEASE_SECONDS)
+            except (LeaseExpired, StaleFence, InvalidState):
+                log.warning("adopted job %s lost its lease; monitor stops", job_id)
+                return
+            except Exception:
+                # An unconfirmed lease must not be used for terminal writes.
+                log.exception("adopted heartbeat failed for %s", job_id)
+                return
+            next_beat = time.time() + config.HEARTBEAT_SECONDS
+        try:
+            turn = product.get_turn(turn_id)
+        except Exception:
+            turn = None
+        if turn and turn.get("state") in TERMINAL_TURN_STATES:
+            _close_adopted(ledger, product, adapter, job_id, ref, worker, fence, turn)
+            return
+        try:
+            status = (adapter.inspect(ref) or {}).get("status")
+        except Exception:
+            status = "unknown"
+        if status in ("missing", "completed"):
+            # Give the guest's completion callback a short window to land.
+            time.sleep(3)
+            try:
+                turn = product.get_turn(turn_id)
+            except Exception:
+                turn = None
+            if turn and turn.get("state") in TERMINAL_TURN_STATES:
+                _close_adopted(ledger, product, adapter, job_id, ref, worker, fence, turn)
+                return
+            error = "runtime exited without completing the turn (status=%s)" % status
+            _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
+                                  fence, turn_id, error=error)
+            return
+        time.sleep(2)
+    error = "adopted execution timed out"
+    try:
+        turn = product.get_turn(turn_id)
+    except Exception:
+        turn = None
+    if turn and turn.get("state") in TERMINAL_TURN_STATES:
+        # The guest won the race; close according to the product outcome.
+        _close_adopted(ledger, product, adapter, job_id, ref, worker, fence, turn)
+        return
+    _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
+                          fence, turn_id, error=error)
+
+
+def _adopt_alive(ledger, job, adapter, ref, product, monitor=True):
+    """Adopt a live runtime whose worker was lost.
+
+    Only agent turns qualify: their guest writes the product turn, so the
+    outcome is recoverable.  Tool jobs have no durable result and keep the
+    conservative terminate-and-fail path.
+    """
+    job_id = job["id"]
+    payload = payload_of(job)
+    if payload.get("kind") not in ("agent_turn", "byo_image_turn"):
+        return False
+    try:
+        turn = product.turn_by_job(job_id)
+    except Exception:
+        log.exception("adopt lookup failed for %s", job_id)
+        return False
+    if not turn:
+        return False
+    obs = ledger.record_observation(
+        job_id, job["recovery_epoch"], runtime_kind_of(job), ref, True)
+    adopted = ledger.resolve_recovery(job_id, "adopt", obs, worker=RECOVERY_OWNER)
+    fence = adopted["fence_token"]
+    detail = product.get_turn(turn["id"]) or turn
+    if detail and detail.get("state") in TERMINAL_TURN_STATES:
+        _close_adopted(ledger, product, adapter, job_id, ref,
+                       RECOVERY_OWNER, fence, detail)
+        return True
+    if not monitor:
+        return True
+    deadline = float(payload.get("deadline_at") or 0) or (
+        time.time() + config.TASK_TIMEOUT_SECONDS + 30)
+    deadline = min(deadline + 30, time.time() + config.TASK_TIMEOUT_SECONDS + 30)
+    threading.Thread(
+        target=_monitor_adopted,
+        args=(ledger, product, adapter, job_id, ref, RECOVERY_OWNER, fence,
+              turn["id"], deadline),
+        name="adopt-%s" % job_id[:8], daemon=True,
+    ).start()
+    log.info("adopted live runtime for %s; monitoring turn %s", job_id, turn["id"])
+    return True
+
+
+def reconcile_recovering(ledger, job, adapter_factory=None, product_factory=None,
+                         monitor=True):
     """Recover one RECOVERING job.
 
     Rules:
@@ -348,6 +697,20 @@ def reconcile_recovering(ledger, job, adapter_factory=None):
     job_id = job["id"]
     epoch = job["recovery_epoch"]
     payload = payload_of(job)
+    control_kind = payload.get("kind")
+    if control_kind in ("memory_index", "knowledge_ingest", "memory_extract"):
+        # Control jobs own no runtime. Rebuildable index work is requeued;
+        # extraction may have produced model side effects, so it is not rerun.
+        if control_kind == "memory_extract" or int(job.get("attempts") or 0) >= 3:
+            obs = ledger.record_unknown_observation(
+                job_id, epoch, None, note="control job interrupted")
+            ledger.resolve_recovery(job_id, "fail", obs,
+                                    note="control job interrupted; review")
+        else:
+            obs = ledger.record_observation(job_id, epoch, None, None, False)
+            ledger.resolve_recovery(job_id, "terminate_then_requeue", obs,
+                                    note="control job requeued after lease loss")
+        return
     kind = runtime_kind_of(job)
     adapter = factory(kind, payload)
 
@@ -385,6 +748,18 @@ def reconcile_recovering(ledger, job, adapter_factory=None):
     status = info.get("status")
 
     if status == "alive":
+        if effect_attempted:
+            try:
+                product = (product_factory or ProductStore)(ledger)
+                if _adopt_alive(ledger, job, adapter, ref, product, monitor=monitor):
+                    return
+            except StaleObservation:
+                log.warning("adopt raced for %s; leaving to the next pass", job_id)
+                return
+            except Exception:
+                # Never fall through to terminate after a partial adopt decision.
+                log.exception("adopt failed for %s; leaving to the next pass", job_id)
+                return
         try:
             adapter.delete(ref)
         except Exception:
@@ -402,6 +777,27 @@ def reconcile_recovering(ledger, job, adapter_factory=None):
             ledger.resolve_recovery(job_id, "fail", obs)
             _fail_product_turn(ledger, job_id, "runtime was alive; execution not rerun")
         return
+
+    if status in ("completed", "missing"):
+        # A guest may have written a successful turn before the worker died.
+        # The turn is authoritative: close the ledger to it instead of failing.
+        try:
+            product = (product_factory or ProductStore)(ledger)
+            turn = product.turn_by_job(job_id)
+            if turn and turn.get("state") == "SUCCEEDED":
+                detail = product.get_turn(turn["id"]) or turn
+                obs = ledger.record_observation(job_id, epoch, kind, ref, False)
+                ledger.complete_recovery(job_id, obs, RECOVERY_OWNER, {
+                    "exit_code": 0,
+                    "stdout": str(detail.get("assistant_message") or ""),
+                    "stderr": "",
+                    "result": detail.get("result") or {},
+                })
+                product.update_execution(job_id, state="SUCCEEDED")
+                _release(ledger, adapter, job_id, ref)
+                return
+        except Exception:
+            log.exception("successful-turn recovery check failed for %s", job_id)
 
     if status == "completed":
         # The command may have produced external side effects. Never re-run it.
@@ -487,7 +883,8 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
     A database error never leads to deletion, and a live job is never touched.
     """
     factory = adapter_factory or get_runtime
-    for kind in ("container", "cube", "byo_image"):
+    helper_kinds = ("files", "vm-reader")
+    for kind in ("container", "cube", "vm", "byo_image"):
         try:
             adapter = factory(kind, {})
             managed = adapter.list_managed()
@@ -497,7 +894,19 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
         for item in managed:
             job_id, ref, age = item[0], item[1], item[2]
             runtime_fence = item[3] if len(item) > 3 else None
-            if age < min_age or not job_id:
+            helper_kind = item[4] if len(item) > 4 else None
+            if age < min_age:
+                continue
+            if helper_kind in helper_kinds:
+                # Short-lived helper pods never outlive their operation; an old
+                # one was abandoned by a crashed caller.
+                try:
+                    adapter.delete(ref)
+                    log.info("reclaimed orphan helper %s/%s", helper_kind, ref)
+                except Exception:
+                    log.exception("orphan helper delete failed %s", ref)
+                continue
+            if not job_id:
                 continue
             try:
                 job = ledger.get(job_id)

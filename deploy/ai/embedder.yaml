@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-embedder
+  namespace: agentone-ai
+  labels:
+    app: agentone-embedder
+    agentone.io/managed: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agentone-embedder
+  template:
+    metadata:
+      labels:
+        app: agentone-embedder
+        agentone.io/managed: "true"
+    spec:
+      tolerations:
+        - {key: cube.tencent.com/control, operator: Exists, effect: NoSchedule}
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      containers:
+        - name: ollama
+          image: docker.m.daocloud.io/ollama/ollama:0.5.13
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 11434}
+          env:
+            - {name: OLLAMA_HOST, value: "0.0.0.0:11434"}
+            - {name: OLLAMA_KEEP_ALIVE, value: "24h"}
+            - {name: OLLAMA_NUM_PARALLEL, value: "2"}
+            - {name: OLLAMA_MAX_LOADED_MODELS, value: "1"}
+          volumeMounts:
+            - {name: models, mountPath: /root/.ollama}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "ollama list | grep -q bge-m3"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/tags, port: 11434}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: "2", memory: 3Gi}
+            limits: {cpu: "4", memory: 6Gi}
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: ollama-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentone-embedder
+  namespace: agentone-ai
+  labels:
+    agentone.io/managed: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app: agentone-embedder
+  ports:
+    - {name: http, port: 11434, targetPort: 11434}

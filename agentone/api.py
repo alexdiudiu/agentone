@@ -1,21 +1,25 @@
 """Minimal HTTP API + console for the Phase 1 platform."""
 import base64
+import hashlib
 import hmac
 import json
 import logging
 import re
 import time
+import uuid
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from provider.task_ledger import Ledger
 
-from . import config
+from . import config, metrics
 from .capabilities import CapabilityError, CapabilityStore
 from . import workload_token
 from .files import FileWorkspace
 from . import model as model_client
+from . import model_gateway
 from .model import ModelError
+from .model_gateway import ModelGatewayError
 from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
 from .product import ProductStore, ProductError
 from .runtime import get_runtime
@@ -166,6 +170,22 @@ def _browser_tool_payload(url, action, **extra):
     return payload
 
 
+def _tool_idempotency_key(parent_job_id, kind, payload):
+    """Deduplicate a tool submission for one parent turn.
+
+    A guest retry (or a requeued parent turn) submits the same tool arguments
+    again; the ledger must return the existing job instead of running it twice.
+    Different parent turns get different keys, so repeated use across turns is
+    unaffected.
+    """
+    if not parent_job_id:
+        return None
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    return "tool:%s:%s:%s" % (parent_job_id, kind, digest)
+
+
 def _code_tool_payload(code, **extra):
     """Fixed image + fixed sandbox; the caller supplies Python source only."""
     encoded = base64.b64encode(code.encode()).decode()
@@ -215,15 +235,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.info("%s %s", self.address_string(), fmt % args)
 
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok:
+            incoming = (self.headers.get("X-Request-Id") or "").strip()
+            self.request_id = (incoming if re.fullmatch(r"[A-Za-z0-9._-]{8,64}", incoming)
+                               else uuid.uuid4().hex)
+            self._request_started = time.monotonic()
+        return ok
+
     # ------------------------------------------------------------- plumbing
     def _send(self, code, obj, content_type="application/json"):
         body = obj if isinstance(obj, bytes) else json.dumps(
             obj, default=str, ensure_ascii=False).encode()
+        request_id = getattr(self, "request_id", "") or "-"
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Request-Id", request_id)
         self.end_headers()
         self.wfile.write(body)
+        started = getattr(self, "_request_started", None)
+        if started is not None:
+            seconds = time.monotonic() - started
+            metrics.observe(code, seconds)
+            log.info("request_id=%s method=%s path=%s status=%s duration_ms=%.1f",
+                     request_id, getattr(self, "command", "-"),
+                     self.path.split("?", 1)[0], code, seconds * 1000)
 
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -586,6 +624,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------- product
     SAFE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     MAX_WORKSPACE_FILE = 512 * 1024
+    TURN_ARTIFACT_BUCKET = "agentone-turn-artifacts"
 
     def _is_admin(self, user):
         return bool(user) and user.get("role") == "admin"
@@ -622,6 +661,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_workspace(self, owner, agent_id, session_id, name, version=None,
                         application_id=None, end_user_id=None):
+        object_key = self.product.file_object_key(owner, session_id, name, version)
+        if object_key:
+            data = self.s3.get(self.TURN_ARTIFACT_BUCKET, object_key)
+            if data is None:
+                raise ProductError("committed workspace object missing")
+            return data
         if version is None:
             path = self._workspace_path(agent_id, session_id, name,
                                         application_id, end_user_id)
@@ -667,6 +712,11 @@ class Handler(BaseHTTPRequestHandler):
                 agent["id"], session["id"], session.get("application_id"),
                 session.get("end_user_id")) + "/",
         }
+        request_id = getattr(self, "request_id", None)
+        if request_id:
+            payload["request_id"] = request_id
+        # Adopted executions must not restart a fresh full budget.
+        payload["deadline_at"] = int(time.time()) + config.TASK_TIMEOUT_SECONDS
         spec = agent.get("spec") or {}
         if isinstance(spec, str):
             try:
@@ -728,51 +778,98 @@ class Handler(BaseHTTPRequestHandler):
                            deployment_id=session['deployment_id'], parent_job_id=job,
                            application_id=session.get('application_id'),
                            end_user_id=session.get('end_user_id'))
-            return self.ledger.enqueue(kind, payload, tenant=principal['tenant'])
+            key = _tool_idempotency_key(job, kind, payload)
+            job_id = self.ledger.enqueue(
+                kind, payload, tenant=principal['tenant'], idempotency_key=key)
+            existing = self.ledger.get(job_id) or {}
+            if existing.get("state") in ("FAILED", "CANCELLED"):
+                # A failed attempt is not a reusable outcome: a deliberate
+                # retry with the same arguments must run again.
+                job_id = self.ledger.enqueue(
+                    kind, payload, tenant=principal['tenant'],
+                    idempotency_key=key + ":retry:" + uuid.uuid4().hex[:8])
+            return job_id
 
-    def _upload_completion_files(self, turn, session, files):
+    def _stage_completion_files(self, turn, files):
         if not isinstance(files, dict) or len(files) > 64:
             raise ProductError("invalid workspace commit")
         total = 0
-        current = {f["name"]: f for f in self.product.turn_files(session["id"])}
-        existing = set(current)
+        staged = []
+        prefix = "%s/%s/%s" % (turn["owner_id"], turn["session_id"], uuid.uuid4().hex)
         for name, encoded in files.items():
             if not self.SAFE_FILE.match(str(name or "")) or ".." in name:
                 raise ProductError("invalid file name")
             try:
-                import base64 as _b64
-                raw = _b64.b64decode(encoded, validate=True)
+                raw = base64.b64decode(encoded, validate=True)
             except Exception:
                 raise ProductError("invalid file content")
             if len(raw) > self.MAX_WORKSPACE_FILE or total + len(raw) > 4 * 1024 * 1024:
                 raise ProductError("workspace commit too large")
-            if name not in existing and not self.product.check_quota(
-                    turn["owner_id"], "files_per_session", session_id=session["id"]):
-                raise ProductError("workspace file quota exceeded")
-            increment = len(raw) - (current[name]["bytes"] if name in current else 0)
-            if increment > 0 and not self.product.check_quota(
-                    turn["owner_id"], "session_bytes", increment=increment,
-                    session_id=session["id"]):
-                raise ProductError("workspace quota exceeded")
             total += len(raw)
-            artifact = name.endswith(".md") or name not in existing
-            meta = self.product.commit_file(turn["owner_id"], session["id"],
-                                            name, raw, artifact=artifact)
-            self._write_workspace(turn["owner_id"], session["agent_id"],
-                                  session["id"], name, raw,
-                                  application_id=session.get("application_id"),
-                                  end_user_id=session.get("end_user_id"))
-            self._write_workspace(turn["owner_id"], session["agent_id"],
-                                  session["id"], name, raw,
-                                  version=meta["version"],
-                                  application_id=session.get("application_id"),
-                                  end_user_id=session.get("end_user_id"))
+            staged.append((name, raw, prefix + "/" + name))
+        if staged:
+            try:
+                if not self.s3.ensure_bucket(self.TURN_ARTIFACT_BUCKET):
+                    raise RuntimeError("artifact bucket unavailable")
+                for _, raw, key in staged:
+                    self.s3.put(self.TURN_ARTIFACT_BUCKET, key, raw)
+            except Exception:
+                self._discard_completion_files(staged)
+                raise ProductError("workspace staging failed") from None
+        return staged
+
+    def _discard_completion_files(self, files):
+        for _, _, key in files:
+            try:
+                if not self.s3.delete(self.TURN_ARTIFACT_BUCKET, key):
+                    log.warning("could not discard uncommitted workspace object")
+            except Exception:
+                log.warning("could not discard uncommitted workspace object")
 
     def _raw_body(self, limit):
         length = int(self.headers.get("Content-Length") or 0)
         if length > limit:
             return b""
         return self.rfile.read(length)
+
+    def _memory_get(self, user):
+        from urllib.parse import parse_qs, urlsplit
+        parts = urlsplit(self.path)
+        query = parse_qs(parts.query)
+
+        def one(name, default=None):
+            return (query.get(name) or [default])[0]
+
+        try:
+            limit = int(one("limit", "100"))
+        except ValueError:
+            limit = 100
+        filters = {name: one(name) for name in
+                   ("agent_id", "scope", "application_id", "end_user_id",
+                    "session_id") if one(name) is not None}
+
+        if parts.path == "/api/memory/facts":
+            items = self.capabilities.memory_fact_list(
+                user["id"], state=one("state", "CANDIDATE"), limit=limit,
+                **filters)
+            for item in items:
+                item["preview"] = str(item.get("text") or "")[:80]
+                item.pop("text", None)
+            return self._send(200, {"items": items})
+
+        if parts.path == "/api/memory/changes":
+            return self._send(200, {"items": self.capabilities.memory_change_list(
+                user["id"], state=one("state", "PENDING"), limit=limit)})
+
+        if parts.path == "/api/memory/events":
+            return self._send(200, {"items": self.capabilities.memory_event_list(
+                user["id"], fact_id=one("fact_id"), limit=limit)})
+
+        if parts.path in ("/api/memory", "/api/memory/"):
+            return self._send(200, {"items": self.capabilities.memory_list_owner(
+                user["id"], limit=limit, **filters)})
+
+        return self._send(404, {"error": "not found"})
 
     def do_PUT(self):
         principal = self._principal()
@@ -782,6 +879,64 @@ class Handler(BaseHTTPRequestHandler):
             return self._objects_put(principal)
         if self.path.startswith("/api/files/"):
             return self._files_put(principal)
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/ui$", self.path)
+        if match:
+            user = (principal.get("user")
+                    if principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(403, {"error": "user credential required"})
+            body = self._body()
+            try:
+                profile = self.product.save_ui_profile(
+                    user["id"], match.group(1),
+                    title=body.get("title"), welcome=body.get("welcome"),
+                    theme=body.get("theme"), features=body.get("features"),
+                    allowed_origins=body.get("allowed_origins"))
+                return self._send(200, profile)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
+        if match:
+            user = (principal.get("user")
+                    if principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(403, {"error": "user credential required"})
+            body = self._body()
+            try:
+                result = model_gateway.update(
+                    self.ledger, user["id"], match.group(1), **body)
+                self.product.audit(user["id"], user["username"],
+                                   "model_connection.update",
+                                   "model:" + match.group(1),
+                                   {"fields": sorted(body.keys())})
+                return self._send(200, result)
+            except ModelGatewayError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        if self.path == "/api/memory":
+            user = (principal.get("user")
+                    if principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(403, {"error": "user credential required"})
+            body = self._body()
+            agent_id = str(body.get("agent_id") or "")
+            scope = str(body.get("scope") or "long_term")
+            key = str(body.get("key") or "")
+            if not agent_id or not key:
+                return self._send(400, {"error": "agent_id and key required"})
+            scope_ctx = {'owner_id': user["id"], 'agent_id': agent_id,
+                         'session_id': body.get("session_id"),
+                         'application_id': body.get("application_id"),
+                         'end_user_id': body.get("end_user_id")}
+            try:
+                result = self.capabilities.memory_put(
+                    scope_ctx, scope, key, str(body.get("value") or ""),
+                    expected_revision=body.get("expected_revision"),
+                    provenance=body.get("provenance"))
+                return self._send(200, result)
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
         return self._send(404, {"error": "not found"})
 
     # ------------------------------------------------------------------ GET
@@ -797,6 +952,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, CONSOLE.encode(), "text/html; charset=utf-8")
         if self.path == "/health":
             return self._send(200, {"status": "ok"})
+        if self.path == "/ready":
+            try:
+                with self.ledger._tx() as con:
+                    con.run("SELECT 1")
+            except Exception:
+                return self._send(503, {"status": "not ready"})
+            return self._send(200, {"status": "ready"})
+        if self.path == "/metrics":
+            return self._send(
+                200, metrics.render(self.ledger).encode(),
+                "text/plain; version=0.0.4; charset=utf-8")
         if self.path in ("/classic", "/classic/"):
             try:
                 from pathlib import Path as _Path
@@ -855,6 +1021,9 @@ class Handler(BaseHTTPRequestHandler):
         if user is None and not self.path.startswith("/api/runtime/"):
             return self._send(403, {"error": "workload credential cannot use this API"})
 
+        if self.path.startswith("/api/memory"):
+            return self._memory_get(user)
+
         if self.path == "/api/runtime/bootstrap":
             if principal["kind"] != "workload":
                 return self._send(403, {"error": "workload credential required"})
@@ -904,14 +1073,31 @@ class Handler(BaseHTTPRequestHandler):
                         end_user_id=session.get("end_user_id"))
                 except Exception:
                     continue
-                raw = str(content).encode()
+                raw = content if isinstance(content, bytes) else str(content).encode()
                 file_bytes += len(raw)
                 if file_bytes > 4 * 1024 * 1024:
                     return self._send(409, {"error": "session workspace exceeds turn context limit"})
                 files.append({"name": item["name"], "artifact": item["artifact"],
                               "content_b64": __import__("base64").b64encode(raw).decode()})
+            memory_cfg = (version.get("capabilities") or {}).get("memory") or {}
+            facts = []
+            if memory_cfg.get("long_term"):
+                facts += self.capabilities.memory_facts_context({
+                    "owner_id": turn["owner_id"],
+                    "agent_id": session["agent_id"],
+                    "application_id": session.get("application_id"),
+                    "end_user_id": session.get("end_user_id"),
+                    "session_id": None}, limit=6, query=turn["input"])
+            if memory_cfg.get("session"):
+                facts += self.capabilities.memory_facts_context({
+                    "owner_id": turn["owner_id"],
+                    "agent_id": session["agent_id"],
+                    "application_id": session.get("application_id"),
+                    "end_user_id": session.get("end_user_id"),
+                    "session_id": session["id"]}, limit=6, query=turn["input"])
             payload = {"mode": "configured" if version["mode"] == "configured" else "byo",
                        "system_prompt": version["system_prompt"], "source": version["source"],
+                       "memory_facts": facts,
                        "input": turn["input"], "history": history,
                        "checkpoint": checkpoint, "files": files,
                        "execution": job, "version_id": version["id"],
@@ -983,11 +1169,21 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             return self._send(200, {"items": self.capabilities.list_knowledge_versions(
                 user["id"], match.group(1))})
+        match = re.match(r"^/api/knowledge/([0-9a-f-]+)/ingestions$", self.path)
+        if match:
+            return self._send(200, {"items": self.capabilities.knowledge_status(
+                user["id"], match.group(1))})
         if self.path == "/api/mcp/service":
             service = self.capabilities.mcp_service()
             return self._send(200, service) if service else self._send(404, {"error": "not found"})
         if self.path == "/api/applications":
             return self._send(200, {"items": self.product.list_applications(user["id"])})
+        match = re.match(r"^/api/applications/([0-9a-f-]+)/ui$", self.path)
+        if match:
+            profile = self.product.get_ui_profile(user["id"], match.group(1))
+            return (self._send(200, profile) if profile is not None
+                    else self._send(404, {"error": "application not found"}))
+
         match = re.match(r"^/api/applications/([0-9a-f-]+)$", self.path)
         if match:
             app = self.product.get_application(user["id"], match.group(1))
@@ -1071,6 +1267,12 @@ class Handler(BaseHTTPRequestHandler):
                 end_user_id=s.get("end_user_id"))
             return self._send(200, data.encode() if isinstance(data, str) else data,
                               "application/octet-stream")
+        match = re.match(r"^/api/turns/([0-9a-f-]+)/steps$", self.path)
+        if match:
+            result = self.product.turn_steps(user["id"], match.group(1))
+            return (self._send(200, result) if result is not None
+                    else self._send(404, {"error": "turn not found"}))
+
         match = re.match(r"^/api/turns/([0-9a-f-]+)$", self.path)
         if match:
             t = self.product.get_turn(match.group(1))
@@ -1085,6 +1287,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"configured": bool(config.MODEL_KEY and config.MODEL_BASE_URL and config.MODEL_NAME),
                                     "model": config.MODEL_NAME or "",
                                     "base_url": config.MODEL_BASE_URL or ""})
+        if self.path == "/api/model-connections":
+            return self._send(200, {"items": model_gateway.list_connections(
+                self.ledger, user["id"])})
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
+        if match:
+            connection = model_gateway.get(self.ledger, user["id"], match.group(1))
+            return (self._send(200, connection) if connection
+                    else self._send(404, {"error": "connection not found"}))
         if self.path == "/api/product-sample":
             try:
                 from pathlib import Path
@@ -1113,11 +1323,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/templates"):
             return self._send(200, {"items": self.store.list_templates(user["id"])})
 
-        match = re.match(r"^/api/tasks/([0-9a-f-]+)(/logs)?$", self.path)
+        match = re.match(r"^/api/tasks/([0-9a-f-]+)(/logs|/events)?$", self.path)
         if match:
             job = self.ledger.get(match.group(1))
             if not job or job["tenant"] != user["id"]:
                 return self._send(404, {"error": "task not found"})
+            if match.group(2) == "/events":
+                return self._send(200, {"items": self.product.execution_events(job["id"])})
             if match.group(2):
                 return self._send(200, self._logs(job))
             return self._send(200, _job_view(job))
@@ -1340,12 +1552,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"error": str(exc)})
             body = self._body()
             execution = self.product.execution_by_job(job)
-            if execution and execution["model_calls"] >= 6:
+            loop = ((version.get("capabilities") or {}).get("loop") or {})
+            max_calls = int(loop.get("max_model_calls") or 6)
+            if execution and execution["model_calls"] >= max_calls:
                 return self._send(429, {"error": "model call budget exhausted"})
+            connection = None
+            if version.get("model_connection_id"):
+                try:
+                    connection = model_gateway.resolve(
+                        self.ledger, session["owner_id"],
+                        version["model_connection_id"])
+                except ModelGatewayError as exc:
+                    return self._send(503, {"error": str(exc)})
+                if not connection:
+                    return self._send(503, {"error": "model connection unavailable"})
             try:
                 result = model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
-                    body.get("tools") or [], max_tokens=2048)
+                    body.get("tools") or [], max_tokens=2048,
+                    connection=connection)
             except ModelError as exc:
                 self.product.audit(session["owner_id"], "workload", "model.denied",
                                    "turn:" + turn["id"], {"error": str(exc)})
@@ -1362,6 +1587,30 @@ class Handler(BaseHTTPRequestHandler):
                                           "output_tokens": usage.get("output_tokens", 0)})
             return self._send(200, result)
 
+        if self.path == "/api/runtime/step":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, turn, session, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            body = self._body()
+            try:
+                step_no = int(body.get("step") or 0)
+            except (TypeError, ValueError):
+                step_no = 0
+            if step_no < 1 or step_no > 24:
+                return self._send(400, {"error": "step out of range"})
+            tools = body.get("tools") or []
+            if not isinstance(tools, list) or len(tools) > 32:
+                return self._send(400, {"error": "tools must be a bounded list"})
+            self.product.record_step(
+                job, turn["id"], step_no, body.get("model"),
+                body.get("input_tokens"), body.get("output_tokens"),
+                body.get("finish_reason"), tools)
+            return self._send(200, {"ok": True})
+
         if self.path == "/api/runtime/complete":
             principal = self._principal()
             if not principal or principal["kind"] != "workload":
@@ -1372,22 +1621,42 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"error": str(exc)})
             body = self._body()
             if body.get("state") == "SUCCEEDED":
+                staged = []
                 try:
-                    self._upload_completion_files(turn, session, body.get("files") or {})
-                    if not self.product.finish_turn(
-                            turn["id"], "SUCCEEDED",
+                    staged = self._stage_completion_files(turn, body.get("files") or {})
+                    if not self.product.complete_turn(
+                            turn, staged,
                             assistant_message=str(body.get("assistant_message") or ""),
                             result=body.get("result") or {},
                             checkpoint=body.get("checkpoint")):
+                        self._discard_completion_files(staged)
                         return self._send(409, {"error": "turn is already terminal"})
-                    self.product.update_execution(job, state="SUCCEEDED")
-                    self.product.audit(session["owner_id"], "workload", "turn.succeeded",
-                                       "turn:" + turn["id"])
-                    return self._send(200, {"ok": True})
                 except ProductError as exc:
+                    self._discard_completion_files(staged)
                     if self.product.finish_turn(turn["id"], "FAILED", error=str(exc)):
                         self.product.update_execution(job, state="FAILED")
                     return self._send(400, {"error": str(exc)})
+                else:
+                    self.product.audit(session["owner_id"], "workload", "turn.succeeded",
+                                       "turn:" + turn["id"])
+                    mem_cfg = ((version or {}).get("capabilities") or {}).get("memory") or {}
+                    if isinstance(mem_cfg, dict) and mem_cfg.get("auto_extract"):
+                        try:
+                            self.ledger.enqueue(
+                                "memory_extract",
+                                {"kind": "memory_extract", "turn_id": turn["id"],
+                                 "owner_id": session["owner_id"],
+                                 "agent_id": session["agent_id"],
+                                 "session_id": session["id"],
+                                 "application_id": session.get("application_id"),
+                                 "end_user_id": session.get("end_user_id"),
+                                 "scope": mem_cfg.get("scope") or "long_term"},
+                                tenant=session["owner_id"],
+                                idempotency_key="mem-extract:" + turn["id"])
+                        except Exception:
+                            log.exception("memory extract enqueue failed for %s",
+                                          turn["id"])
+                    return self._send(200, {"ok": True})
             error = str(body.get("error") or "turn failed")[:500]
             if not self.product.finish_turn(turn["id"], "FAILED", error=error):
                 return self._send(409, {"error": "turn is already terminal"})
@@ -1402,6 +1671,42 @@ class Handler(BaseHTTPRequestHandler):
         user = self._user()
         if user is None:
             return self._send(401, {"error": "unauthorized"})
+
+        if self.path == "/api/memory/reveal":
+            body = self._body()
+            target = str(body.get("target") or "item")
+            target_id = str(body.get("id") or "")
+            if target == "item":
+                result = self.capabilities.memory_item_reveal(
+                    user["id"], target_id, user["username"])
+            elif target == "fact":
+                result = self.capabilities.memory_fact_reveal(
+                    user["id"], target_id, user["username"])
+            else:
+                return self._send(400, {"error": "target=item|fact"})
+            if result is None:
+                return self._send(404, {"error": "memory not found"})
+            return self._send(200, result)
+
+        match = re.match(r"^/api/memory/facts/([0-9a-f-]+)/(accept|reject)$",
+                         self.path)
+        if match:
+            try:
+                result = self.capabilities.memory_fact_decide(
+                    user["id"], match.group(1), match.group(2), user["username"])
+                return self._send(200, result)
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
+
+        match = re.match(r"^/api/memory/changes/([0-9a-f-]+)/(accept|reject)$",
+                         self.path)
+        if match:
+            try:
+                result = self.capabilities.memory_change_decide(
+                    user["id"], match.group(1), match.group(2), user["username"])
+                return self._send(200, result)
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
 
         match = re.match(r"^/api/sessions/([0-9a-f-]+)/close$", self.path)
         if match:
@@ -1429,8 +1734,10 @@ class Handler(BaseHTTPRequestHandler):
             code = str(body.get("code") or "")
             if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
                 return self._send(400, {"error": "code required and bounded"})
+            client_key = (self.headers.get("Idempotency-Key") or "").strip()[:200] or None
             job_id = self.ledger.enqueue(
-                "code_tool", _code_tool_payload(code), tenant=user["id"])
+                "code_tool", _code_tool_payload(code), tenant=user["id"],
+                idempotency_key=client_key)
             self.product.audit(user["id"], user["username"], "tool.code.run",
                                "job:" + job_id)
             return self._send(202, {"job_id": job_id, "state": "QUEUED"})
@@ -1444,8 +1751,10 @@ class Handler(BaseHTTPRequestHandler):
                 payload = _browser_tool_payload(str(body.get("url") or ""), action)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
+            client_key = (self.headers.get("Idempotency-Key") or "").strip()[:200] or None
             job_id = self.ledger.enqueue("browser_tool", payload,
-                                         tenant=user["id"])
+                                         tenant=user["id"],
+                                         idempotency_key=client_key)
             self.product.audit(user["id"], user["username"], "tool.browser.run",
                                "job:" + job_id, {"action": action})
             return self._send(202, {"job_id": job_id, "state": "QUEUED"})
@@ -1482,6 +1791,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "runtime_kind=container|cube|vm"})
                 capabilities = self.capabilities.normalize(
                     user["id"], body.get("capabilities"))
+                model_connection_id = body.get("model_connection_id")
+                if model_connection_id and not model_gateway.get(
+                        self.ledger, user["id"], str(model_connection_id)):
+                    return self._send(400, {"error": "model connection not found"})
                 image_ref = body.get("image_ref")
                 image_digest = body.get("image_digest")
                 if mode == 'byo_image':
@@ -1499,7 +1812,7 @@ class Handler(BaseHTTPRequestHandler):
                     system_prompt=str(body.get("system_prompt") or ""),
                     source=str(body.get("source") or ""),
                     dependency_profile=str(body.get("dependency_profile") or "stdlib-v1"),
-                    model_connection_id=body.get("model_connection_id"),
+                    model_connection_id=model_connection_id,
                     capabilities=capabilities, image_ref=image_ref,
                     image_digest=image_digest)
                 self.product.audit(user["id"], user["username"], "draft.save",
@@ -1735,6 +2048,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(201, result)
             except CapabilityError as exc:
                 return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/knowledge/([0-9a-f-]+)/reingest$", self.path)
+        if match:
+            try:
+                return self._send(202, self.capabilities.reingest_document(
+                    user["id"], match.group(1)))
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
         match = re.match(r"^/api/knowledge/([0-9a-f-]+)$", self.path)
         if match:
             try:
@@ -1786,6 +2106,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(201, {"bound": True})
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
+
+        if self.path == "/api/model-connections":
+            body = self._body()
+            try:
+                result = model_gateway.create(
+                    self.ledger, user["id"], body.get("name"),
+                    body.get("provider"), body.get("base_url"),
+                    body.get("model"), body.get("api_key"))
+                self.product.audit(user["id"], user["username"],
+                                   "model_connection.create",
+                                   "model:" + result["id"],
+                                   {"provider": result["provider"]})
+                return self._send(201, result)
+            except ModelGatewayError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)/test$", self.path)
+        if match:
+            try:
+                return self._send(200, model_gateway.test(
+                    self.ledger, user["id"], match.group(1)))
+            except ModelGatewayError as exc:
+                return self._send(502, {"error": str(exc)})
 
         if self.path == "/api/agents":
             body = self._body()
@@ -1927,6 +2269,44 @@ class Handler(BaseHTTPRequestHandler):
                 if principal["kind"] == "user" else None)
         if user is None:
             return self._send(403, {"error": "workload credential cannot use this API"})
+        match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                result = model_gateway.delete(
+                    self.ledger, user["id"], match.group(1))
+                self.product.audit(user["id"], user["username"],
+                                   "model_connection.delete",
+                                   "model:" + match.group(1))
+                return self._send(200, result)
+            except ModelGatewayError as exc:
+                return self._send(404, {"error": str(exc)})
+
+        if self.path == "/api/memory":
+            body = self._body()
+            if body.get("id"):
+                try:
+                    deleted = self.capabilities.memory_delete_by_id(
+                        user["id"], str(body["id"]),
+                        expected_revision=body.get("expected_revision"))
+                    return self._send(200, {"deleted": bool(deleted)})
+                except CapabilityError as exc:
+                    return self._send(409, {"error": str(exc)})
+            agent_id = str(body.get("agent_id") or "")
+            scope = str(body.get("scope") or "long_term")
+            key = str(body.get("key") or "")
+            if not agent_id or not key:
+                return self._send(400, {"error": "agent_id and key required"})
+            scope_ctx = {'owner_id': user["id"], 'agent_id': agent_id,
+                         'session_id': body.get("session_id"),
+                         'application_id': body.get("application_id"),
+                         'end_user_id': body.get("end_user_id")}
+            try:
+                deleted = self.capabilities.memory_delete(
+                    scope_ctx, scope, key,
+                    expected_revision=body.get("expected_revision"))
+                return self._send(200, {"deleted": bool(deleted)})
+            except CapabilityError as exc:
+                return self._send(409, {"error": str(exc)})
         match = re.match(r"^/api/(agents|deployments|applications|skills|knowledge)/([0-9a-f-]+)$", self.path)
         if match:
             try:
