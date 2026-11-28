@@ -1,0 +1,427 @@
+{
+  "preservation_branch": "codex/workspace-preserved-20261128",
+  "preservation_commit": "e262468",
+  "release_source": "74ffeb8",
+  "scope": "Selected source, tests, deployment assets and cluster docs; raw output excluded",
+  "files": [
+    {
+      "path": "agentone/ai.py",
+      "state": "different",
+      "sha256": "7af79ed783ec142b8f8807391f7ae39648ed498737b62d6a0b3362dd55a52815",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/api.py",
+      "state": "different",
+      "sha256": "52ca267a2a66bd47355f939d36e6d891fbe878567200280e879507e4fb7b4d4d",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/capabilities.py",
+      "state": "different",
+      "sha256": "d5e6d77c50137c13149532f9c9ef8054452dbd6215f0bf94d096fe43322b0432",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/config.py",
+      "state": "different",
+      "sha256": "62a550f7be0df29e6387523176d0009971533cda9f0d05730753a069b81be9d8",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/guest_bootstrap.py",
+      "state": "different",
+      "sha256": "ba6f4f0f9bb60a0f896a6e538ac94856f4f4a1a0609af19ea33afd233a397795",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/knowledge_index.py",
+      "state": "different",
+      "sha256": "fd803f4f7229f34faaf383e3338f9cfea9d90549b898266e9fc4962cecde0402",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/lease.py",
+      "state": "identical",
+      "sha256": "960b6fc3737bef00de64e340567cb5c8a82d5a55982393b8e0280cb2c0e32090",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "agentone/memory_engine.py",
+      "state": "different",
+      "sha256": "48403169b68df03558085c4b07797cd2081024ece684b2a44665fffc98e7a640",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/memory_index.py",
+      "state": "different",
+      "sha256": "8445908d84936c3cb11eb341b2be217f58842b2772287540979791fd97469566",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/metrics.py",
+      "state": "identical",
+      "sha256": "67ecbbfd46d0a6cd7cf71b01b7521588450907282feb09383564894c0688c1b9",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "agentone/model.py",
+      "state": "different",
+      "sha256": "154dde0ecd3cbd690436dc32bdb10f982d70bae932f09d8c3c61afec118d9637",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/model_gateway.py",
+      "state": "different",
+      "sha256": "3e8a6ec9f4bbfd2196f2ff58f89dca88074a4e0169b45f52949c4954b41cf8b5",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/product.py",
+      "state": "different",
+      "sha256": "71bbf99db3e40c6134615c1c62b5e0b84490528ba8c7bbfc1bff271d8aabb685",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/runtime.py",
+      "state": "identical",
+      "sha256": "8c738855dfb989ed788fa3b2cc7fdcf4931ab75fa62e58fb3cbb613cad96e6b3",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "agentone/web/console/app.js",
+      "state": "different",
+      "sha256": "aac0f5e4a1dfad3d15e4a3d0865dfff582f56bb3d4c4e1cc39d38a622e4f168a",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "agentone/worker.py",
+      "state": "different",
+      "sha256": "c7f59091adf7a2cbc9d30bed0317bd7c36bd725b039bb7842755b5a6f09a6f22",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "deploy/ai/README.md",
+      "state": "absent-in-release-branch",
+      "sha256": "4c3ae6b5668d8d2af382c95c68b25172de411cfffca06ce75f5a98f9e948e327",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/embedder-pvc.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "c337dfcdd0354338135b1323356bb897aa3bcb04722524cba616bf0d7939afc8",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/embedder.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "df2220447e409745ad3f409cdb48d3422431e415edb99c920653f05f3567c1f0",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/namespace.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "c7771fe8e0f81169706229c5d9a588d11f2075bbb8a8e718b273a921f59d7cce",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/networkpolicy.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "b9b79750956b00474538b0b1d20662d1cec4c18ff42faf69d5120594e8d866c7",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/preload-ollama-models.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "eca1ece6aa499e650ebf3dcbbe26361b75f17d83e31da4026114f517321088fd",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/qdrant.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "01e7f1fbea10137e217b1d07549aad9d8e60f124fdbb15439f4cc54f976133e4",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/ai/vllm.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "a75a2a1006e62db612f1d9df8b2398f0fa7ce5c21ab4b3a7fba969013ab59b61",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/phase1/Containerfile",
+      "state": "different",
+      "sha256": "74ad99486009093d4e8d5e89bb70909d1fe01aa6776a4ea617ca8d025deff7ac",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "deploy/phase1/platform.yaml",
+      "state": "identical",
+      "sha256": "2157e096fd53460a4f232d272cf5369acf4caea63d8da6a89af06fb05bb7cb6e",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "deploy/phase1/preview-backend.yaml",
+      "state": "identical",
+      "sha256": "82c5ea1688c394b6cb9f62b5fc300856145dc3bfcc6f62ee36eb1144e999bb71",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "deploy/registry/README.md",
+      "state": "absent-in-release-branch",
+      "sha256": "c2299e6c476de091244c61d4ec3b29721a44d6e588fc3398bae1a842cc3e3e78",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "deploy/registry/registry.yaml",
+      "state": "absent-in-release-branch",
+      "sha256": "a4b2d9028890e0d8e86b40a5ae82d6b65ac09ac3ffc8443abba13628d367fe36",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/AgentOne-产品能力简要对标-2026-11-28.md",
+      "state": "identical",
+      "sha256": "eb404965fa005347aa19b619a2d3a0f37e7d2431dd75f9323ee2da432d1502c9",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/Codex-v42工作区评审-2026-11-25.md",
+      "state": "absent-in-release-branch",
+      "sha256": "98f51939946ea084970575f83c9d6e4c1c1483f69a138927b6ee9feee33be5ff",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/Codex-v42整改复审-2026-11-25.md",
+      "state": "absent-in-release-branch",
+      "sha256": "32836afd7db2d8bf5a4380c9e6e99b277e18e8c03876c4202c62f0870cd4db52",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/Codex-v42评审-整改记录-2026-11-25.md",
+      "state": "identical",
+      "sha256": "6e6007616bcd9a4efb6ac733d40d4eec8336df0fa1d3f6513da5e80121d679da",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/P0-执行面与观测-实施记录-2026-11-24.md",
+      "state": "identical",
+      "sha256": "bf2c8751e225bd9ff6d186bb927f060b686b98385daabf517423df18da1f2bcf",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/README.md",
+      "state": "different",
+      "sha256": "68309e5665817859d432ffbc86783805f8e979af95fb73d7564de8d02a996879",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "docs/cluster/ecm0001-GPU节点-2026-11-26.md",
+      "state": "absent-in-release-branch",
+      "sha256": "c698310cd5519f9cda400309c652da04809f14717d0ba3899884c2d95260b610",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/v41-整体架构评审-2026-11-24.md",
+      "state": "identical",
+      "sha256": "e7176a02df398cd1b977420040baffdcb9b2aaeb51da6fd70a44a40f095f29fe",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v42-Memory架构设计-2026-11-25.md",
+      "state": "identical",
+      "sha256": "688f3c573ba5a8c12711463dfd4c00cbfae7c93689bf47b7f237ee377a0884c5",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v42-RC1预览验收与发布状态-2026-11-27.md",
+      "state": "identical",
+      "sha256": "d525b936badbeb049745fe9d87ac7de4ae14b9726e6541e8fca794ea128890ad",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v42-release-candidate-gates.md",
+      "state": "identical",
+      "sha256": "e689487dc3c32a3edf6e1953363467753bcf2978f729c7934e52000172891a77",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v42d-worker-kill-验收-2026-11-26.md",
+      "state": "identical",
+      "sha256": "70142c4944540b9eec98cab0e639a6145667f04ae432182ba0798b34eae38009",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v43-v46-正式发布-2026-11-28.md",
+      "state": "identical",
+      "sha256": "05a93a11c6c1414c1633224431ce59fbd6d073ec6fcd430938c780f046d62447",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v43-v46-规划评估-2026-11-25.md",
+      "state": "absent-in-release-branch",
+      "sha256": "58c467798090a00a5ed5545c0724c289e0644bd8b3b339a8cbbefa7b61a8dca4",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/v43-v46-闭环交付计划.md",
+      "state": "identical",
+      "sha256": "48adbd76e3eacd21c5f6d44638b907a3cc9bc5aada86e31df2298942d2a38ad5",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v43a-模型网关-实施记录-2026-11-26.md",
+      "state": "absent-in-release-branch",
+      "sha256": "4748650a1de619346ce914ec7cece68eaf20435bfa96dbb2c871cc6f3e7068f3",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/v43a-模型网关与Memory实例.md",
+      "state": "identical",
+      "sha256": "8747bc1bd06c7b5c03275db846299eff240ef8cfb03dea3bdcd2766596258ea8",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "docs/cluster/v43b-v44-tool-contract.md",
+      "state": "absent-in-release-branch",
+      "sha256": "7b358e0dcb6aa10cbc410af3e7bc94998b433524d695bd8fa4bf15b495d4ca45",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/v44-Loop预算与证据-2026-11-26.md",
+      "state": "absent-in-release-branch",
+      "sha256": "4cc00a315d11917752e3252e9a59f66b6d13a354ddd0ad0283a5de85baabfe58",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/v46-应用客户端方案-2026-11-26.md",
+      "state": "absent-in-release-branch",
+      "sha256": "a69769cdc91ca1457f274301aad27b90bc06bfa766e69c5838cbd552ed5d0f8c",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/今日进展与环境变更-2026-11-26.md",
+      "state": "absent-in-release-branch",
+      "sha256": "4266eac7e765455888321d157f781eed8d95e9a93ceb9ca9399beee594672736",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/用户手工验收指南-v35-2026-11-23.md",
+      "state": "different",
+      "sha256": "450c2e552607dc2eebe046f22790f5df48ead6a05a587190da48f6df05c3940b",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "docs/cluster/进度与规划-Codex评审-2026-11-25.md",
+      "state": "absent-in-release-branch",
+      "sha256": "cbda979548d4cf7a3e0cb76e33262cab2c239b4328563aae2b9814d8d44362ac",
+      "decision": "add-historical-asset-or-record"
+    },
+    {
+      "path": "docs/cluster/集群版迭代记录-v1-v46.md",
+      "state": "identical",
+      "sha256": "f6a48e2d5a77a575feb32f8f45533ea3b134c361fff9108020613dad5bedfcd9",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "provider/task_ledger.py",
+      "state": "different",
+      "sha256": "6ae4e18279ccf68e38dc6838df7fa8e39af11d1ef3563a16f7a999b516582213",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "tests/batch_a_worker_recovery.py",
+      "state": "different",
+      "sha256": "662cb1ff1c3ce7184896f74c13a98e3fd4ef7893d8da51638f1e9c090cd2e4a6",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "tests/run-current-tests.sh",
+      "state": "different",
+      "sha256": "6dc4970cbbc223f2c5924a8b15c4e1fa0e2785e0329c1b182018ea5feffeb605",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "tests/test_api_data_scope.py",
+      "state": "different",
+      "sha256": "b555bd849e9ab338aaeb2563bdc4a6130363fdb9c48af85ff08dde831f56fbb8",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "tests/test_cluster_resource_lifecycle.py",
+      "state": "identical",
+      "sha256": "b73359a17f76b1f48f606eddf1c1372f4e9a7fa9dcbc3115d83d11e80d638d1a",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "tests/test_knowledge_index.py",
+      "state": "different",
+      "sha256": "289a70637656f336b3268dde7c38c6c89d3a487bb6ff5f8972c41d8f7cfec6d6",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "tests/test_memory_engine.py",
+      "state": "identical",
+      "sha256": "2a07ec627674d5c061a1efab9482d0e47fce33e431b808796a951f6913629396",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "tests/test_memory_index.py",
+      "state": "identical",
+      "sha256": "29f19f536250ef9af813d45c6c7565ea9c621d7d1a4289e948bb0c19c704f01d",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "tests/test_metrics.py",
+      "state": "identical",
+      "sha256": "5944282ee865e7ce17f1a90f60ed09d4551b577b994c510efe14ca15ff9603fb",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "tests/test_model_gateway.py",
+      "state": "different",
+      "sha256": "01ae9a6c219e94d49114dcb08f197c751ed9744c5efc49b8e011198c882f8c36",
+      "matching_ancestor": null,
+      "decision": "keep-release-version; original-in-preservation-branch"
+    },
+    {
+      "path": "tests/test_phase1_recovery.py",
+      "state": "identical",
+      "sha256": "5c7b8ce01791795c70a67da5f860b44120cc3540b9cc466d6e9cbbead36d0303",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "tests/test_tool_idempotency.py",
+      "state": "identical",
+      "sha256": "56bd35591e820f602d568dc46d801ade94ae5469f94e9a515f0f22d73dc440d5",
+      "decision": "already-in-release-branch"
+    },
+    {
+      "path": "tests/test_v42_concurrency.py",
+      "state": "different",
+      "sha256": "82727cf535a0c4d6772f4acac62d7011fbaa09c8699725785d1db4014165c5d5",
+      "matching_ancestor": "9b58518",
+      "decision": "keep-release-version; original-in-preservation-branch"
+    }
+  ]
+}

@@ -5,11 +5,13 @@
 正式与预览已固定到 `batch-a-v43-v46-release-20261128` 的同一摘要。发布范围、已验收结果和未交付限制见[发布记录](../../docs/cluster/v43-v46-正式发布-2026-11-28.md)。下文旧版本描述保留为历史记录。
 
 `phase1` 为保留的路径名；本目录已承载 Batch A 平台，不表示仅支持 P1。
-当前发布为 `batch-a-v41`，见 [统一发布记录](../../docs/cluster/v41-Tab与生命周期统一部署-2026-11-23.md)。下文 v32 命令是历史流程示例，后续构建必须替换为未发布的新 tag。构建必须显式指定新版本，已部署 tag 不得复用。
+历史 v41 发布见 [统一发布记录](../../docs/cluster/v41-Tab与生命周期统一部署-2026-11-23.md)。下文 v32 命令是历史流程示例，后续构建必须替换为未发布的新 tag。构建必须显式指定新版本，已部署 tag 不得复用。
 本文是人工操作说明，不是可直接整段重跑的自动脚本。基础设施与网络分别见
 `deploy/cluster/README.md` 和 `deploy/phase3/README.md`；不要递归 apply deploy 目录。
 
-## Batch A 部署顺序（2026-11-21）
+安装模板 `platform.yaml` / `preview-backend.yaml` 的平台镜像与 `AGENTONE_AGENT_IMAGE` 已固定到当前验收摘要。它们不是现场完整配置快照；升级按发布记录定向变更并保留现有配置/Secret，不直接整份覆盖。
+
+## Batch A 历史部署顺序（2026-11-21）
 
 Batch A 使用同一镜像承载 api/worker/reconciler，控制台入口改为 `/`（`/legacy` 保留旧任务页）。
 

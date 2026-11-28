@@ -1,0 +1,46 @@
+# One-shot: copy the host's pre-pulled bge-m3 cache into the PVC.
+# Apply only after namespace.yaml and embedder.yaml's PVC exist, and before
+# starting the embedder Deployment. Delete the Pod after it completes.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ollama-model-preload
+  namespace: agentone-ai
+  labels:
+    agentone.io/managed: "true"
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: ebn0001
+  tolerations:
+    - {key: cube.tencent.com/control, operator: Exists, effect: NoSchedule}
+    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+  containers:
+    - name: copy
+      image: docker.m.daocloud.io/library/busybox:1.37.0
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests: {cpu: 100m, memory: 64Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+      command:
+        - sh
+        - -c
+        - |
+          set -e
+          mkdir -p /data/models
+          cp -a /src/models/. /data/models/
+          test -d /data/models/blobs
+          test -d /data/models/manifests
+          echo PRELOAD_DONE
+          sleep 5
+      volumeMounts:
+        - {name: src, mountPath: /src, readOnly: true}
+        - {name: dst, mountPath: /data}
+  volumes:
+    - name: src
+      hostPath:
+        path: /root/ollama-pilot
+        type: Directory
+    - name: dst
+      persistentVolumeClaim:
+        claimName: ollama-models

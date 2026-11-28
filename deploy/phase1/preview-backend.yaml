@@ -1,3 +1,5 @@
+# Platform image pinned to verified release 2026-11-28.
+# Installation template; preserve live ConfigMap/Secret values during targeted upgrades.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -11,7 +13,7 @@ data:
   AGENTONE_DATA_API_URL: http://agentone-preview-api.agentone-system.svc.cluster.local:80
   AGENTONE_WORKLOAD_TOKEN_TTL: "900"
   AGENTONE_CUBE_EGRESS_ALLOW: 172.16.3.11/32
-  AGENTONE_AGENT_IMAGE: agentone/phase1:batch-a-v41
+  AGENTONE_AGENT_IMAGE: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
   AGENTONE_DATA_API_URL_MICROVM: http://172.16.3.11:30091
   AGENTONE_CONTAINER_IMAGE: docker.m.daocloud.io/library/busybox:1.37.0
   AGENTONE_BYO_IMAGE_ALLOW: docker.io/agentone/byo-image-agent:wp3-v2
@@ -59,7 +61,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: api
-        image: agentone/phase1:batch-a-v41
+        image: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
         imagePullPolicy: IfNotPresent
         ports: [{containerPort: 8080}]
         envFrom:
@@ -110,7 +112,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: worker
-        image: agentone/phase1:batch-a-v41
+        image: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "agentone.worker", "worker"]
         envFrom:
@@ -147,7 +149,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: reconciler
-        image: agentone/phase1:batch-a-v41
+        image: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "agentone.worker", "reconciler"]
         envFrom:

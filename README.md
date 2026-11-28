@@ -8,16 +8,17 @@
 
 AgentOne 面向企业与开发者提供 Agent 构建、接入、版本发布和运行管理。支持配置式 Standard Loop 与 BYO；目标包括客户自定义镜像接入，以及模型、工具、知识和记忆治理。
 
-## 当前主线（2026-11-22 仓库基线）
+## 集群主线
 
 当前主线是 **四节点集群版**，不是原单机实验室。Kubernetes 1.32 编排 Container、CubeSandbox microVM 和 KubeVirt VM，持久文件、块和对象存储来自独立 cephadm 管理的 Ceph。
 
-Batch A 已交付主功能闭环；Batch B（客户应用/最终用户隔离、Memory/Skills/Knowledge/固定 MCP、BYO Container/代码/Browser 工具）已在单租户边界内完成；控制台产品化 P0–P3 已部署。当前线上与预览镜像为 `agentone/phase1:batch-a-v41`（Tab 与生命周期管理统一发布，见 [v41 发布记录](docs/cluster/v41-Tab与生命周期统一部署-2026-11-23.md)）。本仓库是源码/部署基线，不能仅凭文档宣称工作区与线上镜像逐字节一致。
+Batch A/B 与控制台已在既定边界内交付；后续模型网关、Memory 实例、Loop 预算、应用客户端等已验证能力于 2026-11-28 正式发布。原规划仍有缺口，见[发布记录](docs/cluster/v43-v46-正式发布-2026-11-28.md)及[闭环交付计划](docs/cluster/v43-v46-闭环交付计划.md)。
 
-- 产品和范围依据：[产品目标与功能基线](docs/cluster/AgentOne-产品目标与功能基线.md)。
-- 当前状态：[Batch B 实施报告](docs/cluster/BatchB-实施报告.md)、[控制台产品化计划](docs/cluster/控制台产品化-设计与实施计划-2026-11-21.md)、[Batch A 验收报告](docs/cluster/BatchA-验收报告.md)。
-- 内网试用入口：<http://172.16.3.14:30088/>，备用 <http://172.16.3.15:30088/>；`.11` NodePort 偶发超时仍需定位。令牌从节点 root 私有文件领取，不写入仓库。
-- 后续方向：v32 用户验收、隔离预览的 Memory/向量能力（Mem0/Qdrant/BGE-M3）、性能基线与 warm pool 实验。公共云 IAM/计费/多区域/服务目录尚未实现。
+- 开发分支：`codex/agentone-v43a-gateway-memory`；名称沿用，但内容已覆盖当前 v43–v46 发布。
+- 仓库：[alexdiudiu/agentone](https://github.com/alexdiudiu/agentone)；本地归并与历史保留规则见[工作区归并记录](docs/cluster/仓库归并与后续开发入口-2026-11-28.md)。
+- 产品依据：[产品目标与功能基线](docs/cluster/AgentOne-产品目标与功能基线.md)。
+- 正式入口：<http://172.16.3.16:30088/>；预览入口：<http://172.16.3.16:30091/>。令牌由节点私有文件领取。
+- 构建源码：`74ffeb8`；当前 Git 可另含部署资产与文档整理，不能把最新 Git 提交直接标作已发布镜像来源。
 
 当前仅适合受控内部试用：单实例 PostgreSQL；单租户起点；无完整多租户 IAM/SSO、计费、多区域或 HA/DR/SLO 承诺。microVM 为 proxy-only，不承诺 VPC 二层或 guest 本地 DNS；VM 根盘为临时 containerDisk。网络安全遗留、模型 Key 轮换和产品层故障恢复演练的关闭状态须以实际证据为准。
 

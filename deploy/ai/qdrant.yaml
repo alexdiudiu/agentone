@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qdrant-data
+  namespace: agentone-ai
+  labels:
+    agentone.io/managed: "true"
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ceph-rbd
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-qdrant
+  namespace: agentone-ai
+  labels:
+    app: agentone-qdrant
+    agentone.io/managed: "true"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agentone-qdrant
+  template:
+    metadata:
+      labels:
+        app: agentone-qdrant
+        agentone.io/managed: "true"
+    spec:
+      tolerations:
+        - {key: cube.tencent.com/control, operator: Exists, effect: NoSchedule}
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      containers:
+        - name: qdrant
+          image: docker.m.daocloud.io/qdrant/qdrant:v1.12.4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 6333}
+            - {name: grpc, containerPort: 6334}
+          volumeMounts:
+            - {name: data, mountPath: /qdrant/storage}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 6333}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: 6333}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "1", memory: 2Gi}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: qdrant-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentone-qdrant
+  namespace: agentone-ai
+  labels:
+    agentone.io/managed: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app: agentone-qdrant
+  ports:
+    - {name: http, port: 6333, targetPort: 6333}
+    - {name: grpc, port: 6334, targetPort: 6334}
