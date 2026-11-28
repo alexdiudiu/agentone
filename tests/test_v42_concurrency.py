@@ -161,6 +161,22 @@ class V42ConcurrencyTests(unittest.TestCase):
         self.assertEqual(row["state"], "RUNNING")
         self.assertEqual(row["owner"], "w1")
 
+    def test_expired_configured_deadline_rejects_success_and_artifacts_before_monitor(self):
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        with self.db._tx() as con:
+            con.run("""UPDATE ledger_jobs SET payload=payload || '{"hard_deadline_at":1}'::jsonb
+                        WHERE id=:j""", j=job_id)
+        turn = product.get_turn("t1")
+        self.assertFalse(product.complete_turn(
+            turn, [("late.txt", b"late", "u1/s1/late.txt")], "late", {}, None))
+        self.assertEqual(product.get_turn("t1")["state"], "RUNNING")
+        self.assertEqual(product.list_files("u1", "s1"), [])
+        self.assertTrue(worker._close_runtime_turn(
+            self.db, None, job_id, None, "w1", fence, "t1",
+            error="configured Loop deadline exceeded", adopted=False))
+        self.assertEqual(product.get_turn("t1")["state"], "FAILED")
+
     def test_timeout_winner_does_not_publish_staged_artifacts(self):
         job_id, fence = self._running_job()
         product = ProductStore(self.db)
