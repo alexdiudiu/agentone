@@ -289,6 +289,26 @@ class V42ConcurrencyTests(unittest.TestCase):
                 "SELECT event FROM ledger_events WHERE job_id=:j", j=job_id)]
         self.assertEqual(events.count("effect_reopened"), 1)
 
+    def test_session_sources_only_exposes_still_visible_retrieved_versions(self):
+        job_id, _ = self._running_job()
+        caps = capabilities.CapabilityStore(self.db)
+        visible = caps.create_document("u1", "Visible fixture", "Visible content")
+        private = caps.create_document("u1", "Private fixture", "Private content",
+                                       application_id="different-app")
+        product = ProductStore(self.db)
+        product.record_execution_event(job_id, "knowledge_sources", {"sources": [
+            {"version_id": visible["version_id"], "paragraph": 1},
+            {"version_id": visible["version_id"], "paragraph": 1},
+            {"version_id": private["version_id"], "paragraph": 0}]})
+        self.assertEqual(product.session_sources("u1", "s1"), {})
+        product.finish_turn("t1", "SUCCEEDED")
+        self.assertEqual(product.session_sources("u1", "s1"),
+                         {"t1": [{"title": "Visible fixture", "version": 1, "paragraph": 2}]})
+        self.assertEqual(product.session_sources("other", "s1"), {})
+        from agentone.lifecycle import LifecycleStore
+        LifecycleStore(self.db).transition("u1", "knowledge", visible["id"], "offline", "u1")
+        self.assertEqual(product.session_sources("u1", "s1"), {})
+
     def test_knowledge_versions_route_to_distinct_embedding_spaces(self):
         from agentone import model_gateway
         caps = capabilities.CapabilityStore(self.db)
