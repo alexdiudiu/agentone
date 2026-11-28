@@ -107,6 +107,19 @@ class EmbeddingProbeTests(unittest.TestCase):
                 model_gateway._probe_embedding(dict(connection, embedding_dimensions=3))
         self.assertTrue(opener.requests[0].full_url.endswith("/api/embed"))
 
+    def test_openai_embedding_batch_is_aligned_by_index(self):
+        connection = {"provider": "openai", "base_url": "https://embedding.example.test",
+                      "model": "fixture", "api_key": "", "embedding_dimensions": 2}
+        rows = [{"index": 1, "embedding": [1.0, 0.0]},
+                {"index": 0, "embedding": [0.0, 1.0]}]
+        with mock.patch.object(model, "_opener", return_value=FakeOpener({"data": rows})):
+            self.assertEqual(model_gateway.embed(connection, ["first", "second"]),
+                             [[0.0, 1.0], [1.0, 0.0]])
+        rows[1]["index"] = 1
+        with mock.patch.object(model, "_opener", return_value=FakeOpener({"data": rows})):
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, "indices"):
+                model_gateway.embed(connection, ["first", "second"])
+
 
 class ProviderAdapterTests(unittest.TestCase):
     def test_openai_response_is_normalized(self):
