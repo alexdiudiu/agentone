@@ -154,6 +154,13 @@ class LifecycleStore:
                 con.run(f"UPDATE {table} SET content='' WHERE id=:i", i=resource_id)
                 versions, fk = ('skill_versions','skill_id') if kind == 'skills' else ('knowledge_versions','document_id')
                 con.run(f"UPDATE {versions} SET state='DELETED',content='' WHERE {fk}=:i", i=resource_id)
+                if kind == 'knowledge':
+                    self.ledger.enqueue(
+                        'knowledge_ingest',
+                        {'kind': 'knowledge_ingest', 'action': 'delete_document',
+                         'owner_id': owner, 'document_id': resource_id},
+                        idempotency_key='kb-delete:' + resource_id,
+                        tenant=owner, connection=con)
             # Audit and transition commit together.
             con.run("""INSERT INTO audit_events(id,owner_id,actor,action,resource,detail)
                 VALUES(:i,:o,:actor,:action,:resource,(:detail)::jsonb)""",

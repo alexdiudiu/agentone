@@ -116,6 +116,11 @@ class CapabilityTests(unittest.TestCase):
         ProductStore(self.db).init()
         LifecycleStore(self.db).transition(self.owner, 'knowledge', private['id'], 'offline', self.owner)
         self.assertTrue(self.caps.delete_document(self.owner, private["id"]))
+        with self.db._tx() as con:
+            jobs = con.run(
+                "SELECT kind,state FROM ledger_jobs WHERE tenant=:owner AND idempotency_key=:key",
+                owner=self.owner, key="kb-delete:" + private["id"])
+        self.assertEqual([tuple(job) for job in jobs], [("knowledge_ingest", "QUEUED")])
         self.assertEqual(self.caps.search_knowledge(
             self.owner, caps["knowledge_version_ids"], "private",
             self.app, "alice"), [])

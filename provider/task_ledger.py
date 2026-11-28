@@ -246,10 +246,10 @@ class Ledger:
 
     # ------------------------------------------------------------------- queue
     def enqueue(self, kind, payload=None, idempotency_key=None, tenant="default",
-                request_hash=None):
+                request_hash=None, *, connection=None):
         payload_json = _canonical(payload)
         request_hash = request_hash or _hash(payload_json)
-        with self._tx() as con:
+        with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             rows = con.run(
                 """INSERT INTO ledger_jobs(id,tenant,kind,payload,request_hash,state,idempotency_key)
                    VALUES(:id,:t,:kind,(:payload)::jsonb,:hash,'QUEUED',:idem)

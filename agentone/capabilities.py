@@ -356,17 +356,10 @@ class CapabilityStore:
                     'binding_state': r[7]}
 
     # ---------------------------------------------------------- knowledge
-    def _enqueue_knowledge_ingest(self, owner, version_id=None,
-                                  document_id=None, action='upsert',
-                                  force=False):
-        payload = {'kind': 'knowledge_ingest', 'action': action,
-                   'owner_id': owner}
-        if version_id:
-            payload['version_id'] = version_id
-            key = 'kb-ingest:%s' % version_id
-        else:
-            payload['document_id'] = document_id
-            key = 'kb-delete:%s' % document_id
+    def _enqueue_knowledge_ingest(self, owner, version_id, force=False):
+        payload = {'kind': 'knowledge_ingest', 'action': 'upsert',
+                   'owner_id': owner, 'version_id': version_id}
+        key = 'kb-ingest:%s' % version_id
         if force:
             key += ':attempt:' + _id()
         try:
@@ -467,8 +460,6 @@ class CapabilityStore:
             LifecycleStore(self.ledger).transition(owner, 'knowledge', document_id, 'delete', owner)
         except LifecycleError as exc:
             raise CapabilityError(str(exc)) from exc
-        self._enqueue_knowledge_ingest(owner, document_id=document_id,
-                                       action='delete_document')
         return True
 
     def list_knowledge_versions(self, owner, document_id):
