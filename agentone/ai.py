@@ -61,21 +61,21 @@ def embed(texts):
     return vectors
 
 
-def ensure_collection(name=None):
+def ensure_collection(name=None, dimensions=None):
     name = name or config.MEMORY_COLLECTION
     url = "%s/collections/%s" % (config.QDRANT_URL.rstrip("/"), name)
     try:
         _request("PUT", url, {
-            "vectors": {"size": config.MEMORY_EMBED_DIM, "distance": "Cosine"}})
+            "vectors": {"size": dimensions or config.MEMORY_EMBED_DIM, "distance": "Cosine"}})
     except AiError as exc:
         if exc.status != 409:
             raise
     return name
 
 
-def upsert(points, name=None):
+def upsert(points, name=None, dimensions=None):
     """points: [{"id", "vector", "payload"}]"""
-    name = ensure_collection(name)
+    name = ensure_collection(name, dimensions)
     url = "%s/collections/%s/points?wait=true" % (
         config.QDRANT_URL.rstrip("/"), name)
     return _request("PUT", url, {"points": list(points)})

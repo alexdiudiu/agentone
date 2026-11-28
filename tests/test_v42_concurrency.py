@@ -289,6 +289,51 @@ class V42ConcurrencyTests(unittest.TestCase):
                 "SELECT event FROM ledger_events WHERE job_id=:j", j=job_id)]
         self.assertEqual(events.count("effect_reopened"), 1)
 
+    def test_knowledge_versions_route_to_distinct_embedding_spaces(self):
+        from agentone import model_gateway
+        caps = capabilities.CapabilityStore(self.db)
+        connection_id = model_gateway.create(
+            self.db, "u1", "other encoder", "ollama", model_gateway.OLLAMA_ORIGIN,
+            "sample-embedding", None, model_kind="embedding", embedding_dimensions=2)["id"]
+        try:
+            document = caps.create_document("u1", "Vector fixture", "legacy text")
+            legacy = document["version_id"]
+            version = caps.update_document("u1", document["id"], "replacement text", 1,
+                                           embedding_connection_id=connection_id)["version_id"]
+            self.assertEqual(
+                [row["embedding_connection_id"] for row in caps.list_knowledge_versions("u1", document["id"])],
+                [connection_id, None])
+            with self.assertRaises(model_gateway.ModelConnectionInUse):
+                model_gateway.delete(self.db, "u1", connection_id)
+            with self.assertRaises(model_gateway.ModelGatewayError):
+                model_gateway.update(self.db, "u1", connection_id, model="other")
+            with self.assertRaises(capabilities.CapabilityError):
+                caps.create_document("foreign", "Invalid", "Private text",
+                                     embedding_connection_id=connection_id)
+
+            points = {}
+            def upsert(batch, name=None, dimensions=None):
+                self.assertTrue(all(len(point["vector"]) == dimensions for point in batch))
+                points[name] = list(batch)
+            def search(vector, name=None, **kwargs):
+                self.assertEqual(len(vector), len(points[name][0]["vector"]))
+                return {"result": [{"id": point["id"], "score": 0.9} for point in points[name]]}
+
+            with mock.patch.object(knowledge_index.ai, "upsert", side_effect=upsert), \
+                 mock.patch.object(knowledge_index.ai, "search", side_effect=search), \
+                 mock.patch.object(knowledge_index.ai, "embed", return_value=[[0.0] * 1024]), \
+                 mock.patch.object(model_gateway, "embed", return_value=[[0.0, 1.0]]) as external:
+                for vid in (legacy, version):
+                    self.assertEqual(knowledge_index.ingest(self.db, "u1", vid)["state"], "READY")
+                hits = knowledge_index.search(self.db, "u1", [legacy, version], "fixture")
+                self.assertEqual({hit["version_id"] for hit in hits}, {legacy, version})
+                self.assertEqual(len(points), 2)
+                self.assertEqual([call.args[1] for call in external.call_args_list],
+                                 [["replacement text"], ["fixture"]])
+        finally:
+            with self.db._tx() as con:
+                con.run("DELETE FROM model_connections WHERE id=:i", i=connection_id)
+
     def test_late_knowledge_attempt_cannot_replace_published_chunks(self):
         document = capabilities.CapabilityStore(self.db).create_document(
             "u1", "Promoted document", "Useful text")
@@ -297,7 +342,7 @@ class V42ConcurrencyTests(unittest.TestCase):
         live_points = set()
         newer_status = []
 
-        def upsert(points, name=None):
+        def upsert(points, name=None, dimensions=None):
             ids = {point["id"] for point in points}
             attempted.append(ids)
             if len(attempted) == 1:

@@ -22,6 +22,7 @@ MAX_MEMORY_KEYS = 32
 MAX_MEMORY_VALUE = 32768
 MAX_SKILL_BINDINGS = 3
 MAX_KNOWLEDGE_BINDINGS = 4
+_KEEP_EMBEDDING = object()
 MAX_MCP_CALLS_PER_TURN = 8
 LOOP_LIMITS = {
     'max_steps': (6, 12),
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS knowledge_versions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(document_id, seq)
 );
+ALTER TABLE knowledge_versions ADD COLUMN IF NOT EXISTS embedding_connection_id TEXT;
 CREATE TABLE IF NOT EXISTS knowledge_ingestions (
   id TEXT PRIMARY KEY,
   version_id TEXT NOT NULL UNIQUE,
@@ -374,8 +376,18 @@ class CapabilityStore:
             # Ingestion is repairable; the source text is already in PG.
             return None
 
+    @staticmethod
+    def _check_knowledge_embedding(con, owner, connection_id):
+        if connection_id is None:
+            return
+        if not isinstance(connection_id, str) or not con.run(
+                """SELECT id FROM model_connections WHERE id=:i AND owner_id=:o
+                    AND model_kind='embedding' AND state='ACTIVE' FOR SHARE""",
+                i=connection_id, o=owner):
+            raise CapabilityError('active Embedding connection required')
+
     def create_document(self, owner, title, content, application_id=None,
-                        end_user_id=None):
+                        end_user_id=None, embedding_connection_id=None):
         title = str(title or '').strip()
         if not title or len(title.encode()) > 160:
             raise CapabilityError('document title required (<=160 bytes)')
@@ -386,6 +398,10 @@ class CapabilityStore:
         if end_user_id and not application_id:
             raise CapabilityError('private knowledge requires an application')
         with self.ledger._tx() as con:
+            if embedding_connection_id is not None:
+                from .lifecycle import lock_owner
+                lock_owner(con, owner)
+                self._check_knowledge_embedding(con, owner, embedding_connection_id)
             did, vid = _id(), _id()
             con.run("""INSERT INTO knowledge_documents(id,owner_id,application_id,
                        end_user_id,title,content)
@@ -393,8 +409,8 @@ class CapabilityStore:
                     i=did, o=owner, a=application_id, u=end_user_id,
                     t=title, c=content)
             con.run("""INSERT INTO knowledge_versions(id,document_id,seq,content,
-                       content_sha256) VALUES(:v,:d,1,:c,:h)""",
-                    v=vid, d=did, c=content, h=_sha(content))
+                       content_sha256,embedding_connection_id) VALUES(:v,:d,1,:c,:h,:e)""",
+                    v=vid, d=did, c=content, h=_sha(content), e=embedding_connection_id)
             result = {'id': did, 'version_id': vid, 'title': title, 'seq': 1}
         self._enqueue_knowledge_ingest(owner, version_id=vid)
         return result
@@ -409,7 +425,8 @@ class CapabilityStore:
                      'end_user_id': r[3], 'revision': r[4], 'state': r[5],
                      'updated_at': r[6]} for r in rows]
 
-    def update_document(self, owner, document_id, content, expected_revision):
+    def update_document(self, owner, document_id, content, expected_revision,
+                        embedding_connection_id=_KEEP_EMBEDDING):
         if not isinstance(content, str) or not content.strip():
             raise CapabilityError('document content required')
         if len(content.encode()) > 200000:
@@ -427,12 +444,18 @@ class CapabilityStore:
                 raise CapabilityError('document revision conflict or not found')
             seq = con.run("""SELECT COALESCE(MAX(seq),0)+1 FROM knowledge_versions
                              WHERE document_id=:d""", d=document_id)[0][0]
+            if embedding_connection_id is _KEEP_EMBEDDING:
+                previous = con.run(
+                    """SELECT embedding_connection_id FROM knowledge_versions
+                        WHERE document_id=:d ORDER BY seq DESC LIMIT 1""", d=document_id)
+                embedding_connection_id = previous[0][0] if previous else None
+            self._check_knowledge_embedding(con, owner, embedding_connection_id)
             if int(seq) > 32:
                 raise CapabilityError('knowledge version quota exceeded')
             vid = _id()
             con.run("""INSERT INTO knowledge_versions(id,document_id,seq,content,
-                       content_sha256) VALUES(:v,:d,:n,:c,:h)""",
-                    v=vid, d=document_id, n=seq, c=content, h=_sha(content))
+                       content_sha256,embedding_connection_id) VALUES(:v,:d,:n,:c,:h,:e)""",
+                    v=vid, d=document_id, n=seq, c=content, h=_sha(content), e=embedding_connection_id)
             result = {'id': document_id, 'version_id': vid,
                       'revision': rows[0][0], 'seq': seq}
         self._enqueue_knowledge_ingest(owner, version_id=vid)
@@ -450,13 +473,13 @@ class CapabilityStore:
 
     def list_knowledge_versions(self, owner, document_id):
         with self.ledger._tx() as con:
-            rows = con.run("""SELECT v.id,v.seq,v.content_sha256,v.state,v.created_at
+            rows = con.run("""SELECT v.id,v.seq,v.content_sha256,v.state,v.created_at,v.embedding_connection_id
                               FROM knowledge_versions v
                               JOIN knowledge_documents d ON d.id=v.document_id
                               WHERE v.document_id=:d AND d.owner_id=:o
                               ORDER BY v.seq DESC""", d=document_id, o=owner)
             return [{'id': r[0], 'seq': r[1], 'content_sha256': r[2],
-                     'state': r[3], 'created_at': r[4]} for r in rows]
+                     'state': r[3], 'created_at': r[4], 'embedding_connection_id': r[5]} for r in rows]
 
     def knowledge_status(self, owner, document_id):
         from . import knowledge_index

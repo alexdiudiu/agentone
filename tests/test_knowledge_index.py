@@ -19,7 +19,7 @@ class FakeLedger:
 
     def run(self, sql, **params):
         if "knowledge_ingestions" in sql and "state='READY'" in sql:
-            return [(v,) for v in self.ready]
+            return [(v, None) if "embedding_connection_id" in sql else (v,) for v in self.ready]
         return []
 
 

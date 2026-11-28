@@ -9,7 +9,7 @@ import hashlib
 import logging
 import uuid
 
-from . import ai, config
+from . import ai, config, model_gateway
 from .lease import LeaseLost, check
 
 log = logging.getLogger("agentone.knowledge_index")
@@ -56,6 +56,21 @@ def chunk_text(content, size=CHUNK_CHARS, overlap=CHUNK_OVERLAP,
     return chunks[:limit]
 
 
+def _collection(connection_id):
+    return ("agentone_knowledge_" + uuid.UUID(connection_id).hex
+            if connection_id else config.KNOWLEDGE_COLLECTION)
+
+
+def _embedding_space(ledger, owner, connection_id):
+    if connection_id is None:
+        return ai.embed, "bge-m3", config.MEMORY_EMBED_DIM
+    connection = model_gateway.get(ledger, owner, connection_id, with_secret=True)
+    if not connection or connection["model_kind"] != "embedding":
+        raise model_gateway.ModelGatewayError("knowledge embedding connection unavailable")
+    return (lambda texts: model_gateway.embed(connection, texts),
+            connection["model"], connection["embedding_dimensions"])
+
+
 def _status(ledger, version_id, state, stage=None, error=None, connection=None, **extra):
     with (nullcontext(connection) if connection is not None else ledger._tx()) as con:
         con.run(
@@ -69,13 +84,16 @@ def _status(ledger, version_id, state, stage=None, error=None, connection=None, 
                    error=EXCLUDED.error,
                    chunk_count=COALESCE(EXCLUDED.chunk_count,
                                         knowledge_ingestions.chunk_count),
+                   embedding_model=EXCLUDED.embedding_model,
+                   embedding_dim=EXCLUDED.embedding_dim, collection=EXCLUDED.collection,
                    truncated=EXCLUDED.truncated,
                    omitted_chunks=EXCLUDED.omitted_chunks,
                    updated_at=now()""",
             i="ing_" + version_id, v=version_id, s=state, st=stage,
             e=None if error is None else str(error)[:1000],
-            n=extra.get("chunk_count"), m="bge-m3",
-            d=config.MEMORY_EMBED_DIM, c=config.KNOWLEDGE_COLLECTION,
+            n=extra.get("chunk_count"), m=extra.get("embedding_model", "bge-m3"),
+            d=extra.get("embedding_dim", config.MEMORY_EMBED_DIM),
+            c=extra.get("collection", config.KNOWLEDGE_COLLECTION),
             tr=bool(extra.get("truncated")),
             om=extra.get("omitted_chunks"))
 
@@ -106,7 +124,7 @@ def _load_version(ledger, owner, version_id):
         rows = con.run(
             """SELECT v.id,v.document_id,d.title,v.seq,v.content,
                       v.content_sha256,v.state,d.application_id,d.end_user_id,
-                      d.state
+                      d.state,v.embedding_connection_id
                  FROM knowledge_versions v
                  JOIN knowledge_documents d ON d.id=v.document_id
                 WHERE v.id=:v AND d.owner_id=:o""",
@@ -117,14 +135,14 @@ def _load_version(ledger, owner, version_id):
         return {"id": r[0], "document_id": r[1], "title": r[2], "seq": r[3],
                 "content": r[4], "sha256": r[5], "state": r[6],
                 "application_id": r[7], "end_user_id": r[8],
-                "doc_state": r[9]}
+                "doc_state": r[9], "embedding_connection_id": r[10]}
 
 
-def _delete_vectors(ids):
+def _delete_vectors(ids, collection):
     if not ids:
         return
     try:
-        ai.delete(ids, name=config.KNOWLEDGE_COLLECTION)
+        ai.delete(ids, name=collection)
     except ai.AiError as exc:
         if exc.status != 404:
             log.warning("could not remove obsolete knowledge vectors: %s", exc)
@@ -157,7 +175,10 @@ def ingest(ledger, owner, version_id, guard=None):
     if attempt is None:
         return {"state": "DELETED"}
     ids = []
+    connection_id = version["embedding_connection_id"]
+    collection = _collection(connection_id)
     try:
+        embed, embedding_model, dimensions = _embedding_space(ledger, owner, connection_id)
         all_chunks = chunk_text(version["content"], limit=1000000)
         chunks = all_chunks[:MAX_CHUNKS]
         if not chunks:
@@ -166,7 +187,7 @@ def ingest(ledger, owner, version_id, guard=None):
         vectors = []
         for start in range(0, len(chunks), 16):
             check(guard)
-            vectors.extend(ai.embed(chunks[start:start + 16]))
+            vectors.extend(embed(chunks[start:start + 16]))
         ids = [str(uuid.uuid4()) for _ in chunks]
         points = [{"id": cid, "vector": vec, "payload": {
             "kind": "knowledge", "owner_id": owner,
@@ -176,7 +197,7 @@ def ingest(ledger, owner, version_id, guard=None):
             "chunk_id": cid, "seq": seq, "title": version["title"], "sha256": _sha(text),
         }} for seq, (cid, vec, text) in enumerate(zip(ids, vectors, chunks))]
         check(guard)
-        ai.upsert(points, name=config.KNOWLEDGE_COLLECTION)
+        ai.upsert(points, name=collection, dimensions=dimensions)
 
         retired = None
         with ledger._tx() as con:
@@ -194,16 +215,18 @@ def ingest(ledger, owner, version_id, guard=None):
                         i=cid, v=version_id, n=seq, t=text, h=_sha(text), s=offset, e=end)
                     offset = end + 1
                 _status(ledger, version_id, "READY", "index", connection=con,
-                        chunk_count=len(chunks), truncated=bool(omitted), omitted_chunks=omitted)
+                        chunk_count=len(chunks), truncated=bool(omitted), omitted_chunks=omitted,
+                        embedding_model=embedding_model, embedding_dim=dimensions,
+                        collection=collection)
         if retired is None:
-            _delete_vectors(ids)
+            _delete_vectors(ids, collection)
             return {"state": "SUPERSEDED"}
-        _delete_vectors(retired)
+        _delete_vectors(retired, collection)
         return {"state": "READY", "chunks": len(chunks),
                 "truncated": bool(omitted), "omitted_chunks": omitted}
     except LeaseLost:
         # No publish transaction committed on this path. IDs belong to this attempt.
-        _delete_vectors(ids)
+        _delete_vectors(ids, collection)
         raise
     except Exception as exc:
         log.exception("knowledge ingestion failed for %s", version_id)
@@ -223,18 +246,20 @@ def ingest(ledger, owner, version_id, guard=None):
 def delete_document(ledger, owner, document_id, guard=None):
     with ledger._tx() as con:
         check(guard, con)
-        versions = [r[0] for r in con.run(
-            """SELECT v.id FROM knowledge_versions v
+        versions = con.run(
+            """SELECT v.id,v.embedding_connection_id FROM knowledge_versions v
                 JOIN knowledge_documents d ON d.id=v.document_id
                WHERE d.id=:d AND d.owner_id=:o AND d.state='DELETED'""",
-            d=document_id, o=owner)]
-        retired = []
-        for version_id in versions:
-            retired.extend(r[0] for r in con.run(
+            d=document_id, o=owner)
+        retired = {}
+        for version_id, connection_id in versions:
+            collection = _collection(connection_id)
+            retired.setdefault(collection, []).extend(r[0] for r in con.run(
                 "DELETE FROM knowledge_chunks WHERE version_id=:v RETURNING id", v=version_id))
             con.run("UPDATE knowledge_ingestions SET state='DELETED', "
                     "updated_at=now() WHERE version_id=:v", v=version_id)
-    _delete_vectors(retired)
+    for collection, ids in retired.items():
+        _delete_vectors(ids, collection)
     return {"deleted_versions": len(versions)}
 
 
@@ -257,20 +282,41 @@ def _ready_versions(ledger, owner, version_ids):
 def search(ledger, owner, version_ids, query, application_id=None,
            end_user_id=None, top_k=12):
     """Vector search; returns None when unavailable so caller falls back."""
-    ready = _ready_versions(ledger, owner, version_ids)
-    if not ready:
+    if not version_ids:
+        return None
+    with ledger._tx() as con:
+        rows = con.run(
+            """SELECT v.id,v.embedding_connection_id
+                 FROM knowledge_ingestions i JOIN knowledge_versions v ON i.version_id=v.id
+                 JOIN knowledge_documents d ON d.id=v.document_id
+                WHERE i.owner_id=:o AND d.owner_id=:o AND i.state='READY'
+                  AND v.id=ANY(:ids) AND v.state='ACTIVE' AND d.state!='DELETED'
+                  AND d.application_id IS NOT DISTINCT FROM :a::text
+                  AND (d.end_user_id IS NULL OR d.end_user_id=:u::text)
+                ORDER BY v.id""",
+            o=owner, ids=list(version_ids), a=application_id, u=end_user_id if application_id else None)
+    spaces = {}
+    for version_id, connection_id in rows:
+        spaces.setdefault(connection_id, []).append(version_id)
+    if not spaces:
         return None
     try:
-        vector = ai.embed([str(query)])[0]
-        result = ai.search(
-            vector,
-            query_filter={"must": [
-                {"key": "kind", "match": {"value": "knowledge"}},
-                {"key": "owner_id", "match": {"value": owner}},
-                {"key": "version_id", "match": {"any": list(ready)}},
-            ]},
-            limit=top_k, name=config.KNOWLEDGE_COLLECTION)
-        hits = result.get("result") or []
+        groups = []
+        for connection_id, versions in spaces.items():
+            embed, _, _ = _embedding_space(ledger, owner, connection_id)
+            vector = embed([str(query)])[0]
+            result = ai.search(
+                vector,
+                query_filter={"must": [
+                    {"key": "kind", "match": {"value": "knowledge"}},
+                    {"key": "owner_id", "match": {"value": owner}},
+                    {"key": "version_id", "match": {"any": versions}},
+                ]},
+                limit=top_k, name=_collection(connection_id))
+            groups.append(result.get("result") or [])
+        # Scores from different encoders are not comparable. Interleave ranks.
+        from itertools import zip_longest
+        hits = [hit for rank in zip_longest(*groups) for hit in rank if hit is not None]
         if not hits:
             return []
         chunk_ids = [h.get("id") for h in hits]

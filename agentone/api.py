@@ -2265,7 +2265,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.capabilities.create_document(
                     user["id"], body.get("title"), str(body.get("content") or ""),
                     application_id=body.get("application_id"),
-                    end_user_id=body.get("end_user_id"))
+                    end_user_id=body.get("end_user_id"),
+                    embedding_connection_id=body.get("embedding_connection_id"))
                 self.product.audit(user["id"], user["username"], "knowledge.create",
                                    "knowledge:" + result["id"])
                 return self._send(201, result)
@@ -2284,7 +2285,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 result = self.capabilities.update_document(
                     user["id"], match.group(1), str(body.get("content") or ""),
-                    int(body.get("expected_revision") or 0))
+                    int(body.get("expected_revision") or 0),
+                    **({"embedding_connection_id": body["embedding_connection_id"]}
+                       if "embedding_connection_id" in body else {}))
                 return self._send(200, result)
             except CapabilityError as exc:
                 return self._send(409, {"error": str(exc)})

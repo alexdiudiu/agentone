@@ -189,7 +189,8 @@ def update(ledger, owner, connection_id, **fields):
     if not sets:
         raise ModelGatewayError("no changes")
     with ledger._tx() as con:
-        if fields.get('state') != 'DISABLED':
+        definition = {'provider', 'base_url', 'model'} & fields.keys()
+        if fields.get('state') != 'DISABLED' or definition:
             current = con.run(
                 """SELECT provider,base_url,secret_ciphertext,model_kind
                    FROM model_connections
@@ -198,6 +199,8 @@ def update(ledger, owner, connection_id, **fields):
             if not current:
                 raise ModelGatewayError("connection not found")
             provider, base_url, secret, kind = current[0]
+            if kind == 'embedding' and definition:
+                raise ModelGatewayError('create a new connection to change an embedding model definition')
             _validate_connection(kind, params.get('p', provider),
                            _validate_url(params.get('b', base_url)),
                            bool(params.get('c', secret)))
@@ -219,6 +222,12 @@ def delete(ledger, owner, connection_id):
             i=connection_id, o=owner)
         if not rows:
             raise ModelGatewayError('connection not found')
+        kind = con.run("SELECT model_kind FROM model_connections WHERE id=:i", i=connection_id)[0][0]
+        if kind == "embedding" and con.run(
+                """SELECT 1 FROM knowledge_versions v JOIN knowledge_documents d ON d.id=v.document_id
+                    WHERE d.owner_id=:o AND d.state!='DELETED' AND v.state='ACTIVE'
+                      AND v.embedding_connection_id=:i LIMIT 1""", i=connection_id, o=owner):
+            raise ModelConnectionInUse('Embedding 连接仍被知识版本引用，请先清理其引用。')
         references = con.run(
             """SELECT
                  (SELECT count(*) FROM memory_instances
@@ -246,10 +255,10 @@ def resolve(ledger, owner, connection_id):
     return connection if connection and connection["model_kind"] == "chat" else None
 
 
-def _probe_embedding(connection):
+def embed(connection, texts):
     ollama = connection["provider"] == "ollama"
     uri = "/api/embed" if ollama else "/v1/embeddings"
-    payload = {"model": connection["model"], "input": ["AgentOne embedding test"]}
+    payload = {"model": connection["model"], "input": list(texts)}
     headers = {"Content-Type": "application/json"}
     if connection["api_key"]:
         headers["Authorization"] = "Bearer " + connection["api_key"]
@@ -259,18 +268,33 @@ def _probe_embedding(connection):
         with model._opener(registered=True).open(
             request, timeout=config.MODEL_CONNECT_TIMEOUT_SECONDS
         ) as response:
-            data = json.loads(response.read(524288))
-        vectors = data["embeddings"] if ollama else [item["embedding"] for item in data["data"]]
-        if (len(vectors) != 1 or not isinstance(vectors[0], list)
-            or len(vectors[0]) != connection["embedding_dimensions"]
-            or any(type(value) not in (float, int) or not math.isfinite(value) for value in vectors[0])):
+            data = json.loads(response.read(8388608))
+        if ollama:
+            vectors = data["embeddings"]
+        else:
+            rows = data["data"]
+            if any(type(row.get("index")) is not int for row in rows):
+                raise ModelGatewayError("invalid embedding response indices")
+            rows = sorted(rows, key=lambda row: row["index"])
+            if [row["index"] for row in rows] != list(range(len(texts))):
+                raise ModelGatewayError("invalid embedding response indices")
+            vectors = [row["embedding"] for row in rows]
+        if len(vectors) != len(texts) or any(
+                not isinstance(vector, list) or len(vector) != connection["embedding_dimensions"]
+                or any(type(value) not in (float, int) or not math.isfinite(value) for value in vector)
+                for vector in vectors):
             raise ModelGatewayError("embedding vector dimension or value mismatch")
+        return vectors
     except urllib.error.HTTPError as exc:
         raise ModelGatewayError("embedding provider HTTP %s" % exc.code) from None
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
         if isinstance(exc, ModelGatewayError):
             raise
         raise ModelGatewayError("embedding provider response unavailable") from None
+
+
+def _probe_embedding(connection):
+    embed(connection, ["AgentOne embedding test"])
 
 
 def _probe(connection):
