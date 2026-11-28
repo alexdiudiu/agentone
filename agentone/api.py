@@ -598,6 +598,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "session not found"})
             self._sensitive_response = True
             return self._send(201, access)
+        cancel = re.fullmatch(r"/sessions/([0-9a-f-]+)/turns/([0-9a-f-]+)/cancel", rest)
+        if cancel and dep["kind"] == "browser":
+            if cancel.group(1) != dep["session_id"]:
+                return self._send(404, {"error": "session not found"})
+            try:
+                changed = self.product.cancel_endpoint_turn(
+                    dep["owner_id"], dep["session_id"], cancel.group(2))
+            except ProductError:
+                return self._send(404, {"error": "turn not found"})
+            self._sensitive_response = True
+            return self._send(200 if changed else 409,
+                              {"state": "CANCELLED"} if changed else {"error": "turn already terminal"})
         if dep["kind"] == "browser" and rest != "/sessions/" + dep["session_id"] + "/turns":
             return self._send(404, {"error": "session not found"})
         if rest == "/sessions":

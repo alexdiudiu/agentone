@@ -6,6 +6,7 @@ const status = byId('status');
 let access;
 let timer;
 let busy = false;
+let activeTurn;
 const widgetOrigins = document.body.dataset.widgetOrigins
   ? JSON.parse(document.body.dataset.widgetOrigins) : null;
 
@@ -79,7 +80,9 @@ async function refresh() {
     }
     return messages;
   }));
-  busy = payload.turns.some(turn => ['QUEUED', 'RUNNING', 'RECOVERING'].includes(turn.state));
+  activeTurn = payload.turns.find(turn => ['QUEUED', 'RUNNING', 'RECOVERING'].includes(turn.state))?.id;
+  busy = Boolean(activeTurn);
+  byId('stop').hidden = !busy;
   byId('send').querySelector('button').disabled = busy;
   status.textContent = busy ? '正在回复…' : '';
   if (busy) timer = setTimeout(() => refresh().catch(showError), 1800);
@@ -152,4 +155,17 @@ byId('send').addEventListener('submit', async event => {
     field.value = '';
     await refresh();
   } catch (error) { showError(error); }
+});
+
+byId('stop').addEventListener('click', async () => {
+  if (!activeTurn) return;
+  byId('stop').disabled = true;
+  try {
+    await request('/turns/' + activeTurn + '/cancel', '');
+    await refresh();
+  } catch (error) {
+    showError(error);
+  } finally {
+    byId('stop').disabled = false;
+  }
 });

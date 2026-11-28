@@ -1350,6 +1350,25 @@ class ProductStore:
                 s=rows[0][0])
         return True
 
+    def cancel_endpoint_turn(self, owner, session_id, turn_id):
+        with self.ledger._tx() as con:
+            job = con.run(
+                """SELECT j.id FROM ledger_jobs j JOIN agent_turns t ON t.job_id=j.id
+                    WHERE t.id=:t AND t.session_id=:s AND t.owner_id=:o
+                      AND j.tenant=:o FOR UPDATE OF j""", t=turn_id, s=session_id, o=owner)
+            if not job:
+                raise ProductError("turn not found")
+            turn = con.run(
+                "SELECT state FROM agent_turns WHERE id=:t FOR UPDATE", t=turn_id)[0][0]
+            if turn in TERMINAL:
+                return False
+            if not self.ledger.cancel_job(job[0][0], tenant=owner, connection=con):
+                return False
+            self.finish_turn_in_transaction(con, turn_id, "CANCELLED", error="cancelled by end user")
+            con.run("UPDATE agent_executions SET state='CANCELLED',updated_at=now() WHERE job_id=:j",
+                    j=job[0][0])
+            return True
+
     def complete_turn(self, turn, files, assistant_message, result, checkpoint):
         """Publish staged object references only in the winning turn transaction."""
         owner, session_id, job_id = turn['owner_id'], turn['session_id'], turn['job_id']

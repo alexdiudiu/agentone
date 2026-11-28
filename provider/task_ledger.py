@@ -967,13 +967,13 @@ class Ledger:
                     "recovery_epoch", "attempts", "payload", "updated_at"]
             return [dict(zip(keys, r)) for r in rows]
 
-    def cancel_job(self, job_id, tenant=None):
+    def cancel_job(self, job_id, tenant=None, *, connection=None):
         """Cancel a queued/claimed/running/recovering job.
 
         A running worker's next write fails the state check and it stops; the
         reconciler owns the runtime release. Returns True when cancelled.
         """
-        with self._tx() as con:
+        with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             if tenant is None:
                 rows = con.run(
                     """UPDATE ledger_jobs
