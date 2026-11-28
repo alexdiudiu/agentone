@@ -161,6 +161,20 @@ class V42ConcurrencyTests(unittest.TestCase):
         self.assertEqual(row["state"], "RUNNING")
         self.assertEqual(row["owner"], "w1")
 
+    def test_browser_cancellation_fences_completion_and_preserves_release(self):
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        self.db.record_runtime(job_id, "container", "fixture-ref", "w1", fence)
+        with self.assertRaises(Exception):
+            product.cancel_endpoint_turn("u1", "different-session", "t1")
+        self.assertEqual(self.db.get(job_id)["state"], "RUNNING")
+        self.assertTrue(product.cancel_endpoint_turn("u1", "s1", "t1"))
+        self.assertFalse(product.cancel_endpoint_turn("u1", "s1", "t1"))
+        self.assertEqual(self.db.get(job_id)["release_state"], "PENDING")
+        self.assertEqual(product.execution_by_job(job_id)["state"], "CANCELLED")
+        self.assertFalse(product.complete_turn(product.get_turn("t1"), [], "late", {}, None))
+        self.assertEqual(product.get_turn("t1")["state"], "CANCELLED")
+
     def test_expired_configured_deadline_rejects_success_and_artifacts_before_monitor(self):
         job_id, fence = self._running_job()
         product = ProductStore(self.db)
