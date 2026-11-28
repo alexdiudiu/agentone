@@ -1,0 +1,86 @@
+{
+  "image": "docker.io/agentone/phase1:batch-a-v43-v46-release-20261128",
+  "digest": "sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc",
+  "source": "74ffeb8",
+  "postgres": {
+    "passed": 105,
+    "subtests": 7
+  },
+  "preview_tool": {
+    "ok": true,
+    "checks": {
+      "code-binding-frozen": true,
+      "real-model-turn-succeeded": true,
+      "real-model-called-code-run": true,
+      "real-model-wrote-report": true,
+      "code-tool-report-artifact": true,
+      "execution-pinned-version": true,
+      "code-tool-job-evidence": true
+    }
+  },
+  "preview_worker_kill": {
+    "ledger_adopted": true,
+    "job_succeeded": true,
+    "turn_succeeded": true,
+    "execution_succeeded": true,
+    "runtime_released": true,
+    "runtime_pod_gone": true,
+    "session_active": true,
+    "artifact_current_and_historical_bytes_match": true,
+    "artifact_version_written_once": true,
+    "artifact_present_once": true,
+    "only_expected_file_added": true,
+    "no_duplicate_turn_usage": true,
+    "no_model_calls": true
+  },
+  "preview_memory": {
+    "model_gateway_local_probe_and_owner_isolation": true,
+    "memory_instance_owner_isolation_and_optional_model": true,
+    "published_distinct_model_and_memory_bindings": true,
+    "real_agent_model_turn": true,
+    "real_mem0_candidate_from_bound_vllm": true,
+    "approved_fact_recalled_in_new_session": true,
+    "same_agent_other_instance_does_not_recall": true
+  },
+  "production_tool": {
+    "ok": true,
+    "checks": {
+      "code-binding-frozen": true,
+      "real-model-turn-succeeded": true,
+      "real-model-called-code-run": true,
+      "real-model-wrote-report": true,
+      "code-tool-report-artifact": true,
+      "execution-pinned-version": true,
+      "code-tool-job-evidence": true
+    }
+  },
+  "production_memory": {
+    "model_gateway_local_probe_and_owner_isolation": true,
+    "memory_instance_owner_isolation_and_optional_model": true,
+    "published_distinct_model_and_memory_bindings": true,
+    "real_agent_model_turn": true,
+    "real_mem0_candidate_from_bound_vllm": true,
+    "approved_fact_recalled_in_new_session": true,
+    "same_agent_other_instance_does_not_recall": true
+  },
+  "production_knowledge": {
+    "legacy_ready": true,
+    "selected_ready": true,
+    "distinct_collections": true,
+    "mixed_search": true,
+    "wrong_application_denied": true,
+    "model_delete_protected": true,
+    "deleted_document_invisible": true,
+    "physical_vectors_removed": true
+  },
+  "production_artifact": {
+    "default_off": true,
+    "same_session_binary_sha256": "fb2063645fe3a979832380b671be9f118202efc6f23ff9f7485caaffe7b04fe8",
+    "forced_attachment": true,
+    "cross_user_denied": true,
+    "upload_denied": true,
+    "immediate_disable": true
+  },
+  "backup": "/root/agentone-backups/production-candidate-20261128-102636.uL7aT6",
+  "rollback_rgW_read": "new RGW artifact readable on rollback image"
+}
