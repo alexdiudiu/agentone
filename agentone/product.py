@@ -156,6 +156,8 @@ CREATE TABLE IF NOT EXISTS agent_turns (
   completed_at TIMESTAMPTZ,
   UNIQUE(session_id, seq)
 );
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_seq INT NOT NULL DEFAULT 0;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_safe BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE TABLE IF NOT EXISTS agent_executions (
   id TEXT PRIMARY KEY,
   turn_id TEXT NOT NULL REFERENCES agent_turns(id),
@@ -1403,6 +1405,42 @@ class ProductStore:
             con.run("UPDATE agent_executions SET state='CANCELLED',updated_at=now() WHERE job_id=:j",
                     j=job[0][0])
             return True
+
+    def save_turn_checkpoint(self, job_id, checkpoint, seq, safe):
+        """Persist a monotonic mid-turn safe point; only the active turn wins.
+
+        The sequence number is authoritative: a late or replayed request cannot
+        rewind a newer checkpoint. Content is bounded to keep the row small.
+        """
+        checkpoint = checkpoint if isinstance(checkpoint, dict) else {}
+        raw = json.dumps(checkpoint, ensure_ascii=False)
+        if len(raw.encode()) > 32768:
+            raise ProductError("checkpoint exceeds 32 KiB")
+        seq = int(seq)
+        if seq < 1:
+            raise ProductError("checkpoint sequence must be positive")
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT t.id, t.state FROM agent_turns t
+                     JOIN ledger_jobs j ON j.id=t.job_id
+                    WHERE t.job_id=:j AND j.state IN ('RUNNING','RECOVERING')
+                    FOR UPDATE OF t""", j=job_id)
+            if not rows or rows[0][1] not in ("RUNNING", "RECOVERING"):
+                raise ProductError("turn is not active")
+            updated = con.run(
+                """UPDATE agent_turns
+                      SET checkpoint=(:c)::jsonb, checkpoint_seq=:s,
+                          checkpoint_safe=:f
+                    WHERE id=:i AND checkpoint_seq<:s
+                    RETURNING checkpoint_seq""",
+                c=raw, s=seq, f=bool(safe), i=rows[0][0])
+            if not updated:
+                return False
+            con.run(
+                """INSERT INTO agent_execution_events(job_id,stage,detail)
+                   VALUES(:j,'loop_checkpoint',(:d)::jsonb)""",
+                j=job_id, d=json.dumps({"seq": seq, "safe": bool(safe)}))
+        return True
 
     def complete_turn(self, turn, files, assistant_message, result, checkpoint):
         """Publish staged object references only in the winning turn transaction."""

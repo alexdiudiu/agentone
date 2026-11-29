@@ -216,6 +216,9 @@ CREATE TABLE IF NOT EXISTS memory_generations (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS memory_generations_active
   ON memory_generations(state) WHERE state='ACTIVE';
+ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_at TIMESTAMPTZ;
+ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_expected INT;
+ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_found INT;
 CREATE TABLE IF NOT EXISTS mcp_services (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

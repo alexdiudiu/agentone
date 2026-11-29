@@ -134,16 +134,59 @@ def register_generation(ledger, collection, source=None):
     return {"collection": collection, "state": state}
 
 
-def activate_generation(ledger, collection, source=None):
-    """Atomically point all processes at one generation; old stays readable."""
+def record_coverage(ledger, collection, expected, found):
+    """Persist a verified coverage snapshot; activation requires a fresh one."""
+    expected, found = int(expected), int(found)
+    if expected < 0 or found < 0 or found > expected:
+        raise ValueError("invalid coverage counts")
+    with ledger._tx() as con:
+        rows = con.run(
+            """UPDATE memory_generations
+                  SET coverage_at=now(), coverage_expected=:e, coverage_found=:f
+                WHERE collection=:c RETURNING state""",
+            e=expected, f=found, c=collection)
+        if not rows:
+            raise ValueError("generation is not registered")
+    return {"collection": collection, "expected": expected, "found": found,
+            "complete": found == expected}
+
+
+def activate_generation(ledger, collection, source=None, force=False,
+                        max_age=300):
+    """Atomically point all processes at one generation; old stays readable.
+
+    Without ``force`` the target must have a fresh, complete coverage record
+    from :func:`record_coverage`; this closes the verify-then-new-write window.
+    """
     with ledger._tx() as con:
         if source:
             con.run("UPDATE memory_generations SET embedding_source=:s "
                     "WHERE collection=:c", s=source, c=collection)
-        rows = con.run("SELECT state FROM memory_generations "
-                       "WHERE collection=:c FOR UPDATE", c=collection)
+        rows = con.run(
+            """SELECT state, coverage_expected, coverage_found,
+                      coverage_at > now() - make_interval(secs => :a) AS fresh
+                 FROM memory_generations WHERE collection=:c FOR UPDATE""",
+            c=collection, a=int(max_age))
         if not rows:
             raise ValueError("generation is not registered")
+        state, expected, found, fresh = rows[0]
+        if not force:
+            if expected is None or found is None:
+                raise ValueError("generation coverage has not been verified")
+            if found != expected:
+                raise ValueError(
+                    "generation coverage is incomplete (%s/%s)" % (found, expected))
+            if not fresh:
+                raise ValueError("generation coverage is stale; re-verify")
+            current = con.run(
+                """SELECT (SELECT count(*) FROM memory_items WHERE state='ACTIVE')
+                        + (SELECT count(*) FROM memory_facts
+                            WHERE state='ACTIVE'
+                              AND (expires_at IS NULL OR expires_at>now()))""")[0][0]
+            if int(current) != int(expected):
+                raise ValueError(
+                    "memory rows changed since verification (%s now, %s verified)"
+                    % (current, expected))
         previous = con.run(
             "SELECT collection FROM memory_generations "
             "WHERE state='ACTIVE' AND collection<>:c", c=collection)
@@ -152,7 +195,24 @@ def activate_generation(ledger, collection, source=None):
         con.run("UPDATE memory_generations SET state='ACTIVE',activated_at=now() "
                 "WHERE collection=:c", c=collection)
     return {"active": collection,
-            "previous": previous[0][0] if previous else None}
+            "previous": previous[0][0] if previous else None,
+            "coverage": [found, expected], "forced": bool(force)}
+
+
+def mark_deleted(ledger, collection):
+    """Record that a retired generation's vector collection was removed."""
+    if collection in (config.MEMORY_COLLECTION,
+                      active_collection(ledger)):
+        raise ValueError("refusing to delete the configured or active generation")
+    with ledger._tx() as con:
+        rows = con.run(
+            """UPDATE memory_generations SET state='DELETED',
+                   activated_at=NULL, coverage_at=NULL
+                WHERE collection=:c AND state IN ('SHADOW','RETIRED')
+                RETURNING state""", c=collection)
+        if not rows:
+            raise ValueError("only a shadow or retired generation can be deleted")
+    return {"collection": collection, "state": "DELETED"}
 
 
 def generation_rows(ledger):
@@ -160,9 +220,12 @@ def generation_rows(ledger):
         with ledger._tx() as con:
             return [{"collection": r[0], "state": r[1],
                      "embedding_source": r[2],
-                     "activated_at": (r[3].isoformat() if r[3] else None)}
+                     "activated_at": (r[3].isoformat() if r[3] else None),
+                     "coverage_at": (r[4].isoformat() if r[4] else None),
+                     "coverage_expected": r[5], "coverage_found": r[6]}
                     for r in con.run(
-                        """SELECT collection,state,embedding_source,activated_at
+                        """SELECT collection,state,embedding_source,activated_at,
+                                  coverage_at,coverage_expected,coverage_found
                              FROM memory_generations ORDER BY created_at""")]
     except Exception:
         return []

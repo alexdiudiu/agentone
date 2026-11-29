@@ -146,6 +146,29 @@ def report_step(step, reply, events):
         print('step evidence unavailable', file=sys.stderr)
 
 
+_checkpoint_seq = 0
+
+
+def save_checkpoint(messages, round_number, safe):
+    """Persist a bounded, monotonic mid-turn safe point for recovery evidence."""
+    global _checkpoint_seq
+    _checkpoint_seq += 1
+    trimmed, total = [], 0
+    for message in reversed(messages[-12:]):
+        raw = json.dumps(message, ensure_ascii=False)
+        if total + len(raw) > 16384:
+            break
+        trimmed.append(message)
+        total += len(raw)
+    try:
+        api('POST', '/api/runtime/checkpoint', {
+            'checkpoint': {'messages': list(reversed(trimmed)),
+                           'round': round_number},
+            'seq': _checkpoint_seq, 'safe': bool(safe)})
+    except (OSError, RuntimeError, ValueError):
+        print('checkpoint evidence unavailable', file=sys.stderr)
+
+
 def summarize_csv():
     import csv
     from decimal import Decimal
@@ -292,6 +315,7 @@ def standard_loop(context):
         blocks = reply.get('content') or []
         messages.append({'role': 'assistant', 'content': blocks})
         uses = [b for b in blocks if b.get('type') == 'tool_use']
+        save_checkpoint(messages, round_number, not uses)
         if uses:
             results = []
             step_events = []
@@ -351,6 +375,7 @@ def standard_loop(context):
                 step_events.append({**event, 'duration_ms': int((time.monotonic() - started) * 1000)})
             report_step(round_number, reply, step_events)
             messages.append({'role': 'user', 'content': results})
+            save_checkpoint(messages, round_number, True)
             continue
         answer = ''.join(b.get('text', '') for b in blocks if b.get('type') == 'text').strip()
         report_step(round_number, reply, [])

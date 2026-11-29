@@ -25,18 +25,19 @@
 ## 已部署（仅预览）
 
 - 前一预览候选 `v47-memory-pool-preview-20261129-05`：清单摘要 `sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe`，源码归档 SHA256 `90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a`。
-- 当前预览候选 `v47-memory-pool-preview-20261129-06`：清单摘要 `sha256:b846375d610c8ec56678303db19dfd885080ac87c12e50397270bcf95cbebc06`，源码归档 SHA256 `25c15f789777c6b8966e1cb96783314cdf6beacc33953a3e02a56664b5162ab6`，包含近似冲突提示与 Memory 代际指针。
+- 候选 `v47-memory-pool-preview-20261129-06`：清单摘要 `sha256:b846375d610c8ec56678303db19dfd885080ac87c12e50397270bcf95cbebc06`，源码归档 SHA256 `25c15f789777c6b8966e1cb96783314cdf6beacc33953a3e02a56664b5162ab6`，包含近似冲突提示与 Memory 代际指针。
+- 当前预览候选 `v47-memory-pool-preview-20261129-07`：清单摘要 `sha256:24e4cf889eee673e7ce096b39c52b0ae495cff7bf2d9be18783ef3e922bb1917`，源码归档 SHA256 `787cacf9074cb55123f8e5c825c41cb9984a2d4c19ab06595cc11b4744e068a9`，增加代际覆盖率门禁/追补/清理与 v44 中途 checkpoint。
 - 四节点（ebn0001/ebn0002/ebn0003/hci0001）均已导入 tag、digest 引用、config ID 引用并标记 `io.cri-containerd.image=managed`；预览 API/Worker/Reconciler 1/2/1 就绪。
 - 切换按空队列门槛执行：关闭并排空池 → API 0 → 确认 → Worker/Reconciler 0 并等 Pod 消失 → 确认 → 更新 runtime agent 镜像与三个 Deployment → 恢复 1/2/1。
-- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）。06 的回退摘要为 `sha256:e97237c6…`。
+- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）。07 的回退摘要为 `sha256:b846375d…`。
 - 当前预览开关：`AGENTONE_CUBE_WARM_POOL_TARGET=0`，池无活动条目、无存活 guest。
 
 ## 已验收
 
 ### 测试
 
-- local：177 passed / 84 skipped / 13 subtests。
-- 独立 PostgreSQL（`agentone_index_test`）：178 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性与代际指针切换。
+- local：177 passed / 87 skipped / 13 subtests。
+- 独立 PostgreSQL（`agentone_index_test`）：181 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换与中途 checkpoint。
 - 跳过项不计为数据库通过。
 
 ### 真实预览
@@ -69,7 +70,7 @@
 ## 未完成与边界
 
 - Container 预热池未实现。本轮 Container 只获得共享的连接复用与轮询优化（3.27 s → 2.10 s）；通用引导/领取协议与最小权限仍未设计，不能用复用客户 Pod 代替。
-- 两轨检索的迁移版本账本未做；向量代际首个增量（影子集合重建、覆盖率校验、PG 指针原子切换与回退）已随候选 06 部署并端到端验证 15/15；查询期代际过滤、旧代清理与在途索引作业对账仍待完成。
+- 两轨检索的迁移版本账本未做；向量代际增量已随候选 06/07 部署：影子重建、覆盖率门禁与追补、PG 指针原子切换与回退均现场验证；查询期强制代际过滤、旧代清理策略与在途索引作业对账仍待完成。
 - v44 durable checkpoint/工具副作用契约、v45 业务仓库 ACL/签名、v46 全旅程回归、AgentKit 全量对标与发布门禁仍按交接顺序待做。
 - 正式环境、正式发布与正式数据未改动。
 
@@ -85,3 +86,17 @@
 - 真实预览数据 15 条 ACTIVE 重建到 `mem_bge_m3_1024_v1_g20261129`：覆盖率 15/15，缺失/漂移/多余 0；切换后两轨检索与索引验收通过，回退后旧集合仍 15/15。
 - 发现配置重启切换在滚动更新期间会造成新旧 Pod 混读；新增 PostgreSQL `memory_generations` 指针，`active_collection()` 统一索引写入、Mem0 适配器、语义检索与审计；`activate_generation()` 单事务切换，部分唯一索引保证只有一个 ACTIVE。该指针已随候选 06 部署：运行中的 API/Worker 通过 PG 指针在单事务切换后立即读取影子集合，检索与索引验收通过；回退指针后旧集合仍 15/15。
 - 预览库已附加 `memory_generations`（当前配置集合 ACTIVE），影子集合保留；不影响旧代码。
+
+## v43 覆盖率门禁、追补与清理（候选 07）
+
+- `record_coverage` 记录验证快照；`activate_generation` 未强行指定时必须满足：已记录覆盖、`found == expected`、快照在 5 分钟内，且当前 ACTIVE 行数仍等于验证时行数。
+- `catch_up` 只重写缺失/漂移行；`purge` 仅删除 SHADOW/RETIRED 集合并要求重复集合名确认，PG 行标记 DELETED。
+- 真实预览演练：验证影子 15/15 后新增一条 ACTIVE 记忆，激活被拒（`16 now, 15 verified`）；`catch_up` 修复 1 条后 16/16，无强制激活成功；运行中检索验收通过；回退指针后原集合验证 15/15。
+
+## v44 durable Loop 状态（候选 07）
+
+- 新增 `POST /api/runtime/checkpoint`：仅工作负载凭据、仅活动 turn，写入 `agent_turns.checkpoint/checkpoint_seq/checkpoint_safe` 和 `loop_checkpoint` 事件；序号单调，迟到/重放请求不能回退；内容限 32 KiB。
+- configured 标准 Loop 在模型回复后（有工具调用则 `safe=false`）和工具结果应用后（`safe=true`）写检查点，保留最近消息与轮次。
+- 真实会话：configured turn SUCCEEDED，`checkpoint_seq=1`、`checkpoint_safe=true`、存在 `{"seq":1,"safe":true}` 事件。
+- 运行中强制删除 guest：turn FAILED（runtime disappeared）、`checkpoint_seq=0`、0 个检查点，说明未到达安全点时不盲重派；账本 FAILED/RELEASED，运行时无残留。
+- 未实现：从安全点自动/人工续跑、工具副作用未知的核实流程、人工审批。当前策略仍是“无安全点则保守失败”。

@@ -113,6 +113,31 @@ class V42ConcurrencyTests(unittest.TestCase):
         self.assertIn("timed out", turn[1])
         self.assertEqual(execution, "FAILED")
 
+    def test_mid_turn_checkpoint_is_monotonic_and_active_only(self):
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        self.assertTrue(product.save_turn_checkpoint(
+            job_id, {"messages": [{"role": "user", "content": "x"}]}, 1, False))
+        self.assertFalse(product.save_turn_checkpoint(job_id, {"messages": []}, 1, True))
+        self.assertTrue(product.save_turn_checkpoint(
+            job_id, {"messages": [], "round": 2}, 2, True))
+        with self.db._tx() as con:
+            row = con.run("""SELECT checkpoint,checkpoint_seq,checkpoint_safe
+                               FROM agent_turns WHERE id='t1'""")[0]
+            events = con.run("""SELECT count(*) FROM agent_execution_events
+                                  WHERE job_id=:j AND stage='loop_checkpoint'""",
+                             j=job_id)[0][0]
+        self.assertEqual(row[0], {"messages": [], "round": 2})
+        self.assertEqual(row[1], 2)
+        self.assertTrue(row[2])
+        self.assertEqual(events, 2)
+        with self.assertRaises(Exception):
+            product.save_turn_checkpoint(job_id, {"blob": "x" * 40000}, 3, True)
+        with self.db._tx() as con:
+            con.run("UPDATE agent_turns SET state='SUCCEEDED' WHERE id='t1'")
+        with self.assertRaises(Exception):
+            product.save_turn_checkpoint(job_id, {"messages": []}, 4, True)
+
     def test_callback_success_before_lock_preserves_full_result(self):
         job_id, fence = self._running_job()
         with self.db._tx() as con:

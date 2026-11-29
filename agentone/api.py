@@ -1975,6 +1975,25 @@ class Handler(BaseHTTPRequestHandler):
             self.product.record_execution_event(job, "workspace_ready")
             return self._send(200, {"recorded": True})
 
+        if self.path == "/api/runtime/checkpoint":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, _, _, _ = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            body = self._body()
+            if not isinstance(body, dict) or not isinstance(body.get("checkpoint"), dict):
+                return self._send(400, {"error": "checkpoint object required"})
+            try:
+                saved = self.product.save_turn_checkpoint(
+                    job, body["checkpoint"], body.get("seq") or 0,
+                    bool(body.get("safe")))
+            except (ProductError, TypeError, ValueError) as exc:
+                return self._send(409, {"error": str(exc)})
+            return self._send(200, {"saved": bool(saved)})
+
         if self.path == "/api/runtime/step":
             principal = self._principal()
             if not principal or principal["kind"] != "workload":

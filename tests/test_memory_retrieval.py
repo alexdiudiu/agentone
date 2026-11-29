@@ -493,6 +493,8 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
         self.assertEqual(memory_index.active_collection(self.db),
                          config.MEMORY_COLLECTION)
         memory_index.register_generation(self.db, "shadow-pointer")
+        memory_index.record_coverage(self.db, "shadow-pointer", 0, 0)
+        memory_index.record_coverage(self.db, config.MEMORY_COLLECTION, 0, 0)
         switched = memory_index.activate_generation(self.db, "shadow-pointer")
         self.assertEqual(switched["previous"], config.MEMORY_COLLECTION)
         self.assertEqual(memory_index.active_collection(self.db), "shadow-pointer")
@@ -506,9 +508,50 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory_index.activate_generation(self.db, "not-registered")
 
+    def test_activation_requires_fresh_complete_coverage(self):
+        from agentone import memory_index
+        memory_index.register_generation(self.db, "shadow-gate")
+        with self.assertRaisesRegex(ValueError, "not been verified"):
+            memory_index.activate_generation(self.db, "shadow-gate")
+        memory_index.record_coverage(self.db, "shadow-gate", 1, 0)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            memory_index.activate_generation(self.db, "shadow-gate")
+        memory_index.record_coverage(self.db, "shadow-gate", 0, 0)
+        self._item("gate-new", "alpha new row")
+        with self.assertRaisesRegex(ValueError, "changed since verification"):
+            memory_index.activate_generation(self.db, "shadow-gate")
+        with self.db._tx() as con:
+            con.run("DELETE FROM memory_items WHERE id='gate-new'")
+        with self.db._tx() as con:
+            con.run("""UPDATE memory_generations SET coverage_at=now()-interval '10 minutes'
+                        WHERE collection='shadow-gate'""")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            memory_index.activate_generation(self.db, "shadow-gate")
+        forced = memory_index.activate_generation(
+            self.db, "shadow-gate", force=True)
+        self.assertTrue(forced["forced"])
+        memory_index.activate_generation(
+            self.db, config.MEMORY_COLLECTION, force=True)
+
+    def test_deleted_generation_must_not_be_active(self):
+        from agentone import memory_index
+        memory_index.register_generation(self.db, "shadow-retire")
+        memory_index.record_coverage(self.db, "shadow-retire", 0, 0)
+        memory_index.activate_generation(self.db, "shadow-retire")
+        with self.assertRaises(ValueError):
+            memory_index.mark_deleted(self.db, "shadow-retire")
+        memory_index.activate_generation(
+            self.db, config.MEMORY_COLLECTION, force=True)
+        self.assertEqual(
+            memory_index.mark_deleted(self.db, "shadow-retire")["state"],
+            "DELETED")
+        with self.assertRaises(ValueError):
+            memory_index.mark_deleted(self.db, "shadow-retire")
+
     def test_only_one_generation_can_be_active(self):
         from agentone import memory_index
         memory_index.register_generation(self.db, "shadow-unique")
+        memory_index.record_coverage(self.db, "shadow-unique", 0, 0)
         memory_index.activate_generation(self.db, "shadow-unique")
         with self.assertRaises(Exception):
             with self.db._tx() as con:
@@ -519,6 +562,7 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
         from agentone import memory_index
         self._item("indexed-item", "alpha indexed")
         memory_index.register_generation(self.db, "shadow-index")
+        memory_index.record_coverage(self.db, "shadow-index", 1, 1)
         memory_index.activate_generation(self.db, "shadow-index")
         with mock.patch.object(memory_index.ai, "embed",
                                return_value=[[0.0] * 4]), \
@@ -532,6 +576,7 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
         from agentone import memory_index
         self._item("search-item", "alpha search")
         memory_index.register_generation(self.db, "shadow-search")
+        memory_index.record_coverage(self.db, "shadow-search", 1, 1)
         memory_index.activate_generation(self.db, "shadow-search")
         with mock.patch.object(memory_retrieval.ai, "embed",
                                return_value=[[0.0]]), \

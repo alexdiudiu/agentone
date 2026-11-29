@@ -88,6 +88,17 @@ def delete(ids, name=None):
     return _request("POST", url, {"points": list(ids)})
 
 
+def delete_collection(name=None):
+    name = name or config.MEMORY_COLLECTION
+    url = "%s/collections/%s" % (config.QDRANT_URL.rstrip("/"), name)
+    try:
+        return _request("DELETE", url)
+    except AiError as exc:
+        if exc.status == 404:
+            return {"result": True, "already_missing": True}
+        raise
+
+
 def search(vector, query_filter=None, limit=8, name=None):
     name = name or config.MEMORY_COLLECTION
     url = "%s/collections/%s/points/search" % (
