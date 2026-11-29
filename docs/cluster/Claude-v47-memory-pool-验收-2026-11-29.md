@@ -10,7 +10,7 @@
 - 精确 key 从子串匹配改为 ASCII 词边界匹配，修正 `id` 命中 `idea` 的误加权；中文 key 仍可在更长文本中命中。
 - session 新抽取事实从创建起默认 7 天 TTL，long_term 默认 NULL；接受候选保留候选期限；不追溯改写既有事实。
 - 合并后继续使用 2000 字预算，整条保留来源与 revision。
-- 候选近似冲突策略：同一精确作用域内与 ACTIVE 事实做词法 Jaccard（阈值 0.85），只在候选列表附加 `near_duplicate_of`/`near_duplicate_score` 与控制台提示；不自动合并、不自动晋升、不改写事实，显式 `supersedes` 不重复标记。该增量在部署后实现，**未进入当前预览摘要**。
+- 候选近似冲突策略：同一精确作用域内与 ACTIVE 事实做词法 Jaccard（阈值 0.85），只在候选列表附加 `near_duplicate_of`/`near_duplicate_score` 与控制台提示；不自动合并、不自动晋升、不改写事实，显式 `supersedes` 不重复标记。该增量已进入 2026-11-29 的预览候选 06。
 - 新增 `tests/test_memory_retrieval.py`（单元 + 独立 PostgreSQL）、`tests/memory_retrieval_preview_accept.py`（真实 Embedding/Qdrant）。
 
 ### PostgreSQL 连接复用
@@ -24,18 +24,19 @@
 
 ## 已部署（仅预览）
 
-- tag `v47-memory-pool-preview-20261129-05`，清单摘要 `sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe`，源码归档 SHA256 `90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a`。
+- 前一预览候选 `v47-memory-pool-preview-20261129-05`：清单摘要 `sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe`，源码归档 SHA256 `90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a`。
+- 当前预览候选 `v47-memory-pool-preview-20261129-06`：清单摘要 `sha256:b846375d610c8ec56678303db19dfd885080ac87c12e50397270bcf95cbebc06`，源码归档 SHA256 `25c15f789777c6b8966e1cb96783314cdf6beacc33953a3e02a56664b5162ab6`，包含近似冲突提示与 Memory 代际指针。
 - 四节点（ebn0001/ebn0002/ebn0003/hci0001）均已导入 tag、digest 引用、config ID 引用并标记 `io.cri-containerd.image=managed`；预览 API/Worker/Reconciler 1/2/1 就绪。
 - 切换按空队列门槛执行：关闭并排空池 → API 0 → 确认 → Worker/Reconciler 0 并等 Pod 消失 → 确认 → 更新 runtime agent 镜像与三个 Deployment → 恢复 1/2/1。
-- 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（configmap、三个 Deployment、Pod 列表、`agentone_preview.sql`，dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）。回退摘要为 `sha256:e92824b49ed5333de4ec98904069ea210d095d0a199936f28d3ddb31918fcfa4`。
+- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）。06 的回退摘要为 `sha256:e97237c6…`。
 - 当前预览开关：`AGENTONE_CUBE_WARM_POOL_TARGET=0`，池无活动条目、无存活 guest。
 
 ## 已验收
 
 ### 测试
 
-- local：175 passed / 80 skipped / 13 subtests（其中部署前基线为 171/77/13；新增近似冲突用例后为 175/80/13）。
-- 独立 PostgreSQL（`agentone_index_test`）：172 passed / 12 subtests（部署前基线 165/12），含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池与近似冲突只读性。
+- local：177 passed / 84 skipped / 13 subtests。
+- 独立 PostgreSQL（`agentone_index_test`）：178 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性与代际指针切换。
 - 跳过项不计为数据库通过。
 
 ### 真实预览
@@ -68,7 +69,7 @@
 ## 未完成与边界
 
 - Container 预热池未实现。本轮 Container 只获得共享的连接复用与轮询优化（3.27 s → 2.10 s）；通用引导/领取协议与最小权限仍未设计，不能用复用客户 Pod 代替。
-- 两轨检索的迁移版本账本未做；向量代际的首个增量（影子集合重建、覆盖率校验、PG 指针原子切换与回退）已实现并在真实预览数据上验证 15/15，但**代码未进入当前预览摘要**，查询期代际过滤与旧代清理仍待完成。
+- 两轨检索的迁移版本账本未做；向量代际首个增量（影子集合重建、覆盖率校验、PG 指针原子切换与回退）已随候选 06 部署并端到端验证 15/15；查询期代际过滤、旧代清理与在途索引作业对账仍待完成。
 - v44 durable checkpoint/工具副作用契约、v45 业务仓库 ACL/签名、v46 全旅程回归、AgentKit 全量对标与发布门禁仍按交接顺序待做。
 - 正式环境、正式发布与正式数据未改动。
 
@@ -78,9 +79,9 @@
 - 检索探针 owner 保留为审计与逻辑墓碑，探针向量已删除。
 - 独立测试 Pod `agentone-pool-pg-test-20261129` 与旧 `agentone-index-pg-test-20261129` 仍在，前者 2/2，后者 1/2 NotReady；清理会丢失其 emptyDir 测试库，待证据归档后再决定。
 
-## v43 向量代际首个增量（工作区，未部署代码）
+## v43 向量代际首个增量（候选 06 已部署并验收）
 
 - `tests/memory_generation_migrate.py` 支持 `build/verify/activate/status/delete`；影子集合与在线索引使用相同 point ID 与 payload。
 - 真实预览数据 15 条 ACTIVE 重建到 `mem_bge_m3_1024_v1_g20261129`：覆盖率 15/15，缺失/漂移/多余 0；切换后两轨检索与索引验收通过，回退后旧集合仍 15/15。
-- 发现配置重启切换在滚动更新期间会造成新旧 Pod 混读；新增 PostgreSQL `memory_generations` 指针，`active_collection()` 统一索引写入、Mem0 适配器、语义检索与审计；`activate_generation()` 单事务切换，部分唯一索引保证只有一个 ACTIVE。该指针在真实预览库完成注册、切换、回退验证，但运行代码尚未部署。
+- 发现配置重启切换在滚动更新期间会造成新旧 Pod 混读；新增 PostgreSQL `memory_generations` 指针，`active_collection()` 统一索引写入、Mem0 适配器、语义检索与审计；`activate_generation()` 单事务切换，部分唯一索引保证只有一个 ACTIVE。该指针已随候选 06 部署：运行中的 API/Worker 通过 PG 指针在单事务切换后立即读取影子集合，检索与索引验收通过；回退指针后旧集合仍 15/15。
 - 预览库已附加 `memory_generations`（当前配置集合 ACTIVE），影子集合保留；不影响旧代码。

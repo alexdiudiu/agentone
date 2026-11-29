@@ -86,8 +86,9 @@ try:
     assert ttl and float(ttl) > 6 * 86400, ttl
     results["accepted_fact_keeps_ttl"] = True
 
-    point = ai.retrieve_points([memory_index.point_id(
-        "fact", fact_id, accepted["revision"])]).get("result") or []
+    point = ai.retrieve_points(
+        [memory_index.point_id("fact", fact_id, accepted["revision"])],
+        name=memory_index.active_collection(ledger)).get("result") or []
     assert len(point) == 1
     results["real_vector_point_revision"] = accepted["revision"]
 
@@ -121,7 +122,8 @@ try:
     assert memory_index.expire_facts(ledger) >= 1
     await_index("fact", fact_id, accepted["revision"] + 1)
     removed = ai.retrieve_points(
-        [memory_index.point_id("fact", fact_id, accepted["revision"])]).get("result") or []
+        [memory_index.point_id("fact", fact_id, accepted["revision"])],
+        name=memory_index.active_collection(ledger)).get("result") or []
     assert not removed
     with ledger._tx() as con:
         events = con.run("SELECT count(*) FROM memory_events "
@@ -160,9 +162,10 @@ finally:
                                expected_revision=current[0])
             await_index("item", probe["id"], current[0] + 1)
         ids = points_for(probe["id"])
-        ai.delete(ids)
+        ai.delete(ids, name=memory_index.active_collection(ledger))
         removed_points.extend(ids)
     if fact_id:
-        ai.delete([memory_index.point_id("fact", fact_id, r) for r in (1, 2, 3, 4)])
+        ai.delete([memory_index.point_id("fact", fact_id, r) for r in (1, 2, 3, 4)],
+                  name=memory_index.active_collection(ledger))
     results["probe_vectors_removed"] = True
 print(json.dumps(results, sort_keys=True))
