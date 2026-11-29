@@ -123,6 +123,7 @@ DATA_API_URL_MICROVM = os.environ.get(
 
 # Batch B WP3: only explicitly allowlisted BYO image repositories (the version
 # still stores and executes an immutable sha256 digest).
+IMAGE_TOKEN_KEY = os.environ.get("AGENTONE_IMAGE_TOKEN_KEY", "")
 BYO_IMAGE_ALLOW = tuple(
     item.strip() for item in os.environ.get(
         "AGENTONE_BYO_IMAGE_ALLOW",

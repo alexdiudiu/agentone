@@ -21,6 +21,7 @@ from . import model_gateway
 from .model import ModelError
 from .model_gateway import ModelGatewayError
 from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
+from .images import ImageStore, ImageError
 from .product import ProductStore, ProductError
 from .runtime import get_runtime
 from .storage import S3
@@ -1530,6 +1531,22 @@ class Handler(BaseHTTPRequestHandler):
                      or ["PENDING"])[0]
             return self._send(200, {"items": self.product.list_tool_approvals(
                 user["id"], state=state)})
+        if self.path == "/api/images/repositories":
+            return self._send(200, {"items": self.images.list_repositories(user["id"])})
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/versions$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.images.list_versions(
+                    user["id"], match.group(1))})
+            except ImageError as exc:
+                return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/captures$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.images.list_captures(
+                    user["id"], match.group(1))})
+            except ImageError as exc:
+                return self._send(404, {"error": str(exc)})
         if self.path == "/api/sessions":
             return self._send(200, {"items": self.product.list_sessions(user["id"])})
         if self.path == "/api/deployments":
@@ -2458,6 +2475,106 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
 
+        if self.path == "/api/images/repositories":
+            body = self._body()
+            try:
+                repo = self.images.create_repository(
+                    user["id"], body.get("name"),
+                    runtime_kinds=body.get("runtime_kinds") or ("container",),
+                    quota_bytes=body.get("quota_bytes") or 10 * 1024 ** 3,
+                    capture_enabled=bool(body.get("capture_enabled")))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.repository.create", "repository:" + repo["id"],
+                               {"name": repo["name"]})
+            return self._send(201, repo)
+
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/versions$", self.path)
+        if match:
+            body = self._body()
+            try:
+                version = self.images.register_version(
+                    user["id"], match.group(1), body.get("digest"),
+                    body.get("runtime_kind"), body.get("size_bytes"),
+                    media_type=body.get("media_type") or "",
+                    source=body.get("source") or "upload",
+                    source_ref=body.get("source_ref"))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.version.register", "image:" + version["id"],
+                               {"digest": version["digest"]})
+            return self._send(201, version)
+
+        match = re.match(r"^/api/images/versions/([0-9a-f-]+)/scan$", self.path)
+        if match:
+            body = self._body()
+            try:
+                version = self.images.record_scan(
+                    user["id"], match.group(1), bool(body.get("passed")),
+                    summary=body.get("summary"), sbom=body.get("sbom"))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.version.scan", "image:" + version["id"],
+                               {"state": version["scan_state"]})
+            return self._send(200, version)
+
+        match = re.match(r"^/api/images/versions/([0-9a-f-]+)/decide$", self.path)
+        if match:
+            body = self._body()
+            try:
+                result = self.images.decide_version(
+                    user["id"], match.group(1), str(body.get("action") or ""),
+                    user["username"])
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.version.decide", "image:" + match.group(1),
+                               {"state": result["approval_state"]})
+            return self._send(200, result)
+
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/credentials$", self.path)
+        if match:
+            body = self._body()
+            try:
+                credential = self.images.issue_credential(
+                    user["id"], match.group(1),
+                    actions=body.get("actions") or ("pull",),
+                    ttl=body.get("ttl") or 900)
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.credential.issue", "repository:" + match.group(1),
+                               {"actions": credential["actions"]})
+            return self._send(201, credential)
+
+        match = re.match(r"^/api/images/credentials/([0-9a-f-]+)/revoke$", self.path)
+        if match:
+            try:
+                result = self.images.revoke_credential(user["id"], match.group(1))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.credential.revoke",
+                               "credential:" + match.group(1))
+            return self._send(200, result)
+
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/captures$", self.path)
+        if match:
+            body = self._body()
+            try:
+                capture = self.images.request_capture(
+                    user["id"], match.group(1), body.get("source_kind"),
+                    body.get("source_ref"))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.capture.request", "repository:" + match.group(1),
+                               {"source_kind": body.get("source_kind")})
+            return self._send(202, capture)
+
         match = re.match(
             r"^/api/turns/([0-9a-f-]+)/tool-effects/([0-9a-f-]+)/resolve$",
             self.path)
@@ -2966,6 +3083,8 @@ def main():
     Handler.product.init()
     Handler.capabilities = CapabilityStore(ledger)
     Handler.capabilities.init()
+    Handler.images = ImageStore(ledger)
+    Handler.images.init()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     log.info("api listening on :8080")
     server.serve_forever()

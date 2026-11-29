@@ -68,6 +68,10 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 新增 Batch B 测试时同步维护分组入口和验收范围；不要通过改默认 pytest 收集来静默隐藏旧测试。
 参考客户端在 `examples/batch_b_customer_app/`；演示登录不是生产账户系统。
 
+## 镜像目录与治理
+
+- `test_images.py`：本地校验名称/摘要/签名 token；独立 PostgreSQL 覆盖仓库 Owner 隔离与唯一性、digest 去重、配额、扫描通过才能批准、部署门禁、capture 默认关闭、凭据签发/撤销/过期。真实 registry push/pull 与 TLS/token 代理尚未接入。
+
 ## 两轨 Memory 检索与作用域 TTL
 
 - `test_memory_retrieval.py` 随 local 分组运行单元部分（分词、精确 key 边界、RRF 排序来源、Embedding/向量故障降级、阈值与 revision/hash 拒绝、并发删除后复读、预算整条保留）；配置 `LEDGER_DSN` 后随 postgres 分组运行真实 PostgreSQL 部分，覆盖 pg8000 数组参数、应用/最终用户/session/实例的 NULL 精确隔离、过期与删除排除、语义命中按 PG 当前状态复读，以及 session 事实默认 7 天 TTL、long_term 无默认 TTL、更新生成的新候选同样带 TTL 且不追溯改写既有期限。跳过不算数据库验收。
