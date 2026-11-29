@@ -77,7 +77,7 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 ## 流式、上传与启动性能续做
 
 - `test_session_stream.py` 随 local 分组运行，验证 SSE 游标、撤销、跨用户订阅与关闭流式后的轮询回退。
-- `streaming_preview_fixture.py`、`streaming_preview_browser.cjs`、`streaming_widget_preview_browser.cjs` 和 `upload_preview_browser.cjs` 为显式真实预览验收入口，使用节点私有合成 fixture。会创建合成资源、发送真实模型请求或上传文件，按本轮授权执行并记录资源回收。浏览器通过 SSH 转发访问实际预览，跨 origin 本地测试宿主需要 Chrome 本地网络访问权限。
+- `streaming_preview_fixture.py`、`streaming_preview_browser.cjs`、`streaming_widget_preview_browser.cjs` 和 `upload_preview_browser.cjs` 为显式真实预览验收入口，使用节点私有合成 fixture。Widget 功能关闭用例会把 `uploads` 置假，上传用例前先重跑 `/root/agentone-build-v46-upload-20261129-01/refresh-fixture.py`。会创建合成资源、发送真实模型请求或上传文件，按本轮授权执行并记录资源回收。浏览器通过 SSH 转发访问实际预览，跨 origin 本地测试宿主需要 Chrome 本地网络访问权限。
 - `performance_baseline.py` 使用私有 token 文件，在指定运行时创建 BYO 无模型基线资源。新增原始执行事件、分段耗时、资源 ID 和成功样本中位数。v47 先比较同一固定候选、相同缓存条件与并发档位；少量样本保留为观测数据。测试后按资源 ID 下线合成服务并确认账本释放。
 - `test_v42_concurrency.py` 的独立 PostgreSQL 回归增加过期事实维护、实际向量对账的 revision 保护、事件重放、暂存引用/清理及存储盘点用例。外部对象存储在该组使用替身，真实 RGW 另由预览验收覆盖。
 
