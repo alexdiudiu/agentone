@@ -27,18 +27,19 @@
 - 前一预览候选 `v47-memory-pool-preview-20261129-05`：清单摘要 `sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe`，源码归档 SHA256 `90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a`。
 - 候选 `v47-memory-pool-preview-20261129-06`：清单摘要 `sha256:b846375d610c8ec56678303db19dfd885080ac87c12e50397270bcf95cbebc06`，源码归档 SHA256 `25c15f789777c6b8966e1cb96783314cdf6beacc33953a3e02a56664b5162ab6`，包含近似冲突提示与 Memory 代际指针。
 - 候选 `v47-memory-pool-preview-20261129-07`：清单摘要 `sha256:24e4cf889eee673e7ce096b39c52b0ae495cff7bf2d9be18783ef3e922bb1917`，源码归档 SHA256 `787cacf9074cb55123f8e5c825c41cb9984a2d4c19ab06595cc11b4744e068a9`，增加代际覆盖率门禁/追补/清理与 v44 中途 checkpoint。
-- 当前预览候选 `v47-memory-pool-preview-20261129-08`：清单摘要 `sha256:f885878cb74053a0e267e9584bd946331d2f7932c3a0d6ee6fc1268110c09172`，源码归档 SHA256 `35d603f61def6b57ba60efc1e8f63713c5f120046282170056e4d408ede12af2`，增加从安全点人工续跑。
+- 候选 `v47-memory-pool-preview-20261129-08`：清单摘要 `sha256:f885878cb74053a0e267e9584bd946331d2f7932c3a0d6ee6fc1268110c09172`，源码归档 SHA256 `35d603f61def6b57ba60efc1e8f63713c5f120046282170056e4d408ede12af2`，增加从安全点人工续跑。
+- 当前预览候选 `v47-memory-pool-preview-20261129-09`：清单摘要 `sha256:6fd8bc703ca81f0738633c738d01d68f8e4914fa367967e9cd5ea95b13d7857f`，源码归档 SHA256 `8c2d5fe466acc9c23189a27219c19475e367d9b8835d1d6d2189e372a7f912eb`，增加代码/浏览器工具人工审批。
 - 四节点（ebn0001/ebn0002/ebn0003/hci0001）均已导入 tag、digest 引用、config ID 引用并标记 `io.cri-containerd.image=managed`；预览 API/Worker/Reconciler 1/2/1 就绪。
 - 切换按空队列门槛执行：关闭并排空池 → API 0 → 确认 → Worker/Reconciler 0 并等 Pod 消失 → 确认 → 更新 runtime agent 镜像与三个 Deployment → 恢复 1/2/1。
-- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）；候选 08 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-08-claude/`（dump SHA256 `f896901a543a613e1d940fd13cbdf29176266546fb2035192e859702552497b7`）。08 的回退摘要为 `sha256:24e4cf88…`。
+- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）；候选 08 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-08-claude/`（dump SHA256 `f896901a543a613e1d940fd13cbdf29176266546fb2035192e859702552497b7`）；候选 09 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-09-claude/`（dump SHA256 `b5b52b6a714bb392630ef6244b4ec4f846236ed01e005f362ff910a588f6775c`）。09 的回退摘要为 `sha256:f885878c…`。
 - 当前预览开关：`AGENTONE_CUBE_WARM_POOL_TARGET=0`，池无活动条目、无存活 guest。
 
 ## 已验收
 
 ### 测试
 
-- local：177 passed / 88 skipped / 13 subtests。
-- 独立 PostgreSQL（`agentone_index_test`）：182 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换、中途 checkpoint 与续跑门禁。
+- local：177 passed / 89 skipped / 13 subtests。
+- 独立 PostgreSQL（`agentone_index_test`）：183 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换、中途 checkpoint、续跑门禁与工具审批幂等/超时。
 - 跳过项不计为数据库通过。
 
 ### 真实预览
@@ -109,3 +110,11 @@
 - 终止轮次写入时不再用 NULL 覆盖已有 checkpoint（`CASE WHEN NULL THEN 保留`），避免运行中丢失安全点。
 - 真实现场：配置式智能体先执行 `code_run`（sleep 2s），安全点 seq=2/safe=true 落库后强杀 guest；旧轮次 FAILED、CHECKPOINT 保留；`resume` 返回 201，新轮次 SUCCEEDED、答案 3907 字符、`resume_of` 指向旧轮次；旧 job 的 code_tool=1、新 job 的 code_tool=0，工具未被重复执行；新 job SUCCEEDED/RELEASED。
 - 未实现：自动续跑（当前需 owner 触发）、工具调用前人工审批、未知工具副作用的核实入口。
+
+## v44 工具调用人工审批（候选 09）
+
+- 能力绑定新增 `approval.tools.code|browser`；开启后，工具请求先写 `tool_approvals` 并由 guest 请求阻塞等待 owner 决策（最长 220 秒/240 秒超时），批准才入队，拒绝/过期返回 403，不入队。
+- 审批按 (turn, kind, payload) 幂等；owner 只能决定自己的审批；10 分钟未决自动 EXPIRED；批准/拒绝写审计。
+- `GET /api/approvals?state=...` 与控制台会话页“待审批工具调用”卡片；批准/拒绝按钮。
+- 真实现场：批准用例中 code_tool 作业 SUCCEEDED/RELEASED、turn SUCCEEDED；拒绝用例审批 REJECTED、该 turn 下 code_tool 作业数 0、turn 仍可由模型收尾。审批人记录为 owner。
+- 未实现：自动续跑、未知工具副作用的核实入口、审批通知/超时策略配置。

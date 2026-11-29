@@ -546,16 +546,17 @@ async function renderSessions() {
 async function renderSession(id) {
   setCrumb('会话与执行');
   const session = await get('/api/sessions/' + id);
-  const [turns, files, versions] = await Promise.all([
+  const [turns, files, versions, approvals] = await Promise.all([
     get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files'),
-    get('/api/agents/' + session.agent_id + '/versions').catch(() => ({items: []}))
+    get('/api/agents/' + session.agent_id + '/versions'),
+    get('/api/approvals?state=PENDING').catch(() => ({items: []}))
   ]);
   const ts = turns.items || [];
   const versionSeq = (versions.items || []).find(v => v.id === session.version_id)?.seq;
   const fs = files.items || [];
   view.innerHTML = pageHead('会话 ' + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : '开发者会话'}`,
     `<button class="btn" id="back-sessions">返回列表</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
-    `<div class="grid g2"><div class="card"><h2>轮次</h2>${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${t.error ? esc(t.error) : (t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}${['FAILED','CANCELLED'].includes(t.state) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
+    `<div class="grid g2"><div class="card"><h2>轮次</h2>${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>待审批工具调用</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${t.error ? esc(t.error) : (t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}${['FAILED','CANCELLED'].includes(t.state) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>`;
@@ -590,6 +591,9 @@ async function renderSession(id) {
   };
   $$('[data-cancel]').forEach(b => b.onclick = async () => { try { await post(`/api/turns/${b.dataset.cancel}/cancel`, {}); toast('已取消'); nav('sessions', id); } catch (e) { toast(e.message); } });
   $$('[data-resume]').forEach(b => b.onclick = async () => { try { await post(`/api/turns/${b.dataset.resume}/resume`, {}); toast('已从安全点续跑'); nav('sessions', id); } catch (e) { toast(e.message); } });
+  const decideApproval = action => async b => { try { await post(`/api/approvals/${b.dataset[action]}/decide`, {action}); toast(action === 'approve' ? '已批准' : '已拒绝'); nav('sessions', id); } catch (e) { toast(e.message); } };
+  $$('[data-approve]').forEach(b => b.onclick = decideApproval('approve'));
+  $$('[data-reject]').forEach(b => b.onclick = decideApproval('reject'));
   $$('[data-evidence]').forEach(b => b.onclick = async () => {
     try {
       const t = await get('/api/turns/' + b.dataset.evidence);

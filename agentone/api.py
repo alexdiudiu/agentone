@@ -1524,6 +1524,12 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1), end_user)})
             except ProductError as exc:
                 return self._send(404, {"error": str(exc)})
+        if self.path.split("?", 1)[0] == "/api/approvals":
+            from urllib.parse import parse_qs, urlsplit
+            state = (parse_qs(urlsplit(self.path).query).get("state")
+                     or ["PENDING"])[0]
+            return self._send(200, {"items": self.product.list_tool_approvals(
+                user["id"], state=state)})
         if self.path == "/api/sessions":
             return self._send(200, {"items": self.product.list_sessions(user["id"])})
         if self.path == "/api/deployments":
@@ -1774,8 +1780,24 @@ class Handler(BaseHTTPRequestHandler):
             code = str(body.get("code") or "")
             if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
                 return self._send(400, {"error": "code required and bounded"})
+            payload = _code_tool_payload(code)
+            if (caps.get("approval") or {}).get("tools", {}).get("code"):
+                try:
+                    approval = self.product.create_tool_approval(
+                        principal["tenant"], job, "code", payload)
+                    self.product.audit(
+                        principal["tenant"], "workload", "tool.approval.request",
+                        "approval:" + approval["id"],
+                        {"tool": "code"}, application_id=principal["payload"].get("app"),
+                        end_user_id=principal["payload"].get("eu"))
+                    decision = self.product.await_tool_approval(
+                        principal["tenant"], approval["id"], timeout=220)
+                except ProductError as exc:
+                    return self._send(409, {"error": str(exc)})
+                if decision != "APPROVED":
+                    return self._send(403, {"error": "tool approval " + decision.lower()})
             try:
-                job_id = self._enqueue_scoped_tool(principal, 'code_tool', _code_tool_payload(code),
+                job_id = self._enqueue_scoped_tool(principal, 'code_tool', payload,
                                                    invocation=body.get('invocation'))
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
@@ -1810,6 +1832,16 @@ class Handler(BaseHTTPRequestHandler):
                     end_user_id=principal["payload"].get("eu"))
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
+            if (caps.get("approval") or {}).get("tools", {}).get("browser"):
+                try:
+                    approval = self.product.create_tool_approval(
+                        principal["tenant"], job, "browser", payload)
+                    decision = self.product.await_tool_approval(
+                        principal["tenant"], approval["id"], timeout=220)
+                except ProductError as exc:
+                    return self._send(409, {"error": str(exc)})
+                if decision != "APPROVED":
+                    return self._send(403, {"error": "tool approval " + decision.lower()})
             try:
                 job_id = self._enqueue_scoped_tool(principal, 'browser_tool', payload,
                                                    invocation=body.get('invocation'))
@@ -2417,6 +2449,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
+
+        match = re.match(r"^/api/approvals/([0-9a-f-]+)/decide$", self.path)
+        if match:
+            body = self._body()
+            try:
+                result = self.product.decide_tool_approval(
+                    user["id"], match.group(1), str(body.get("action") or ""),
+                    user["username"])
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"], "tool.approval.decide",
+                               "approval:" + match.group(1), {"state": result["state"]})
+            return self._send(200, result)
 
         match = re.match(r"^/api/turns/([0-9a-f-]+)/resume$", self.path)
         if match:

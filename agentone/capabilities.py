@@ -1231,11 +1231,19 @@ class CapabilityStore:
         tools_raw = raw.get('tools') or {}
         if not isinstance(tools_raw, dict):
             raise CapabilityError('tool binding must be an object')
+        approval_raw = raw.get('approval') or {}
+        if not isinstance(approval_raw, dict):
+            raise CapabilityError('approval binding must be an object')
+        approval_tools = approval_raw.get('tools') or {}
+        if not isinstance(approval_tools, dict):
+            raise CapabilityError('approval.tools must be an object')
         return {'memory': memory, 'skill_version_ids': skills,
                 'knowledge_version_ids': knowledge, 'mcp': mcp,
                 'loop': normalize_loop(raw.get('loop')),
                 'tools': {'code': bool(tools_raw.get('code')),
-                          'browser': bool(tools_raw.get('browser'))}}
+                          'browser': bool(tools_raw.get('browser'))},
+                'approval': {'tools': {'code': bool(approval_tools.get('code')),
+                                       'browser': bool(approval_tools.get('browser'))}}}
 
     def runtime_context(self, owner, capabilities):
         caps = capabilities if isinstance(capabilities, dict) else {}
@@ -1254,4 +1262,6 @@ class CapabilityStore:
             'mcp': caps.get('mcp') or {},
             'loop': normalize_loop(caps.get('loop')),
             'tools': caps.get('tools') or {'code': False, 'browser': False},
+            'approval': caps.get('approval') or {
+                'tools': {'code': False, 'browser': False}},
         }

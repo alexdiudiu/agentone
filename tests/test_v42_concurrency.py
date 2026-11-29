@@ -52,7 +52,7 @@ class V42ConcurrencyTests(unittest.TestCase):
 
     def setUp(self):
         with self.db._tx() as con:
-            for table in ("runtime_pool_entries", "workspace_storage_audits", "workspace_staging", "memory_facts", "memory_fact_changes", "memory_items",
+            for table in ("tool_approvals", "runtime_pool_entries", "workspace_storage_audits", "workspace_staging", "memory_facts", "memory_fact_changes", "memory_items",
                           "memory_events", "agent_execution_events",
                           "knowledge_chunks", "knowledge_ingestions",
                           "knowledge_versions", "knowledge_documents",
@@ -137,6 +137,41 @@ class V42ConcurrencyTests(unittest.TestCase):
             con.run("UPDATE agent_turns SET state='SUCCEEDED' WHERE id='t1'")
         with self.assertRaises(Exception):
             product.save_turn_checkpoint(job_id, {"messages": []}, 4, True)
+
+    def test_tool_approval_is_idempotent_owner_scoped_and_expires(self):
+        from agentone.product import ProductError
+        product = ProductStore(self.db)
+        payload = {"kind": "code_tool", "command": "python3 -c print(1)"}
+        first = product.create_tool_approval("u1", "job-approval", "code", payload)
+        again = product.create_tool_approval("u1", "job-approval", "code", payload)
+        self.assertEqual(first["id"], again["id"])
+        self.assertEqual(product.list_tool_approvals("u1", state="PENDING")[0]["id"],
+                         first["id"])
+        self.assertEqual(product.decide_tool_approval(
+            "u1", first["id"], "approve", "u1")["state"], "APPROVED")
+        self.assertEqual(product.await_tool_approval("u1", first["id"], timeout=2),
+                         "APPROVED")
+        with self.assertRaises(ProductError):
+            product.decide_tool_approval("u1", first["id"], "reject", "u1")
+        other = product.create_tool_approval("u2", "job-approval", "code", payload)
+        self.assertNotEqual(other["id"], first["id"])
+        with self.assertRaises(ProductError):
+            product.decide_tool_approval("u2", first["id"], "approve", "u2")
+        reject = product.create_tool_approval(
+            "u1", "job-approval", "code", {"kind": "code_tool", "command": "x"})
+        product.decide_tool_approval("u1", reject["id"], "reject", "u1")
+        self.assertEqual(product.await_tool_approval("u1", reject["id"], timeout=2),
+                         "REJECTED")
+        stale = product.create_tool_approval(
+            "u1", "job-approval", "code", {"kind": "code_tool", "command": "y"})
+        with self.db._tx() as con:
+            con.run("""UPDATE tool_approvals
+                          SET created_at=now()-interval '11 minutes'
+                        WHERE id=:i""", i=stale["id"])
+        self.assertEqual(product.await_tool_approval("u1", stale["id"], timeout=2),
+                         "EXPIRED")
+        self.assertEqual(product.list_tool_approvals("u1", state="APPROVED")[0]["id"],
+                         first["id"])
 
     def test_resume_requires_safe_checkpoint_and_no_pending_tools(self):
         from agentone.product import ProductError

@@ -58,12 +58,12 @@ def _renew():
     return False
 
 
-def api(method, path, body=None):
-    status, payload = _request(method, path, body, token=TOKEN)
+def api(method, path, body=None, timeout=60):
+    status, payload = _request(method, path, body, token=TOKEN, timeout=timeout)
     if status == 401:
         # one renewal attempt for long turns
         if _renew():
-            status, payload = _request(method, path, body)
+            status, payload = _request(method, path, body, timeout=timeout)
     if status >= 400:
         raise RuntimeError(payload.get('error') or ('http %s' % status))
     return payload
@@ -73,7 +73,8 @@ def run_code(code, invocation=None):
     """Submit to the fixed code tool and wait for its terminal state."""
     if not isinstance(code, str) or not code or len(code.encode()) > 20000:
         raise ValueError('code required and bounded')
-    queued = api('POST', '/api/runtime/tools/code', {'code': code, 'invocation': invocation})
+    queued = api('POST', '/api/runtime/tools/code',
+                 {'code': code, 'invocation': invocation}, timeout=240)
     job_id = queued.get('job_id')
     if not job_id:
         raise RuntimeError('code tool did not return a job')
@@ -92,7 +93,8 @@ def run_browser(url, action='inspect', invocation=None):
     if action not in ('inspect', 'screenshot', 'pdf'):
         raise ValueError('invalid browser action')
     queued = api('POST', '/api/runtime/tools/browser',
-                 {'url': url, 'action': action, 'invocation': invocation})
+                 {'url': url, 'action': action, 'invocation': invocation},
+                 timeout=240)
     job_id = queued.get('job_id')
     if not job_id:
         raise RuntimeError('browser tool did not return a job')

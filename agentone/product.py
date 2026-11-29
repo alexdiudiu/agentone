@@ -160,6 +160,20 @@ ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_seq INT NOT NULL DEF
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_safe BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_of TEXT;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_checkpoint JSONB;
+CREATE TABLE IF NOT EXISTS tool_approvals (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  parent_job_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  payload_sha TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'PENDING',
+  decided_by TEXT,
+  decided_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tool_approvals_pending
+  ON tool_approvals(owner_id, state, created_at DESC);
 CREATE TABLE IF NOT EXISTS agent_executions (
   id TEXT PRIMARY KEY,
   turn_id TEXT NOT NULL REFERENCES agent_turns(id),
@@ -1387,6 +1401,85 @@ class ProductStore:
     def attach_turn_job(self, turn_id, job_id):
         with self.ledger._tx() as con:
             con.run("UPDATE agent_turns SET job_id=:j WHERE id=:i", j=job_id, i=turn_id)
+
+    def create_tool_approval(self, owner, parent_job, kind, payload):
+        """Idempotent per (turn, kind, payload) so a retried tool call reuses it."""
+        raw = json.dumps(payload or {}, sort_keys=True, ensure_ascii=False)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,state FROM tool_approvals
+                    WHERE owner_id=:o AND parent_job_id=:j AND payload_sha=:h
+                      AND state IN ('PENDING','APPROVED')
+                    ORDER BY created_at DESC LIMIT 1""",
+                o=owner, j=parent_job, h=digest)
+            if rows:
+                return {"id": rows[0][0], "state": rows[0][1]}
+            approval_id = _id()
+            con.run(
+                """INSERT INTO tool_approvals(id,owner_id,parent_job_id,kind,
+                       payload,payload_sha)
+                   VALUES(:i,:o,:j,:k,(:p)::jsonb,:h)""",
+                i=approval_id, o=owner, j=parent_job, k=kind,
+                p=raw, h=digest)
+        return {"id": approval_id, "state": "PENDING"}
+
+    def decide_tool_approval(self, owner, approval_id, action, actor):
+        if action not in ("approve", "reject"):
+            raise ProductError("action must be approve or reject")
+        state = "APPROVED" if action == "approve" else "REJECTED"
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT state,kind,parent_job_id FROM tool_approvals
+                    WHERE id=:i AND owner_id=:o FOR UPDATE""",
+                i=approval_id, o=owner)
+            if not rows:
+                raise ProductError("approval not found")
+            if rows[0][0] != "PENDING":
+                raise ProductError("approval already decided")
+            con.run(
+                """UPDATE tool_approvals SET state=:s,decided_by=:a,
+                       decided_at=now() WHERE id=:i""",
+                s=state, a=actor, i=approval_id)
+        return {"id": approval_id, "state": state, "kind": rows[0][1]}
+
+    def await_tool_approval(self, owner, approval_id, timeout=220):
+        deadline = time.monotonic() + max(1, int(timeout))
+        while time.monotonic() < deadline:
+            with self.ledger._tx() as con:
+                rows = con.run(
+                    """SELECT state, created_at < now()-interval '10 minutes'
+                         FROM tool_approvals WHERE id=:i AND owner_id=:o""",
+                    i=approval_id, o=owner)
+                if not rows:
+                    raise ProductError("approval not found")
+                state, stale = rows[0]
+                if state in ("APPROVED", "REJECTED", "EXPIRED"):
+                    return state
+                if stale:
+                    con.run("UPDATE tool_approvals SET state='EXPIRED', "
+                            "decided_at=now() WHERE id=:i", i=approval_id)
+                    return "EXPIRED"
+            time.sleep(0.5)
+        with self.ledger._tx() as con:
+            con.run("""UPDATE tool_approvals SET state='EXPIRED',
+                           decided_at=now()
+                        WHERE id=:i AND owner_id=:o AND state='PENDING'""",
+                    i=approval_id, o=owner)
+        return "EXPIRED"
+
+    def list_tool_approvals(self, owner, state="PENDING", limit=50):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,kind,parent_job_id,payload,state,created_at,decided_at
+                     FROM tool_approvals
+                    WHERE owner_id=:o AND state=:s
+                    ORDER BY created_at DESC LIMIT :n""",
+                o=owner, s=state, n=min(int(limit), 200))
+            return [{"id": r[0], "kind": r[1], "parent_job_id": r[2],
+                     "payload": (json.loads(r[3]) if isinstance(r[3], str) else r[3]),
+                     "state": r[4], "created_at": r[5],
+                     "decided_at": r[6]} for r in rows]
 
     def turn_resume_checkpoint(self, turn_id):
         with self.ledger._tx() as con:
