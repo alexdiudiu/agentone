@@ -6,13 +6,18 @@ version, owner isolation) while replacing SQLite/single-node state.
 """
 from contextlib import nullcontext
 import hashlib
+import logging
 import json
 import secrets
 import time
+import urllib.request
 import uuid
 
+from . import config
 from .lifecycle import (LifecycleError as ProductError, lock_owner,
                         require_active, validate_bindings)
+
+log = logging.getLogger("agentone.product")
 
 TERMINAL = ('SUCCEEDED', 'FAILED', 'CANCELLED')
 
@@ -1446,14 +1451,17 @@ class ProductStore:
                 s=state, a=actor, i=approval_id)
         return {"id": approval_id, "state": state, "kind": rows[0][1]}
 
-    def await_tool_approval(self, owner, approval_id, timeout=220):
+    def await_tool_approval(self, owner, approval_id, timeout=None):
+        timeout = config.APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
+        stale_seconds = config.APPROVAL_TTL_SECONDS
         deadline = time.monotonic() + max(1, int(timeout))
         while time.monotonic() < deadline:
             with self.ledger._tx() as con:
                 rows = con.run(
-                    """SELECT state, created_at < now()-interval '10 minutes'
+                    """SELECT state,
+                              created_at < now()-make_interval(secs => :ttl)
                          FROM tool_approvals WHERE id=:i AND owner_id=:o""",
-                    i=approval_id, o=owner)
+                    i=approval_id, o=owner, ttl=stale_seconds)
                 if not rows:
                     raise ProductError("approval not found")
                 state, stale = rows[0]
@@ -1470,6 +1478,23 @@ class ProductStore:
                         WHERE id=:i AND owner_id=:o AND state='PENDING'""",
                     i=approval_id, o=owner)
         return "EXPIRED"
+
+    def notify_approval(self, owner, approval_id, kind, parent_job):
+        """Best-effort webhook for pending approvals; never sends tool content."""
+        url = config.APPROVAL_WEBHOOK
+        if not url:
+            return False
+        body = {"approval_id": approval_id, "kind": kind,
+                "turn_job": parent_job, "owner": owner}
+        try:
+            request = urllib.request.Request(
+                url, data=json.dumps(body).encode(), method="POST",
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return 200 <= response.status < 300
+        except Exception:
+            log.warning("approval webhook failed for %s", approval_id)
+            return False
 
     def list_tool_approvals(self, owner, state="PENDING", limit=50):
         with self.ledger._tx() as con:

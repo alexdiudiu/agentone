@@ -1810,6 +1810,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     approval = self.product.create_tool_approval(
                         principal["tenant"], job, "code", payload)
+                    self.product.notify_approval(
+                        principal["tenant"], approval["id"], "code", job)
                     self.product.audit(
                         principal["tenant"], "workload", "tool.approval.request",
                         "approval:" + approval["id"],
@@ -1861,6 +1863,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     approval = self.product.create_tool_approval(
                         principal["tenant"], job, "browser", payload)
+                    self.product.notify_approval(
+                        principal["tenant"], approval["id"], "browser", job)
                     decision = self.product.await_tool_approval(
                         principal["tenant"], approval["id"], timeout=220)
                 except ProductError as exc:

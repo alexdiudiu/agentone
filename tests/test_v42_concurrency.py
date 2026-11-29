@@ -4,6 +4,7 @@ Requires LEDGER_DSN pointing at a dedicated ``*_test`` database and no
 external Qdrant/embedder (those calls are mocked).
 """
 
+import json
 import os
 import threading
 import time
@@ -11,7 +12,8 @@ import unittest
 from unittest import mock
 
 from provider import task_ledger as L
-from agentone import capabilities, knowledge_index, memory_index, worker
+from agentone import capabilities, config, knowledge_index, memory_index, worker
+from agentone import product as product_module
 from agentone.product import ProductStore
 from agentone.worker import _close_adopted_atomic
 

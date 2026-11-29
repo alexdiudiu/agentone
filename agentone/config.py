@@ -124,6 +124,9 @@ DATA_API_URL_MICROVM = os.environ.get(
 # Batch B WP3: only explicitly allowlisted BYO image repositories (the version
 # still stores and executes an immutable sha256 digest).
 IMAGE_TOKEN_KEY = os.environ.get("AGENTONE_IMAGE_TOKEN_KEY", "")
+APPROVAL_TIMEOUT_SECONDS = max(30, min(600, _int("AGENTONE_APPROVAL_TIMEOUT_SECONDS", 220)))
+APPROVAL_TTL_SECONDS = max(60, min(3600, _int("AGENTONE_APPROVAL_TTL_SECONDS", 600)))
+APPROVAL_WEBHOOK = os.environ.get("AGENTONE_APPROVAL_WEBHOOK", "")
 BYO_IMAGE_ALLOW = tuple(
     item.strip() for item in os.environ.get(
         "AGENTONE_BYO_IMAGE_ALLOW",

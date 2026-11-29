@@ -391,6 +391,17 @@ class ImageStore:
                 raise ImageError("image credential is revoked or expired")
         return claims
 
+    def authorize_action(self, token, repository_id, action):
+        """Contract for the future registry proxy: token scope must match."""
+        if action not in ACTIONS:
+            raise ImageError("action must be pull or push")
+        claims = self.verify_image_token(token)
+        if claims.get("repo") != repository_id:
+            raise ImageError("credential is scoped to another repository")
+        if action not in (claims.get("act") or []):
+            raise ImageError("credential does not grant %s" % action)
+        return claims
+
     def revoke_credential(self, owner, credential_id):
         with self.ledger._tx() as con:
             rows = con.run(

@@ -141,12 +141,21 @@ class ImagePostgresTests(unittest.TestCase):
                 self.images.issue_credential("u1", repo["id"])
         with mock.patch.object(config, "IMAGE_TOKEN_KEY", "test-key"):
             credential = self.images.issue_credential(
-                "u1", repo["id"], actions=("pull", "push"), ttl=300)
+                "u1", repo["id"], actions=("pull",), ttl=300)
             claims = self.images.verify_image_token(credential["token"])
             self.assertEqual(claims["cid"], credential["id"])
-            self.assertEqual(claims["act"], ["pull", "push"])
+            self.assertEqual(claims["act"], ["pull"])
             with self.assertRaises(images.ImageError):
                 self.images.revoke_credential("u2", credential["id"])
+            with self.assertRaises(images.ImageError):
+                self.images.authorize_action(
+                    credential["token"], "another-repository", "pull")
+            with self.assertRaises(images.ImageError):
+                self.images.authorize_action(credential["token"], repo["id"], "push")
+            self.assertEqual(
+                self.images.authorize_action(
+                    credential["token"], repo["id"], "pull")["cid"],
+                credential["id"])
             self.images.revoke_credential("u1", credential["id"])
             with self.assertRaises(images.ImageError):
                 self.images.verify_image_token(credential["token"])
