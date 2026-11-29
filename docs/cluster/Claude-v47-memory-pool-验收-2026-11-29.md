@@ -127,3 +127,10 @@
 - 真实现场：影子 16/16 验证后把同一探针项从 rev2 更新到 rev3，激活被拒（`memory rows changed since verification`）；`catch_up` 后 16/16 无强制切换成功；回退原集合后删除探针，15/15。
 - v44 新增 `GET /api/turns/{id}/tool-effects` 与 `POST .../tool-effects/{job}/resolve`：子工具 effect 为 UNKNOWN 时续跑被拒；owner 以 applied/not_applied 核实后写审计并解锁。
 - 真实现场：注入 UNKNOWN 子工具 effect 后 resume 返回 409 `a child tool has unresolved effects`；核实 `NOT_APPLIED` 返回 200；再次 resume 返回 201，新轮 SUCCEEDED。
+
+## v44 自动安全点续跑（工作区，未部署）
+
+- 新增 `agentone/auto_resume.py` 与 `AgentOne` 维护线程：仅选择 FAILED、`checkpoint_safe`、有检查点、会话无活动轮次、无既有续跑、子工具终态且无 UNKNOWN effect、24 小时内失败的轮次。
+- 每个源轮次最多续跑一次（`agent_turns(resume_of)` 部分唯一索引）；自动续跑复用统一入队函数 `agentone/turn_queue.py`，与 API 手动提交同一份 payload/执行/用量/审计逻辑。
+- 开关 `AGENTONE_AUTO_RESUME_SAFE_CHECKPOINTS` 默认关闭；`AGENTONE_AUTO_RESUME_MAX_AGE_SECONDS` 默认 86400。
+- 测试：开关关闭不动作；开启后创建一个续跑轮次并排队；第二轮因活动轮次/已续跑而不重复。local 180、PG 195。

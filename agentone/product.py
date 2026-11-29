@@ -165,6 +165,8 @@ ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_seq INT NOT NULL DEF
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_safe BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_of TEXT;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_checkpoint JSONB;
+CREATE UNIQUE INDEX IF NOT EXISTS agent_turns_resume_once
+  ON agent_turns(resume_of) WHERE resume_of IS NOT NULL;
 CREATE TABLE IF NOT EXISTS tool_approvals (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -1582,7 +1584,7 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,session_id,owner_id,seq,input_text,state,job_id,
                           assistant_message,result,checkpoint,error,
-                          application_id,end_user_id
+                          application_id,end_user_id,resume_of
                      FROM agent_turns WHERE id=:i""", i=turn_id)
             if not rows:
                 return None
@@ -1591,7 +1593,8 @@ class ProductStore:
                     'input': r[4], 'state': r[5], 'job_id': r[6],
                     'assistant_message': r[7], 'result': r[8],
                     'checkpoint': r[9], 'error': r[10],
-                    'application_id': r[11], 'end_user_id': r[12]}
+                    'application_id': r[11], 'end_user_id': r[12],
+                    'resume_of': r[13]}
 
     def finish_turn(self, turn_id, state, assistant_message=None, result=None,
                     checkpoint=None, error=None):

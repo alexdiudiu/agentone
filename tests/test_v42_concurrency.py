@@ -208,6 +208,28 @@ class V42ConcurrencyTests(unittest.TestCase):
         with self.assertRaises(ProductError):
             product.resume_turn("u1", resumed["id"])
 
+    def test_auto_resume_safe_turn_once_when_enabled(self):
+        from agentone import auto_resume
+        from agentone.store import PlatformStore
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        store = PlatformStore(self.db)
+        product.save_turn_checkpoint(
+            job_id, {"messages": [{"role": "user", "content": "x"}],
+                     "round": 1}, 1, True)
+        self.db.fail(job_id, "w1", fence, "runtime disappeared")
+        product.finish_turn("t1", "FAILED", error="runtime disappeared")
+        with mock.patch.object(config, "AUTO_RESUME_SAFE_CHECKPOINTS", False):
+            self.assertEqual(auto_resume.run_once(self.db, product, store), [])
+        with mock.patch.object(config, "AUTO_RESUME_SAFE_CHECKPOINTS", True):
+            first = auto_resume.run_once(self.db, product, store)
+            self.assertEqual(len(first), 1)
+            resumed = product.get_turn(first[0]["resumed"])
+            self.assertEqual(resumed["resume_of"], "t1")
+            self.assertEqual(resumed["state"], "QUEUED")
+            self.assertIsNotNone(resumed["job_id"])
+            self.assertEqual(auto_resume.run_once(self.db, product, store), [])
+
     def test_unknown_tool_effect_blocks_resume_until_owner_resolves(self):
         from agentone.product import ProductError
         job_id, fence = self._running_job()

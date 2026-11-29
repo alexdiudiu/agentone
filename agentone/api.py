@@ -916,72 +916,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ProductError("workspace write failed")
 
     def _enqueue_turn(self, user, agent, session, turn_id):
-        existing = self.product.get_turn(turn_id)
-        if existing and existing.get("job_id"):
-            return existing["job_id"]
-        version = self.product.get_version(user["id"], session["version_id"])
-        if not version:
-            raise ProductError("session version missing")
-        if not self.product.check_quota(user["id"], "turns_per_session",
-                                        session_id=session["id"]):
-            raise ProductError("turn quota exceeded")
-        byo_image = version.get("mode") == "byo_image"
-        payload = {
-            "kind": "byo_image_turn" if byo_image else "agent_turn",
-            "agent_id": agent["id"],
-            "session_id": session["id"],
-            "turn_id": turn_id,
-            "version_id": version["id"],
-            "runtime_kind": version["runtime_kind"],
-            "application_id": session.get("application_id"),
-            "end_user_id": session.get("end_user_id"),
-            "data_prefix": self._session_prefix(
-                agent["id"], session["id"], session.get("application_id"),
-                session.get("end_user_id")) + "/",
-        }
-        request_id = getattr(self, "request_id", None)
-        if request_id:
-            payload["request_id"] = request_id
-        # Adopted executions must not restart a fresh full budget.
-        payload["deadline_at"] = int(time.time()) + config.TASK_TIMEOUT_SECONDS
-        if version["mode"] == "configured":
-            timeout = normalize_loop((version.get("capabilities") or {}).get("loop")).get("timeout_seconds")
-            if timeout is not None:
-                payload["hard_deadline_at"] = int(time.time()) + min(timeout, config.TASK_TIMEOUT_SECONDS)
-
-        spec = agent.get("spec") or {}
-        if isinstance(spec, str):
-            try:
-                spec = json.loads(spec)
-            except ValueError:
-                spec = {}
-        if spec.get("vpc_id"):
-            payload["vpc_id"] = spec["vpc_id"]
-        if byo_image:
-            payload["image"] = version.get("image_ref")
-            payload["image_digest"] = version.get("image_digest")
-        elif version["runtime_kind"] == "container":
-            payload["image"] = config.AGENT_IMAGE
-        else:
-            if version["runtime_kind"] == "cube" and spec.get("template"):
-                payload["template"] = spec["template"]
-            if version["runtime_kind"] == "vm" and spec.get("image"):
-                payload["image"] = spec["image"]
-        job_id = self.ledger.enqueue("agent_turn", payload,
-                                     idempotency_key=turn_id, tenant=user["id"])
-        self.product.attach_turn_job(turn_id, job_id)
-        self.product.create_execution({"id": turn_id}, job_id,
-                                      version["runtime_kind"], version["id"])
-        self.product.record_usage(user["id"], "turn", 1, "turn",
-                                  agent_id=agent["id"], session_id=session["id"],
-                                  execution_id=job_id,
-                                  application_id=session.get("application_id"),
-                                  end_user_id=session.get("end_user_id"))
-        self.product.audit(user["id"], user["username"], "turn.enqueue",
-                           "turn:" + turn_id, {"job": job_id},
-                           application_id=session.get("application_id"),
-                           end_user_id=session.get("end_user_id"))
-        return job_id
+        from .turn_queue import enqueue_turn
+        return enqueue_turn(
+            self.ledger, self.product, agent, session, turn_id,
+            request_id=getattr(self, "request_id", None),
+            actor=user["username"])
 
     def _job_context(self, principal):
         job = principal["payload"]["j"]

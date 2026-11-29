@@ -17,7 +17,7 @@ from provider.task_ledger import (
 from . import config, knowledge_index, memory_engine, memory_index, workload_token
 from .lease import LeaseLost
 from .product import ProductStore
-from . import workspace_staging, warm_pool
+from . import auto_resume, workspace_staging, warm_pool
 from .storage import S3
 from .runtime import get_runtime, vpc_mac
 from .store import PlatformStore
@@ -1064,6 +1064,8 @@ def reconcile_loop(ledger, adapter_factory=None):
     threading.Thread(target=pool_manager.loop, name="cube-warm-pool", daemon=True).start()
     threading.Thread(target=_maintain_derived_state, args=(ledger,),
                      name="derived-state-maintenance", daemon=True).start()
+    threading.Thread(target=auto_resume.loop, args=(ledger,),
+                     name="auto-resume", daemon=True).start()
     last_sweep = 0
     while True:
         try:
