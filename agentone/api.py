@@ -1479,6 +1479,13 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1))})
             except ImageError as exc:
                 return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/accounts$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.images.list_registry_accounts(
+                    user["id"], match.group(1))})
+            except ImageError as exc:
+                return self._send(404, {"error": str(exc)})
         match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/captures$", self.path)
         if match:
             try:
@@ -2476,6 +2483,31 @@ class Handler(BaseHTTPRequestHandler):
             self.product.audit(user["id"], user["username"],
                                "image.version.decide", "image:" + match.group(1),
                                {"state": result["approval_state"]})
+            return self._send(200, result)
+
+        match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/accounts$", self.path)
+        if match:
+            try:
+                account = self.images.issue_registry_account(
+                    user["id"], match.group(1))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.account.issue",
+                               "repository:" + match.group(1),
+                               {"username": account["username"]})
+            return self._send(201, account)
+
+        match = re.match(r"^/api/images/accounts/([0-9a-f-]+)/revoke$", self.path)
+        if match:
+            try:
+                result = self.images.revoke_registry_account(
+                    user["id"], match.group(1))
+            except ImageError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "image.account.revoke",
+                               "account:" + match.group(1))
             return self._send(200, result)
 
         match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/credentials$", self.path)

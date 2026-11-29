@@ -21,6 +21,12 @@ class ImageHelperTests(unittest.TestCase):
         self.assertFalse(images.DIGEST.match("sha256:short"))
         self.assertFalse(images.DIGEST.match("sha512:" + "a" * 64))
 
+    def test_htpasswd_digest_is_sha_format(self):
+        line = images.htpasswd_digest("secret")
+        self.assertTrue(line.startswith("{SHA}"))
+        self.assertEqual(len(line), 5 + 28)  # base64(sha1) is 28 chars
+        self.assertNotIn("secret", line)
+
     def test_signed_token_round_trip_and_expiry(self):
         claims = {"cid": "c1", "repo": "r1", "act": ["pull"],
                   "exp": int(time.time()) + 60}
@@ -133,6 +139,22 @@ class ImagePostgresTests(unittest.TestCase):
             "u1", repo["id"], "container", "job-1")
         self.assertEqual(capture["state"], "REQUESTED")
         self.assertEqual(len(self.images.list_captures("u1", repo["id"])), 1)
+
+    def test_registry_accounts_are_single_active_and_htpasswd_render(self):
+        repo = self.images.create_repository("u1", "accounts")
+        first = self.images.issue_registry_account("u1", repo["id"])
+        self.assertTrue(first["username"].startswith("u-"))
+        second = self.images.issue_registry_account("u1", repo["id"])
+        accounts = self.images.list_registry_accounts("u1", repo["id"])
+        self.assertEqual(sum(1 for a in accounts if a["state"] == "ACTIVE"), 1)
+        self.assertEqual(accounts[0]["username"], second["username"])
+        rendered = self.images.render_htpasswd()
+        self.assertIn(second["username"] + ":{SHA}", rendered)
+        self.assertNotIn(first["username"], rendered)
+        self.images.revoke_registry_account("u1", second["id"])
+        self.assertEqual(self.images.render_htpasswd(), "")
+        with self.assertRaises(images.ImageError):
+            self.images.revoke_registry_account("u2", second["id"])
 
     def test_credentials_are_signed_revocable_and_owner_scoped(self):
         repo = self.images.create_repository("u1", "creds")

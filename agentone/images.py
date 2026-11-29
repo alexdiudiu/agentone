@@ -71,6 +71,18 @@ CREATE TABLE IF NOT EXISTS image_credentials (
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS registry_accounts (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  repository_id TEXT NOT NULL,
+  username TEXT NOT NULL UNIQUE,
+  htpasswd TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS registry_accounts_owner
+  ON registry_accounts(owner_id, state);
 CREATE TABLE IF NOT EXISTS image_captures (
   id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL,
@@ -116,6 +128,12 @@ def verify_credential_token(token, key, now=None):
     if float(claims.get("exp") or 0) <= now:
         return None
     return claims
+
+
+def htpasswd_digest(password):
+    """Distribution's go-htpasswd accepts the {SHA} (SHA1 base64) format."""
+    raw = hashlib.sha1(str(password).encode()).digest()
+    return "{SHA}" + base64.b64encode(raw).decode()
 
 
 def _row_repository(r):
@@ -326,6 +344,55 @@ class ImageStore:
         if version["runtime_kind"] not in repo["runtime_kinds"]:
             raise ImageError("runtime kind no longer enabled")
         return version
+
+    # ------------------------------------------------------- registry accounts
+    def issue_registry_account(self, owner, repo_id):
+        """One active basic-auth account per owner/repository; password once."""
+        password = secrets.token_urlsafe(24)
+        username = "u-%s-%s" % (str(owner)[:8], secrets.token_hex(4))
+        line = htpasswd_digest(password)
+        with self.ledger._tx() as con:
+            self._repository(con, owner, repo_id)
+            con.run("""UPDATE registry_accounts SET state='REVOKED',revoked_at=now()
+                        WHERE owner_id=:o AND repository_id=:r AND state='ACTIVE'""",
+                    o=owner, r=repo_id)
+            account_id = str(uuid.uuid4())
+            con.run("""INSERT INTO registry_accounts(
+                           id,owner_id,repository_id,username,htpasswd)
+                       VALUES(:i,:o,:r,:u,:h)""",
+                    i=account_id, o=owner, r=repo_id, u=username, h=line)
+        return {"id": account_id, "username": username, "password": password}
+
+    def revoke_registry_account(self, owner, account_id):
+        with self.ledger._tx() as con:
+            rows = con.run("""UPDATE registry_accounts SET state='REVOKED',
+                                  revoked_at=now()
+                               WHERE id=:i AND owner_id=:o AND state='ACTIVE'
+                               RETURNING id""", i=account_id, o=owner)
+            if not rows:
+                raise ImageError("registry account not found or already revoked")
+        return {"id": account_id, "state": "REVOKED"}
+
+    def list_registry_accounts(self, owner, repo_id=None):
+        with self.ledger._tx() as con:
+            if repo_id:
+                self._repository(con, owner, repo_id, active=False)
+                rows = con.run("""SELECT id,repository_id,username,state,created_at
+                                    FROM registry_accounts
+                                   WHERE owner_id=:o AND repository_id=:r
+                                   ORDER BY created_at DESC""", o=owner, r=repo_id)
+            else:
+                rows = con.run("""SELECT id,repository_id,username,state,created_at
+                                    FROM registry_accounts WHERE owner_id=:o
+                                   ORDER BY created_at DESC""", o=owner)
+        return [{"id": r[0], "repository_id": r[1], "username": r[2],
+                 "state": r[3], "created_at": r[4]} for r in rows]
+
+    def render_htpasswd(self):
+        with self.ledger._tx() as con:
+            rows = con.run("""SELECT username,htpasswd FROM registry_accounts
+                               WHERE state='ACTIVE' ORDER BY username""")
+        return "".join("%s:%s\n" % (r[0], r[1]) for r in rows)
 
     # --------------------------------------------------------------- capture
     def request_capture(self, owner, repo_id, source_kind, source_ref):
