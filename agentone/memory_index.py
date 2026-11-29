@@ -7,7 +7,7 @@ tenant's memory or resurrect a deleted one.
 import logging
 import uuid
 
-from . import ai
+from . import ai, config
 from .lease import LeaseLost, check
 
 log = logging.getLogger("agentone.memory_index")
@@ -99,9 +99,78 @@ def hit_matches_revision(hit, revision):
     return (hit.get("payload") or {}).get("revision") == revision
 
 
-def _delete_points(ids):
+def embedding_source():
+    """Frozen identity of the embedder that produced a vector."""
+    return "bge-m3:%d" % config.MEMORY_EMBED_DIM
+
+
+def active_collection(ledger):
+    """PG is the generation pointer so switch/rollback is one transaction."""
     try:
-        ai.delete(ids)
+        with ledger._tx() as con:
+            rows = con.run(
+                "SELECT collection FROM memory_generations "
+                "WHERE state='ACTIVE' LIMIT 1")
+        return rows[0][0] if rows else config.MEMORY_COLLECTION
+    except Exception:
+        # Pre-migration databases keep working with the configured collection.
+        return config.MEMORY_COLLECTION
+
+
+def register_generation(ledger, collection, source=None):
+    """Record a shadow generation; never changes the active pointer."""
+    if not collection or collection == config.MEMORY_COLLECTION:
+        raise ValueError("shadow collection must differ from the configured one")
+    with ledger._tx() as con:
+        con.run(
+            """INSERT INTO memory_generations(collection,state,embedding_source)
+               VALUES(:c,'SHADOW',:s)
+               ON CONFLICT (collection) DO UPDATE
+                 SET embedding_source=excluded.embedding_source
+               WHERE memory_generations.state <> 'ACTIVE'""",
+            c=collection, s=source or embedding_source())
+        state = con.run("SELECT state FROM memory_generations "
+                        "WHERE collection=:c", c=collection)[0][0]
+    return {"collection": collection, "state": state}
+
+
+def activate_generation(ledger, collection, source=None):
+    """Atomically point all processes at one generation; old stays readable."""
+    with ledger._tx() as con:
+        if source:
+            con.run("UPDATE memory_generations SET embedding_source=:s "
+                    "WHERE collection=:c", s=source, c=collection)
+        rows = con.run("SELECT state FROM memory_generations "
+                       "WHERE collection=:c FOR UPDATE", c=collection)
+        if not rows:
+            raise ValueError("generation is not registered")
+        previous = con.run(
+            "SELECT collection FROM memory_generations "
+            "WHERE state='ACTIVE' AND collection<>:c", c=collection)
+        con.run("UPDATE memory_generations SET state='RETIRED',activated_at=NULL "
+                "WHERE state='ACTIVE' AND collection<>:c", c=collection)
+        con.run("UPDATE memory_generations SET state='ACTIVE',activated_at=now() "
+                "WHERE collection=:c", c=collection)
+    return {"active": collection,
+            "previous": previous[0][0] if previous else None}
+
+
+def generation_rows(ledger):
+    try:
+        with ledger._tx() as con:
+            return [{"collection": r[0], "state": r[1],
+                     "embedding_source": r[2],
+                     "activated_at": (r[3].isoformat() if r[3] else None)}
+                    for r in con.run(
+                        """SELECT collection,state,embedding_source,activated_at
+                             FROM memory_generations ORDER BY created_at""")]
+    except Exception:
+        return []
+
+
+def _delete_points(ids, name=None):
+    try:
+        ai.delete(ids, name=name)
     except ai.AiError as exc:
         if exc.status != 404:
             raise
@@ -121,13 +190,15 @@ def index_one(ledger, target, target_id, owner, action="upsert", revision=None,
         return {"indexed": False, "skipped": state.lower()}
 
     # Retire only older generations; a delayed request cannot touch a newer one.
+    collection = active_collection(ledger)
     retired = [target_id]  # legacy point
     if current > 1:
         retired.append(point_id(target, target_id, current - 1))
     try:
         if state != "ACTIVE" or not text_of(row, target).strip():
             check(guard)
-            _delete_points(retired + [point_id(target, target_id, current)])
+            _delete_points(retired + [point_id(target, target_id, current)],
+                           collection)
             check(guard)
             marked = mark(ledger, target, target_id, "INDEXED", revision=current, guard=guard)
             return {"indexed": False, "deleted": True, "current": marked}
@@ -136,9 +207,9 @@ def index_one(ledger, target, target_id, owner, action="upsert", revision=None,
         vector = ai.embed([text_of(row, target).strip()])[0]
         check(guard)
         ai.upsert([{"id": point_id(target, target_id, current), "vector": vector,
-                    "payload": payload_of(row, target)}])
+                    "payload": payload_of(row, target)}], name=collection)
         check(guard)
-        _delete_points(retired)
+        _delete_points(retired, collection)
         check(guard)
         marked = mark(ledger, target, target_id, "INDEXED", revision=current, guard=guard)
         return {"indexed": marked, "dim": len(vector), "current": marked}
@@ -238,7 +309,9 @@ def audit_index_page(ledger, target, after="", limit=100):
     if not rows:
         return ""
     try:
-        result = ai.retrieve_points([point_id(target, row[0], row[2]) for row in rows])
+        result = ai.retrieve_points(
+            [point_id(target, row[0], row[2]) for row in rows],
+            name=active_collection(ledger))
         points = {str(point["id"]): point.get("payload") or {}
                   for point in result.get("result") or []}
     except ai.AiError as exc:

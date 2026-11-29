@@ -72,6 +72,7 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 
 - `test_memory_retrieval.py` 随 local 分组运行单元部分（分词、精确 key 边界、RRF 排序来源、Embedding/向量故障降级、阈值与 revision/hash 拒绝、并发删除后复读、预算整条保留）；配置 `LEDGER_DSN` 后随 postgres 分组运行真实 PostgreSQL 部分，覆盖 pg8000 数组参数、应用/最终用户/session/实例的 NULL 精确隔离、过期与删除排除、语义命中按 PG 当前状态复读，以及 session 事实默认 7 天 TTL、long_term 无默认 TTL、更新生成的新候选同样带 TTL 且不追溯改写既有期限。跳过不算数据库验收。
 - `MIN_SEMANTIC_SCORE=0.35` 是当前 BGE-M3 平台策略常量，不是冲突阈值；语义不可用时保留词法结果，空查询直接返回空。
+- `memory_generation_migrate.py` 为显式预览运维入口：`build --collection` 重建影子集合、`verify` 校验覆盖率、`activate` 原子切换 PG 指针、`status` 查看代际；`delete` 必须重复集合名且拒绝当前配置/活动集合。
 - 近似冲突策略：候选列表在同一精确作用域内与 ACTIVE 事实做词法 Jaccard（`NEAR_DUPLICATE_THRESHOLD=0.85`），只附加 `near_duplicate_of`/`near_duplicate_score` 供审核参考，不自动合并、不自动晋升、不改写事实；显式 `supersedes` 的更新提案不重复标记。该策略不替代语义相似度分析。
 
 ## 流式、上传与启动性能续做

@@ -82,3 +82,26 @@ Cube 0.7.3 chart 提供：
 同版本 30 轮：Cube 冷中位数 2092.75 ms、样本 P95 2604.72 ms；Cube 热 27/30 命中，中位数 1109.15 ms、P95 2094.09 ms，命中时创建段 30.7 ms，`runtime_create_started → workspace_ready` 615.8 ms。Container 冷 30 轮中位数 2102.40 ms。上一摘要对照为 Cube 冷 3233.67 ms、热命中 3185.10 ms、Container 冷 3265.70 ms；改善同时来自连接复用与预热池。原始数据在 ebn0003 `/root/agentone-build-v47-memory-pool-20261129-05-{cold,warm,container}/`，脱敏汇总见 [证据](../../evidence/performance/2026-11-29/README.md)。
 
 池命中率在背靠背流量下受单容量补池周期限制（27/30）；完整轮次仍包含排队与 0.5 秒客户端轮询，不能把 615.8 ms 启动段直接当成端到端承诺。Container 通用预热协议仍未实现。完整结论与未完成项见 [v47 验收](Claude-v47-memory-pool-验收-2026-11-29.md)。
+
+### 腾讯 CubeSandbox 60ms 口径与本站实测（2026-11-29）
+
+腾讯 CubeSandbox 官方资料宣称冷启动低于 60ms（单并发约 41ms，50 并发平均 67–92ms），并明确其手段是“预快照池化 + CubeCoW 写时复制 + EPT 惰性加载”，即用快照恢复替代完整 Guest OS 启动；另有快照/克隆/回滚与自动暂停恢复。该指标是 CubeBench 在裸金属上测得的**沙箱创建/恢复**时延，不包含 Agent 引导、Python 启动、平台 HTTP、工作区准备或模型循环。[官方简介](https://docs.cubesandbox.com/zh/guide/introduction)、[开源仓库](https://github.com/TencentCloud/CubeSandbox)、[腾讯云发布稿](https://www.tencentcloud.com/dynamic/news-details/101123)、[QCon 议题](https://qcon.infoq.cn/2026/shanghai/presentation/7393)。
+
+本站不是同一口径，也不应直接对比：
+
+- 现有 READY guest 池的沙箱获取段（`runtime_create_started → runtime_created`）中位数 **30.7ms**，已经是“直接交付已启动实例”，优于 60ms 的沙箱创建口径；
+- 池命中后的 `runtime_create_started → workspace_ready` 为 **615.8ms**，主要耗时是 Cube 执行通道 + Guest Python 引导 + 经 NodePort/代理的首个平台请求，不是 microVM 启动；
+- 因此“60ms”不能作为 Agent 启动承诺，本站也不宣称达到该数字。
+
+快照池可行性实测（本集群 Cube 控制面 0.7.3 / SDK 0.8.0，预览 API Pod 内）：
+
+| 操作 | 结果 |
+| --- | --- |
+| 新建模板 guest | 682.9ms |
+| guest 首条命令 | 638.7ms（后续同类命令约 30–140ms） |
+| `fork(1)` | HTTP 404，当前控制面不支持 |
+| `create_snapshot`（full） | 24838ms，不适合按次领取 |
+| `clone(1)` | 失败：源 sandbox 不在 running 状态 |
+| 探针清理 | 已删除探针 guest 与自建快照；保留复测前已存在的 `snap-717a…`，未触碰 |
+
+结论：预快照池化在腾讯的 CubeCoW/本地存储优化下成立，但本站当前控制面与存储不支持可用快照路径；继续使用“常驻 READY guest、领取即转移、用后销毁”的池更简单且沙箱获取更快。若要接近 60ms 的**端到端**体验，需要 Guest 内常驻 runner、近端数据通道和工作区预置，这属于新一轮设计，不能靠开启快照开关获得。

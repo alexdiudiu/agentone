@@ -12,7 +12,7 @@ import os
 import unittest
 from unittest import mock
 
-from agentone import memory_retrieval
+from agentone import config, memory_retrieval
 
 DSN = os.environ.get("LEDGER_DSN")
 
@@ -286,6 +286,37 @@ class NearDuplicateTests(unittest.TestCase):
         self.assertLess(memory_retrieval.jaccard("项目进度正常", "项目风险偏高"), 0.5)
 
 
+class GenerationPointerUnitTests(unittest.TestCase):
+    class _Con:
+        def __init__(self, rows=None, error=None):
+            self.rows, self.error = rows, error
+
+        def run(self, sql, **params):
+            if self.error:
+                raise self.error
+            return self.rows
+
+    def _ledger(self, con):
+        class _L:
+            @contextlib.contextmanager
+            def _tx(inner):
+                yield con
+        return _L()
+
+    def test_missing_table_or_row_falls_back_to_config(self):
+        from agentone import memory_index
+        fallback = memory_index.active_collection(self._ledger(self._Con(error=RuntimeError())))
+        self.assertEqual(fallback, config.MEMORY_COLLECTION)
+        empty = memory_index.active_collection(self._ledger(self._Con(rows=[])))
+        self.assertEqual(empty, config.MEMORY_COLLECTION)
+
+    def test_active_row_wins(self):
+        from agentone import memory_index
+        self.assertEqual(
+            memory_index.active_collection(self._ledger(self._Con(rows=[("shadow",)]))),
+            "shadow")
+
+
 @unittest.skipUnless(DSN, "LEDGER_DSN not set; skipping PostgreSQL retrieval tests")
 class MemoryRetrievalPostgresTests(unittest.TestCase):
     @classmethod
@@ -305,8 +336,9 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
 
     def setUp(self):
         with self.db._tx() as con:
-            for table in ("memory_facts", "memory_fact_changes",
-                          "memory_items", "memory_events", "ledger_jobs",
+            for table in ("memory_generations", "memory_facts",
+                          "memory_fact_changes", "memory_items",
+                          "memory_events", "ledger_jobs",
                           "agent_execution_events", "agent_executions",
                           "agent_turns", "session_files", "session_file_versions",
                           "agent_sessions", "agent_service_revisions",
@@ -316,6 +348,10 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
             con.run("DELETE FROM platform_users")
             con.run("INSERT INTO platform_users(id,username,token_hash,role) "
                     "VALUES('u1','u1','h1','user'),('u2','u2','h2','user')")
+            con.run("""INSERT INTO memory_generations(
+                           collection,state,embedding_source,activated_at)
+                       VALUES(:c,'ACTIVE','bge-m3:1024',now())""",
+                    c=config.MEMORY_COLLECTION)
 
     def _item(self, record_id, text, owner="u1", agent="g1",
               application=None, end_user=None, session=None,
@@ -451,6 +487,59 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
                 mock.patch.object(memory_retrieval.ai, "search", side_effect=search):
             out = memory_retrieval.retrieve(self.db, self._ctx(), "alpha", 6)
         self.assertEqual(out, [])
+
+    def test_generation_pointer_switch_and_rollback(self):
+        from agentone import memory_index
+        self.assertEqual(memory_index.active_collection(self.db),
+                         config.MEMORY_COLLECTION)
+        memory_index.register_generation(self.db, "shadow-pointer")
+        switched = memory_index.activate_generation(self.db, "shadow-pointer")
+        self.assertEqual(switched["previous"], config.MEMORY_COLLECTION)
+        self.assertEqual(memory_index.active_collection(self.db), "shadow-pointer")
+        states = {row["collection"]: row["state"]
+                  for row in memory_index.generation_rows(self.db)}
+        self.assertEqual(states["shadow-pointer"], "ACTIVE")
+        self.assertEqual(states[config.MEMORY_COLLECTION], "RETIRED")
+        memory_index.activate_generation(self.db, config.MEMORY_COLLECTION)
+        self.assertEqual(memory_index.active_collection(self.db),
+                         config.MEMORY_COLLECTION)
+        with self.assertRaises(ValueError):
+            memory_index.activate_generation(self.db, "not-registered")
+
+    def test_only_one_generation_can_be_active(self):
+        from agentone import memory_index
+        memory_index.register_generation(self.db, "shadow-unique")
+        memory_index.activate_generation(self.db, "shadow-unique")
+        with self.assertRaises(Exception):
+            with self.db._tx() as con:
+                con.run("""INSERT INTO memory_generations(collection,state)
+                           VALUES('another-active','ACTIVE')""")
+
+    def test_index_writes_to_the_active_generation(self):
+        from agentone import memory_index
+        self._item("indexed-item", "alpha indexed")
+        memory_index.register_generation(self.db, "shadow-index")
+        memory_index.activate_generation(self.db, "shadow-index")
+        with mock.patch.object(memory_index.ai, "embed",
+                               return_value=[[0.0] * 4]), \
+                mock.patch.object(memory_index.ai, "upsert") as up, \
+                mock.patch.object(memory_index.ai, "delete") as delete:
+            memory_index.index_one(self.db, "item", "indexed-item", "u1")
+        self.assertEqual(up.call_args.kwargs["name"], "shadow-index")
+        self.assertEqual(delete.call_args.kwargs["name"], "shadow-index")
+
+    def test_retrieval_searches_the_active_generation(self):
+        from agentone import memory_index
+        self._item("search-item", "alpha search")
+        memory_index.register_generation(self.db, "shadow-search")
+        memory_index.activate_generation(self.db, "shadow-search")
+        with mock.patch.object(memory_retrieval.ai, "embed",
+                               return_value=[[0.0]]), \
+                mock.patch.object(memory_retrieval.ai, "search",
+                                  return_value={"result": []}) as search:
+            memory_retrieval.retrieve(self.db, self._ctx(), "alpha")
+        self.assertEqual({call.kwargs.get("name") for call in search.call_args_list},
+                         {"shadow-search"})
 
     def test_candidate_list_flags_near_duplicate_without_merging(self):
         base = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike"

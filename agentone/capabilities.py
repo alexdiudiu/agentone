@@ -10,7 +10,7 @@ import re
 import secrets
 import uuid
 
-from . import mcp as mcp_client
+from . import config, mcp as mcp_client
 
 MCP_SERVICE = 'runtime-docs-v1'
 MCP_TOOLS = ('runtime_info', 'workspace_rules')
@@ -207,6 +207,15 @@ CREATE TABLE IF NOT EXISTS memory_events (
 );
 CREATE INDEX IF NOT EXISTS memory_events_owner
   ON memory_events(owner_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS memory_generations (
+  collection TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'SHADOW',
+  embedding_source TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  activated_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS memory_generations_active
+  ON memory_generations(state) WHERE state='ACTIVE';
 CREATE TABLE IF NOT EXISTS mcp_services (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -278,6 +287,15 @@ class CapabilityStore:
                        ON CONFLICT(id) DO NOTHING""",
                     i=MCP_SERVICE, n='AgentOne runtime docs',
                     h=MCP_CATALOG_SHA, t=json.dumps(list(MCP_TOOLS)))
+            from . import memory_index
+            con.run("""INSERT INTO memory_generations(
+                           collection,state,embedding_source,activated_at)
+                       SELECT :c,'ACTIVE',:s,now()
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM memory_generations WHERE state='ACTIVE')
+                       ON CONFLICT (collection) DO NOTHING""",
+                    c=config.MEMORY_COLLECTION,
+                    s=memory_index.embedding_source())
 
     # ------------------------------------------------------------- skills
     def create_skill(self, owner, name, content):
@@ -807,7 +825,8 @@ class CapabilityStore:
                     if scope_ctx.get(field) is not None:
                         must.append({"key": field, "match": {"value": scope_ctx[field]}})
                 hits = ai.search(vector, query_filter={"must": must},
-                                 limit=max(int(limit) * 2, 10))
+                                 limit=max(int(limit) * 2, 10),
+                                 name=memory_index.active_collection(self.ledger))
                 points = hits.get("result") or []
                 ids = [rid for p in points if (rid := memory_index.hit_record_id(p))]
                 if ids:

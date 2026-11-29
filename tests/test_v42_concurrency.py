@@ -188,7 +188,7 @@ class V42ConcurrencyTests(unittest.TestCase):
         self._fact("a-missing", "ACTIVE", 1)
         self._fact("b-newer", "ACTIVE", 1)
 
-        def retrieve(_ids):
+        def retrieve(_ids, name=None):
             with self.db._tx() as con:
                 con.run("""UPDATE memory_facts SET revision=2,index_state='PENDING'
                             WHERE id='b-newer'""")
@@ -611,7 +611,7 @@ class V42ConcurrencyTests(unittest.TestCase):
 
         with mock.patch.object(memory_index.ai, "upsert", side_effect=delayed_upsert), \
                 mock.patch.object(memory_index.ai, "delete",
-                                  side_effect=lambda ids: [points.pop(i, None) for i in ids]), \
+                                  side_effect=lambda ids, name=None: [points.pop(i, None) for i in ids]), \
                 mock.patch.object(memory_index.ai, "embed", return_value=[[0.0]]):
             first_worker.handle(first)
         job = self.db.get(job_id)

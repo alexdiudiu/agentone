@@ -108,7 +108,8 @@ def retrieve(ledger, ctx, query, limit=6):
             if ctx.get(field) is not None:
                 must.append({"key": field, "match": {"value": ctx[field]}})
         try:
-            points = ai.search(vector, query_filter={"must": must}, limit=40).get("result") or []
+            points = ai.search(vector, query_filter={"must": must}, limit=40,
+                               name=memory_index.active_collection(ledger)).get("result") or []
             ids = list({memory_index.hit_record_id(p) for p in points})
             with ledger._tx() as con:
                 rows = _rows(con, kind, where + " AND id=ANY(:ids)", params, ids=ids) if ids else []

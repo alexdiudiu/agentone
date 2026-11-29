@@ -239,7 +239,9 @@ class RecoveryTests(unittest.TestCase):
             product_factory=lambda ledger: product, monitor=True)
         deadline = time.time() + 15
         while time.time() < deadline:
-            if self.db.get(job_id)["state"] in (L.SUCCEEDED, L.FAILED, L.CANCELLED):
+            row = self.db.get(job_id)
+            if (row["state"] in (L.SUCCEEDED, L.FAILED, L.CANCELLED)
+                    and row["release_state"] == L.RELEASE_RELEASED):
                 break
             time.sleep(0.5)
         row = self.db.get(job_id)

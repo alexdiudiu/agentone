@@ -276,8 +276,11 @@ class PgFactStore:
         return sha
 
     # ---------------------------------------------------------- contract
+    def _ns(self):
+        return memory_index.active_collection(self.ledger)
+
     def create_col(self, name=None, vector_size=None, distance=None):
-        ai.ensure_collection(name or self.collection)
+        ai.ensure_collection(name or self._ns())
 
     def insert(self, vectors, payloads=None, ids=None):
         payloads = payloads or [{} for _ in vectors]
@@ -306,7 +309,7 @@ class PgFactStore:
             check(self.guard)
             ai.upsert([{"id": memory_index.point_id("fact", pid, 1),
                         "vector": vector, "payload": point}],
-                      name=self.collection)
+                      name=self._ns())
 
     def search(self, query=None, vectors=None, top_k=5, filters=None):
         scope = self._scope()
@@ -322,7 +325,7 @@ class PgFactStore:
             must.append({"key": "session_id",
                          "match": {"value": scope["session_id"]}})
         result = ai.search(vectors, query_filter={"must": must},
-                           limit=max(int(top_k) * 2, 10), name=self.collection)
+                           limit=max(int(top_k) * 2, 10), name=self._ns())
         hits, seen = [], set()
         with self.ledger._tx() as con:
             for point in result.get("result") or []:
@@ -394,7 +397,7 @@ class PgFactStore:
         check(self.guard)
         ai.upsert([{"id": memory_index.point_id("fact", new_id, 1),
                     "vector": vector, "payload": point}],
-                  name=self.collection)
+                  name=self._ns())
 
     @staticmethod
     def _load_row_from_payload(hit):
@@ -453,7 +456,7 @@ class PgFactStore:
                 "revision": r[10], "memory_instance_id": r[11]})) for r in rows], None
 
     def list_cols(self):
-        return [self.collection]
+        return [self._ns()]
 
     def delete_col(self):
         return None
