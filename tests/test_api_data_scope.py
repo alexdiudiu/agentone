@@ -59,11 +59,15 @@ def test_completion_stages_binary_separately_and_reads_the_committed_reference()
     _, _, second_key = second[0]
     assert raw == b"\x00\xff"
     assert first_key != second_key
-    assert h.product.mock_calls == []
+    assert h.product.register_workspace_stage.call_count == 2
+    h.product.register_workspace_stage.assert_any_call("owner", "session", first_key)
+    h.product.register_workspace_stage.assert_any_call("owner", "session", second_key)
+    h.product.commit_file.assert_not_called()
     h.files.write.assert_not_called()
 
     h._discard_completion_files(second)
-    h.s3.delete.assert_called_once_with(h.TURN_ARTIFACT_BUCKET, second_key)
+    h.product.discard_workspace_stage.assert_called_once_with(second_key)
+    h.s3.delete.assert_not_called()
     h.product.file_object_key.return_value = first_key
     h.s3.get.return_value = raw
     assert h._read_workspace("owner", "agent", "session", "report.bin", 1) == raw
@@ -161,3 +165,44 @@ def test_browser_downloads_only_opted_in_artifacts_from_its_session(enabled, pat
         h._read_workspace.assert_not_called()
     if expected == 200 and path.endswith("/files"):
         assert h._send.call_args.args[1] == {"items": [{"name": "report.bin", "bytes": 2}]}
+
+
+def test_browser_upload_requires_feature_and_bounded_payload():
+    h = object.__new__(Handler)
+    h.product, h.s3 = Mock(), Mock()
+    h._send = Mock()
+    dep = {"owner_id": "owner", "application_id": "app"}
+    h.product.get_ui_profile.return_value = {"state": "ACTIVE", "features": {}}
+    h._browser_upload(dep, {"id": "session"}, {"name": "probe.bin", "content_b64": "AA=="})
+    h._send.assert_called_once_with(404, {"error": "upload unavailable"})
+    h.product.register_workspace_stage.assert_not_called()
+    h.s3.put.assert_not_called()
+
+
+def test_endpoint_body_limit_is_checked_before_decoding_or_staging():
+    h = object.__new__(Handler)
+    h._endpoint_auth = Mock(return_value={"kind": "browser"})
+    h.headers = {"Content-Length": "1048577"}
+    h._body = Mock()
+    h._send = Mock()
+    h._endpoint_post()
+    h._send.assert_called_once_with(413, {"error": "request body exceeds limit"})
+    h._body.assert_not_called()
+    assert h.close_connection
+
+
+def test_object_listing_follows_continuation_and_rejects_repeated_tokens():
+    from agentone.storage import S3
+    namespace = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+    first = ('<ListBucketResult ' + namespace + '><IsTruncated>true</IsTruncated>'
+             '<NextContinuationToken>next</NextContinuationToken>'
+             '<Contents><Key>one</Key></Contents></ListBucketResult>').encode()
+    final = ('<ListBucketResult ' + namespace + '><IsTruncated>false</IsTruncated>'
+             '<Contents><Key>two</Key></Contents></ListBucketResult>').encode()
+    storage = S3(endpoint="http://fixture.test", access="fixture", secret="fixture")
+    storage._request = Mock(side_effect=[(200, first), (200, final)])
+    assert storage.list("bucket", "owner/") == ["one", "two"]
+    assert storage._request.call_args.kwargs["query"]["continuation-token"] == "next"
+    storage._request = Mock(side_effect=[(200, first), (200, first)])
+    with pytest.raises(RuntimeError, match="continuation invalid"):
+        storage.list("bucket")

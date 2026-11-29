@@ -304,7 +304,7 @@ class ContainerRuntime:
                     if terminated is not None:
                         code = terminated.exit_code
                 return {"exit_code": code, "stdout": _truncate(stdout), "stderr": ""}
-            time.sleep(2)
+            time.sleep(config.CONTAINER_POLL_SECONDS)
         return {"exit_code": -1, "stdout": self._logs(ref),
                 "stderr": "task timed out after %ss" % (timeout or config.TASK_TIMEOUT_SECONDS)}
 
@@ -388,7 +388,30 @@ class CubeRuntime:
         # same worker, so keeping them on the adapter is sufficient.
         self._data_envs = {}
 
+    def template_fingerprint(self):
+        import hashlib
+        import json
+        from cubesandbox import Template
+
+        info = Template.get(config.CUBE_TEMPLATE_ID, config=self._cfg)
+        if info.status not in ("READY", "PARTIALLY_READY"):
+            raise RuntimeError("pool template is not ready")
+        profile = {key: getattr(info, key, None) for key in (
+            "template_id", "version", "image_info", "job_id",
+            "cpu_count", "memory_mb", "create_request")}
+        if isinstance(profile["create_request"], dict):
+            profile["create_request"] = {
+                key: value for key, value in profile["create_request"].items()
+                if key not in ("requestID", "request_id")}
+        return hashlib.sha256(json.dumps(profile, sort_keys=True, default=str).encode()).hexdigest()
+
     def create(self, job_id, tenant, spec):
+        return self._create(job_id, tenant, spec, "agentone.job")
+
+    def create_pool(self, job_id, tenant, spec):
+        return self._create(job_id, tenant, spec, "agentone.pool_job")
+
+    def _create(self, job_id, tenant, spec, identity_key):
         network = {
             "allow_internet_access": True,
             "allow_out": list(config.CUBE_EGRESS_ALLOW),
@@ -399,11 +422,15 @@ class CubeRuntime:
             config=self._cfg,
             timeout=config.TASK_TIMEOUT_SECONDS + 300,
             network=network,
-            metadata={"agentone.job": job_id, "agentone.tenant": tenant,
+            metadata={identity_key: job_id, "agentone.tenant": tenant,
                       "agentone.fence": str(spec.get("fence") or "")},
         )
         self._data_envs[sandbox.sandbox_id] = _data_env(spec)
         return sandbox.sandbox_id
+
+    def bind(self, ref, spec):
+        """Inject task credentials only after a pool guest is transferred."""
+        self._data_envs[ref] = _data_env(spec)
 
     def _connect(self, ref):
         from cubesandbox import SandboxNotFoundError
@@ -439,15 +466,14 @@ class CubeRuntime:
         reported as unknown, so recovery fails conservatively instead of
         re-running a command that may already have produced side effects."""
         try:
-            sandbox = self._connect(ref)
-        except Exception:
-            return {"status": "unknown"}
-        if sandbox is None:
-            return {"status": "missing"}
-        try:
+            # connect() is a lifecycle mutation and may resume a paused guest.
+            sandbox = self._Sandbox({"sandboxID": ref}, config=self._cfg)
             info = sandbox.get_info()
             state = str(getattr(info, "state", "") or "").lower()
-        except Exception:
+        except Exception as exc:
+            from cubesandbox import SandboxNotFoundError
+            if isinstance(exc, SandboxNotFoundError):
+                return {"status": "missing"}
             return {"status": "unknown"}
         if "running" in state or "paused" in state or "pausing" in state:
             return {"status": "alive"}
@@ -480,11 +506,21 @@ class CubeRuntime:
 
     def delete(self, ref):
         self._data_envs.pop(ref, None)
-        sandbox = self._connect(ref)
-        if sandbox is None:
-            return True
-        sandbox.kill()
-        return True
+        sandbox = self._Sandbox({"sandboxID": ref}, config=self._cfg)
+        try:
+            sandbox.kill()
+        except Exception as exc:
+            from cubesandbox import SandboxNotFoundError
+            if isinstance(exc, SandboxNotFoundError):
+                return True
+            raise
+        # Cube acknowledges deletion before the guest necessarily disappears.
+        # The ledger may close its release obligation only after absence.
+        for _ in range(20):
+            if self.inspect(ref).get("status") == "missing":
+                return True
+            time.sleep(.5)
+        raise RuntimeError("Cube deletion is not yet confirmed")
 
     def find_by_job(self, job_id):
         try:
@@ -493,7 +529,7 @@ class CubeRuntime:
             return None
         for item in items:
             meta = item.get("metadata") or {}
-            if meta.get("agentone.job") == job_id:
+            if (meta.get("agentone.job") or meta.get("agentone.pool_job")) == job_id:
                 return item.get("sandboxID") or item.get("sandbox_id")
         return None
 
@@ -508,7 +544,7 @@ class CubeRuntime:
         out = []
         for item in items:
             meta = item.get("metadata") or {}
-            job_id = meta.get("agentone.job")
+            job_id = meta.get("agentone.job") or meta.get("agentone.pool_job")
             if not job_id:
                 continue
             started = item.get("startedAt")

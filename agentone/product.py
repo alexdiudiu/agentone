@@ -206,6 +206,41 @@ CREATE TABLE IF NOT EXISTS agent_tool_calls (
 );
 CREATE INDEX IF NOT EXISTS agent_tool_calls_turn
   ON agent_tool_calls(turn_id, step_no);
+CREATE TABLE IF NOT EXISTS runtime_pool_entries (
+  id TEXT PRIMARY KEY,
+  pool_key TEXT NOT NULL,
+  job_id TEXT NOT NULL UNIQUE,
+  holder_worker TEXT NOT NULL,
+  holder_fence BIGINT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'CREATING',
+  runtime_ref TEXT UNIQUE,
+  claimed_job_id TEXT UNIQUE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS runtime_pool_available
+  ON runtime_pool_entries(pool_key,state,expires_at);
+CREATE TABLE IF NOT EXISTS workspace_storage_audits (
+  bucket TEXT PRIMARY KEY,
+  object_count BIGINT NOT NULL,
+  referenced_count BIGINT NOT NULL,
+  registered_unreferenced_count BIGINT NOT NULL,
+  untracked_count BIGINT NOT NULL,
+  observed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS workspace_staging (
+  object_key TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'PENDING',
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '5 minutes',
+  next_check_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '5 minutes',
+  last_checked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS workspace_staging_cleanup
+  ON workspace_staging(next_check_at) WHERE state <> 'COMMITTED';
 CREATE TABLE IF NOT EXISTS session_files (
   session_id TEXT NOT NULL REFERENCES agent_sessions(id),
   name TEXT NOT NULL,
@@ -954,7 +989,7 @@ class ProductStore:
         theme = theme if isinstance(theme, dict) else {}
         features = features if isinstance(features, dict) else {}
         features = {k: bool(features.get(k)) for k in
-                    ('files', 'citations', 'streaming')}
+                    ('files', 'citations', 'streaming', 'uploads')}
         if allowed_origins is None:
             allowed_origins = []
         if not isinstance(allowed_origins, list) or len(allowed_origins) > 20:
@@ -1508,6 +1543,42 @@ class ProductStore:
                 s=session_id, o=owner, n=name, v=version)
             return rows[0][0] if rows else None
 
+    def register_workspace_stage(self, owner, session_id, object_key):
+        with self.ledger._tx() as con:
+            if not con.run("SELECT id FROM agent_sessions WHERE id=:s AND owner_id=:o",
+                           s=session_id, o=owner):
+                raise ProductError('session not found')
+            con.run(
+                """INSERT INTO workspace_staging(object_key,owner_id,session_id)
+                   VALUES(:k,:o,:s)""", k=object_key, o=owner, s=session_id)
+
+    def discard_workspace_stage(self, object_key):
+        with self.ledger._tx() as con:
+            con.run(
+                """UPDATE workspace_staging SET state='CLEANUP',next_check_at=now()
+                    WHERE object_key=:k AND state <> 'COMMITTED'""", k=object_key)
+
+    @staticmethod
+    def reference_workspace_stage(con, object_key):
+        if not object_key:
+            return
+        rows = con.run(
+            """SELECT state,expires_at>now() FROM workspace_staging
+                WHERE object_key=:k FOR UPDATE""", k=object_key)
+        if not rows:
+            # Preserve internal callers that already have a committed locator.
+            con.run(
+                """INSERT INTO workspace_staging(object_key,owner_id,session_id,state)
+                   SELECT :k,s.owner_id,v.session_id,'COMMITTED'
+                     FROM session_file_versions v JOIN agent_sessions s ON s.id=v.session_id
+                    WHERE v.object_key=:k LIMIT 1 ON CONFLICT DO NOTHING""", k=object_key)
+            return
+        if rows[0][0] == 'COMMITTED':
+            return
+        if rows[0][0] != 'PENDING' or not rows[0][1]:
+            raise ProductError('workspace stage expired or unavailable')
+        con.run("UPDATE workspace_staging SET state='COMMITTED' WHERE object_key=:k", k=object_key)
+
     def commit_file(self, owner, session_id, name, data, artifact=False,
                     connection=None, object_key=None):
         digest = hashlib.sha256(data).hexdigest()
@@ -1531,9 +1602,17 @@ class ProductStore:
                         WHERE session_id=:s AND name=:n""",
                     r=rev, a=artifact, s=session_id, n=name)
                 if object_key:
-                    con.run("""UPDATE session_file_versions SET object_key=:k
-                                WHERE session_id=:s AND name=:n AND version=:v""",
-                            k=object_key, s=session_id, n=name, v=current[0][0])
+                    locator = con.run(
+                        """UPDATE session_file_versions SET object_key=COALESCE(object_key,:k)
+                            WHERE session_id=:s AND name=:n AND version=:v
+                            RETURNING object_key""",
+                        k=object_key, s=session_id, n=name, v=current[0][0])
+                    if locator and locator[0][0] == object_key:
+                        self.reference_workspace_stage(con, object_key)
+                    else:
+                        con.run(
+                            """UPDATE workspace_staging SET state='CLEANUP',next_check_at=now()
+                                WHERE object_key=:k AND state='PENDING'""", k=object_key)
                 return {'name': name, 'sha256': digest, 'bytes': len(data),
                         'revision': rev, 'version': int(current[0][0]),
                         'artifact': artifact, 'unchanged': True}
@@ -1561,6 +1640,7 @@ class ProductStore:
                      deleted=FALSE,created_at=now()""",
                 s=session_id, n=name, h=digest, b=len(data), r=rev,
                 v=version, a=artifact)
+            self.reference_workspace_stage(con, object_key)
             return {'name': name, 'sha256': digest, 'bytes': len(data),
                     'revision': rev, 'version': version, 'artifact': artifact}
 
@@ -1654,13 +1734,16 @@ class ProductStore:
             recent = con.run(
                 """SELECT kind,quantity,unit,detail,created_at FROM usage_events
                     WHERE owner_id=:o ORDER BY created_at DESC LIMIT 20""", o=owner)
-            return {'totals': totals,
+            staging = con.run(
+                """SELECT state,count(*) FROM workspace_staging
+                    WHERE owner_id=:o GROUP BY state""", o=owner)
+            return {'totals': totals, 'workspace_staging': {r[0]: int(r[1]) for r in staging},
                     'recent': [{'kind': r[0], 'quantity': r[1], 'unit': r[2],
                                 'detail': r[3], 'created_at': r[4]} for r in recent]}
 
     def audit(self, owner, actor, action, resource=None, detail=None,
-              application_id=None, end_user_id=None):
-        with self.ledger._tx() as con:
+              application_id=None, end_user_id=None, connection=None):
+        with (nullcontext(connection) if connection is not None else self.ledger._tx()) as con:
             con.run(
                 """INSERT INTO audit_events(id,owner_id,application_id,end_user_id,
                        actor,action,resource,detail)
@@ -1765,9 +1848,43 @@ class ProductStore:
                 j=job_id, r=runtime_ref, s=state, mc=model_calls,
                 it=input_tokens, ot=output_tokens)
 
+    @staticmethod
+    def lock_session_events(con, job_id):
+        # Event writers take this advisory lock before allocating a serial ID.
+        # It keeps per-session commit order compatible with SSE replay cursors.
+        rows = con.run("SELECT session_id FROM agent_turns WHERE job_id=:j", j=job_id)
+        if rows:
+            con.run("SELECT pg_advisory_xact_lock(hashtextextended(:k,0))",
+                    k="stream-session:" + rows[0][0])
+
+    def record_model_delta(self, owner, job_id, text):
+        with self.ledger._tx() as con:
+            active = con.run(
+                """SELECT j.id FROM ledger_jobs j
+                     JOIN agent_turns t ON t.job_id=j.id
+                    WHERE j.id=:j AND j.tenant=:o
+                      AND j.state IN ('RUNNING','RECOVERING')
+                      AND j.lease_until>now()
+                      AND t.state IN ('RUNNING','RECOVERING')
+                    FOR UPDATE OF j,t""", j=job_id, o=owner)
+            if not active:
+                return False
+            self.lock_session_events(con, job_id)
+            con.run(
+                """INSERT INTO agent_execution_events(job_id,stage,detail)
+                   VALUES(:j,'model_text_delta',(:d)::jsonb)""",
+                j=job_id, d=json.dumps({"text": text}))
+            return True
+
     def record_execution_event(self, job_id, stage, detail=None):
         """Append a timing stage for one execution/job (best-effort caller)."""
         with self.ledger._tx() as con:
+            self.lock_session_events(con, job_id)
+            if stage in ("guest_first_contact", "workspace_ready", "runtime_create_started"):
+                if con.run(
+                        "SELECT 1 FROM agent_execution_events WHERE job_id=:j AND stage=:s LIMIT 1",
+                        j=job_id, s=stage):
+                    return
             con.run(
                 """INSERT INTO agent_execution_events(job_id,stage,detail)
                    VALUES(:j,:s,(:d)::jsonb)""",
@@ -1796,6 +1913,19 @@ class ProductStore:
             if len(items) < 8:
                 items.append({"title": title, "version": revision, "paragraph": int(paragraph) + 1})
         return sources
+
+    def session_events(self, owner, session_id, after=0, limit=100):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT e.id,t.id,e.stage,e.detail,e.created_at
+                     FROM agent_execution_events e
+                     JOIN agent_turns t ON t.job_id=e.job_id
+                    WHERE t.owner_id=:o AND t.session_id=:s AND e.id>:after
+                    ORDER BY e.id LIMIT :n""",
+                o=owner, s=session_id, after=after, n=min(int(limit), 200))
+        return [{"id": row[0], "turn_id": row[1], "stage": row[2],
+                 "text": (row[3] or {}).get("text") if row[2] == "model_text_delta" else None,
+                 "at": row[4]} for row in rows]
 
     def execution_events(self, job_id, limit=200):
         with self.ledger._tx() as con:

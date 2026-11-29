@@ -223,6 +223,10 @@ spec:
         env:
         - name: AGENTONE_DB_DSN
           valueFrom: {secretKeyRef: {name: agentone-db, key: dsn}}
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: {secretKeyRef: {name: agentone-s3, key: AWS_ACCESS_KEY_ID}}
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: agentone-s3, key: AWS_SECRET_ACCESS_KEY}}
         resources:
           requests: {cpu: 100m, memory: 128Mi}
           limits: {cpu: 1, memory: 512Mi}

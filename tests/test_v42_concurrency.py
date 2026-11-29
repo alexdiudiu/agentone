@@ -52,7 +52,7 @@ class V42ConcurrencyTests(unittest.TestCase):
 
     def setUp(self):
         with self.db._tx() as con:
-            for table in ("memory_facts", "memory_fact_changes", "memory_items",
+            for table in ("runtime_pool_entries", "workspace_storage_audits", "workspace_staging", "memory_facts", "memory_fact_changes", "memory_items",
                           "memory_events", "agent_execution_events",
                           "knowledge_chunks", "knowledge_ingestions",
                           "knowledge_versions", "knowledge_documents",
@@ -146,6 +146,315 @@ class V42ConcurrencyTests(unittest.TestCase):
                 i=fid, t=text, s=state,
                 h=hashlib.sha256(text.encode()).hexdigest(),
                 r=revision, sup=supersedes)
+
+    def test_expired_fact_cleanup_is_atomic_and_audited_once(self):
+        self._fact("expired", "ACTIVE", 1)
+        self._fact("live", "ACTIVE", 1)
+        self._fact("candidate", "CANDIDATE", 1)
+        with self.db._tx() as con:
+            con.run("""UPDATE memory_facts SET expires_at=now()-interval '1 day'
+                        WHERE id IN ('expired','candidate')""")
+        enqueue = self.db.enqueue
+
+        def fail_after_insert(*args, **kwargs):
+            enqueue(*args, **kwargs)
+            raise RuntimeError("expiry enqueue failed")
+
+        with mock.patch.object(self.db, "enqueue", side_effect=fail_after_insert):
+            with self.assertRaisesRegex(RuntimeError, "expiry enqueue failed"):
+                memory_index.expire_facts(self.db)
+        with self.db._tx() as con:
+            self.assertEqual(con.run(
+                "SELECT state,revision FROM memory_facts WHERE id='expired'")[0],
+                ["ACTIVE", 1])
+            self.assertEqual(con.run(
+                "SELECT count(*) FROM memory_events WHERE action='expire'")[0][0], 0)
+
+        self.assertEqual(memory_index.expire_facts(self.db), 1)
+        self.assertEqual(memory_index.expire_facts(self.db), 0)
+        with self.db._tx() as con:
+            rows = con.run("SELECT id,state,revision FROM memory_facts ORDER BY id")
+            self.assertEqual([tuple(row) for row in rows], [
+                ("candidate", "CANDIDATE", 1), ("expired", "DELETED", 2),
+                ("live", "ACTIVE", 1)])
+            self.assertEqual(con.run(
+                "SELECT count(*) FROM memory_events WHERE action='expire'")[0][0], 1)
+            self.assertEqual(con.run(
+                """SELECT payload->>'action',payload->>'revision' FROM ledger_jobs
+                    WHERE kind='memory_index' AND payload->>'id'='expired'""")[0],
+                ["delete", "2"])
+
+    def test_vector_audit_repairs_missing_points_and_preserves_new_revision(self):
+        self._fact("a-missing", "ACTIVE", 1)
+        self._fact("b-newer", "ACTIVE", 1)
+
+        def retrieve(_ids):
+            with self.db._tx() as con:
+                con.run("""UPDATE memory_facts SET revision=2,index_state='PENDING'
+                            WHERE id='b-newer'""")
+            return {"result": []}
+
+        with mock.patch.object(memory_index.ai, "retrieve_points", side_effect=retrieve):
+            self.assertEqual(memory_index.audit_index_page(self.db, "fact"), "b-newer")
+        with self.db._tx() as con:
+            rows = con.run(
+                """SELECT payload->>'id',payload->>'revision' FROM ledger_jobs
+                    WHERE kind='memory_index'""")
+            self.assertEqual([tuple(row) for row in rows], [("a-missing", "1")])
+            self.assertEqual(con.run(
+                "SELECT revision,index_state FROM memory_facts WHERE id='b-newer'")[0],
+                [2, "PENDING"])
+        self.assertEqual(memory_index.audit_index_page(self.db, "fact", "b-newer"), "")
+
+    def test_model_delta_replay_is_scoped_and_stops_at_terminal(self):
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        self.assertTrue(product.record_model_delta("u1", job_id, "first"))
+        self.assertFalse(product.record_model_delta("other", job_id, "private"))
+        first = product.session_events("u1", "s1")
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["text"], "first")
+        self.assertEqual(product.session_events("other", "s1"), [])
+        self.assertTrue(product.record_model_delta("u1", job_id, "second"))
+        replay = product.session_events("u1", "s1", after=first[0]["id"])
+        self.assertEqual([event["text"] for event in replay], ["second"])
+        product.record_execution_event(job_id, "workspace_ready")
+        product.record_execution_event(job_id, "workspace_ready")
+        self.db.fail(job_id, "w1", fence, "cancelled fixture")
+        self.assertFalse(product.record_model_delta("u1", job_id, "late"))
+        events = product.session_events("u1", "s1")
+        self.assertEqual(len(events), 3)
+        self.assertEqual(sum(event["stage"] == "workspace_ready" for event in events), 1)
+
+    def test_workspace_receipts_preserve_versions_and_reobserve_late_objects(self):
+        from agentone import workspace_staging
+        self._running_job()
+        product = ProductStore(self.db)
+        objects = {"first": b"binary", "duplicate": b"binary"}
+        storage = mock.Mock()
+        storage.delete.side_effect = lambda bucket, key: objects.pop(key, None) is not False
+        storage.get.side_effect = lambda bucket, key: objects.get(key)
+        product.register_workspace_stage("u1", "s1", "first")
+        first = product.commit_file("u1", "s1", "file.bin", b"binary", object_key="first")
+        product.register_workspace_stage("u1", "s1", "duplicate")
+        retry = product.commit_file("u1", "s1", "file.bin", b"binary", object_key="duplicate")
+        self.assertEqual(first["version"], retry["version"])
+        self.assertEqual(product.file_object_key("u1", "s1", "file.bin"), "first")
+        self.assertEqual(workspace_staging.cleanup(self.db, storage), 1)
+        self.assertEqual(objects, {"first": b"binary"})
+        objects["duplicate"] = b"late write"
+        with self.db._tx() as con:
+            con.run("UPDATE workspace_staging SET next_check_at=now() WHERE object_key='duplicate'")
+        self.assertEqual(workspace_staging.cleanup(self.db, storage), 1)
+        self.assertEqual(objects, {"first": b"binary"})
+        with self.db._tx() as con:
+            con.run("UPDATE workspace_staging SET state='CLEANUP',next_check_at=now() WHERE object_key='first'")
+        workspace_staging.cleanup(self.db, storage)
+        self.assertEqual(objects, {"first": b"binary"})
+
+    def test_cleaned_workspace_stage_cannot_publish_metadata(self):
+        from agentone import workspace_staging
+        self._running_job()
+        product = ProductStore(self.db)
+        product.register_workspace_stage("u1", "s1", "expired")
+        with self.db._tx() as con:
+            con.run("""UPDATE workspace_staging SET expires_at=now()-interval '1 minute',
+                       next_check_at=now() WHERE object_key='expired'""")
+        storage = mock.Mock()
+        storage.delete.return_value = True
+        storage.get.return_value = None
+        workspace_staging.cleanup(self.db, storage)
+        with self.assertRaisesRegex(Exception, "stage expired"):
+            product.commit_file("u1", "s1", "late.bin", b"late", object_key="expired")
+        self.assertIsNone(product.file("u1", "s1", "late.bin"))
+        with self.db._tx() as con:
+            self.assertEqual(con.run(
+                "SELECT state FROM workspace_staging WHERE object_key='expired'")[0][0], "CLEANED")
+
+    def test_storage_audit_counts_untracked_objects_without_deleting_them(self):
+        from agentone import workspace_staging
+        self._running_job()
+        product = ProductStore(self.db)
+        for key in ("referenced", "staged", "missing"):
+            product.register_workspace_stage("u1", "s1", key)
+        product.commit_file("u1", "s1", "file.bin", b"binary", object_key="referenced")
+        storage = mock.Mock()
+        storage.list.return_value = ["referenced", "staged", "unknown"]
+        counts = workspace_staging.audit_storage(self.db, storage)
+        self.assertEqual(counts, {"object_count": 3, "referenced_count": 1,
+                                 "registered_unreferenced_count": 1, "untracked_count": 1})
+        storage.delete.assert_not_called()
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT untracked_count FROM workspace_storage_audits")[0][0], 1)
+
+    def _ready_pool(self):
+        from agentone import warm_pool
+        target = mock.patch.object(worker.config, "CUBE_WARM_POOL_TARGET", 1)
+        target.start()
+        self.addCleanup(target.stop)
+        generation = mock.patch.object(worker.config, "CUBE_POOL_TEMPLATE_FINGERPRINT", "fixture-template")
+        generation.start()
+        self.addCleanup(generation.stop)
+        adapter = mock.Mock()
+        adapter.template_fingerprint.return_value = "fixture-template"
+        adapter.create_pool.return_value = "warm-ref"
+        adapter.run.return_value = {"exit_code": 0}
+        manager = warm_pool.CubePoolManager(self.db, lambda kind, payload: adapter)
+        reserved = manager._reserve()
+        manager._populate(reserved)
+        return manager, reserved, adapter
+
+    def test_pool_reservation_is_never_visible_as_unowned_queued_work(self):
+        from agentone import warm_pool
+        manager = warm_pool.CubePoolManager(self.db, mock.Mock())
+        original = self.db.claim
+        other = L.Ledger(DSN)
+
+        def claim_reserved(*args, **kwargs):
+            self.assertIsNotNone(kwargs.get("connection"))
+            self.assertIsNone(other.claim("ordinary-worker"))
+            return original(*args, **kwargs)
+
+        with (
+            mock.patch.object(worker.config, "CUBE_WARM_POOL_TARGET", 1),
+            mock.patch.object(worker.config, "CUBE_POOL_TEMPLATE_FINGERPRINT", "fixture-template"),
+            mock.patch.object(self.db, "claim", side_effect=claim_reserved),
+        ):
+            reserved = manager._reserve()
+        self.assertEqual(self.db.get(reserved[1])["state"], "RUNNING")
+        self.assertIsNone(other.claim("ordinary-worker"))
+
+    def test_pool_claim_transfers_release_responsibility_and_protects_orphan_scan(self):
+        from agentone import warm_pool
+        manager, reserved, adapter = self._ready_pool()
+        job_id, fence = self._running_job()
+        self.assertEqual(warm_pool.claim(self.db, job_id, "w1", fence), "warm-ref")
+        parent = self.db.get(reserved[1])
+        self.assertEqual((parent["state"], parent["release_state"]), ("SUCCEEDED", "TRANSFERRED"))
+        self.assertEqual(self.db.get(job_id)["runtime_ref"], "warm-ref")
+        self.assertTrue(self.db.runtime_has_active_owner("cube", "warm-ref"))
+        cube = mock.Mock()
+        cube.list_managed.return_value = [(reserved[1], "warm-ref", 700, reserved[2])]
+        empty = mock.Mock()
+        empty.list_managed.return_value = []
+        worker.sweep_orphans(self.db, adapter_factory=lambda kind, payload: cube if kind == "cube" else empty)
+        cube.delete.assert_not_called()
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state,claimed_job_id FROM runtime_pool_entries")[0],
+                             ["CLAIMED", job_id])
+        self.assertNotIn("data_token", adapter.create_pool.call_args.args[2])
+
+    def test_stale_claim_fence_leaves_the_guest_ready(self):
+        from agentone import warm_pool
+        _, reserved, _ = self._ready_pool()
+        job_id, fence = self._running_job()
+        with self.assertRaises(L.StaleFence):
+            warm_pool.claim(self.db, job_id, "w1", fence + 1)
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0], "READY")
+        self.assertIsNone(self.db.get(job_id)["runtime_ref"])
+
+    def test_expired_pool_lease_cannot_be_transferred(self):
+        from agentone import warm_pool
+        _, reserved, _ = self._ready_pool()
+        job_id, fence = self._running_job()
+        with self.db._tx() as con:
+            con.run("UPDATE ledger_jobs SET lease_until=now()-interval '1 second' WHERE id=:j",
+                    j=reserved[1])
+        self.assertIsNone(warm_pool.claim(self.db, job_id, "w1", fence))
+        self.assertIsNone(self.db.get(job_id)["runtime_ref"])
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0], "RETIRING")
+
+    def test_concurrent_pool_claim_has_one_winner(self):
+        from agentone import warm_pool
+        self._ready_pool()
+        first, first_fence = self._running_job()
+        second = self.db.enqueue("agent_turn", {"kind": "agent_turn"}, tenant="u2")
+        claimed = self.db.claim("w2")
+        self.db.start(second, "w2", claimed["fence_token"])
+        barrier = threading.Barrier(3)
+        results, errors = [], []
+
+        def acquire(job_id, owner, fence):
+            try:
+                barrier.wait(timeout=5)
+                results.append(warm_pool.claim(self.db, job_id, owner, fence))
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=acquire, args=(first, "w1", first_fence)),
+                   threading.Thread(target=acquire, args=(second, "w2", claimed["fence_token"]))]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=5)
+        for thread in threads:
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(results.count("warm-ref"), 1)
+        self.assertEqual(results.count(None), 1)
+
+    def test_disabling_pool_retires_unused_guest_through_release_ledger(self):
+        manager, reserved, adapter = self._ready_pool()
+        with mock.patch.object(worker.config, "CUBE_WARM_POOL_TARGET", 0):
+            manager._sync()
+        parent = self.db.get(reserved[1])
+        self.assertEqual(parent["release_state"], "PENDING")
+        worker.release_unreleased(self.db, self.db.list_unreleased()[0],
+                                  adapter_factory=lambda kind, payload: adapter)
+        manager._sync()
+        adapter.delete.assert_called_once_with("warm-ref")
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0], "RETIRED")
+
+    def test_unknown_pool_create_keeps_the_lease_recovery_obligation(self):
+        from agentone import warm_pool
+        adapter = mock.Mock()
+        adapter.template_fingerprint.return_value = "fixture-template"
+        adapter.create_pool.side_effect = TimeoutError("creation outcome unknown")
+        manager = warm_pool.CubePoolManager(self.db, lambda kind, payload: adapter)
+        with (
+            mock.patch.object(worker.config, "CUBE_WARM_POOL_TARGET", 1),
+            mock.patch.object(worker.config, "CUBE_POOL_TEMPLATE_FINGERPRINT", "fixture-template"),
+            mock.patch.object(warm_pool.log, "exception"),
+        ):
+            reserved = manager._reserve()
+            manager._populate(reserved)
+        parent = self.db.get(reserved[1])
+        self.assertEqual(parent["state"], "RUNNING")
+        self.assertIsNone(parent["runtime_ref"])
+        self.assertEqual(self.db.effect_state(reserved[1], "run")["state"], "PENDING")
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0], "RETIRING")
+
+    def test_recovered_unstarted_pool_reservation_is_not_executed_as_customer_work(self):
+        from agentone import warm_pool
+        manager = warm_pool.CubePoolManager(self.db, mock.Mock())
+        with mock.patch.object(worker.config, "CUBE_WARM_POOL_TARGET", 1), \
+                mock.patch.object(worker.config, "CUBE_POOL_TEMPLATE_FINGERPRINT", "fixture-template"):
+            reserved = manager._reserve()
+        with self.db._tx() as con:
+            con.run("UPDATE ledger_jobs SET lease_until=now()-interval '1 second' WHERE id=:j",
+                    j=reserved[1])
+        self.db.expire_leases()
+        with self.db._tx() as con:
+            con.run("UPDATE ledger_jobs SET updated_at=now()-interval '10 seconds' WHERE id=:j",
+                    j=reserved[1])
+        missing = mock.Mock()
+        missing.find_by_job.return_value = None
+        worker.reconcile_recovering(self.db, self.db.list_recovering()[0],
+                                    adapter_factory=lambda kind, payload: missing)
+        claimed = self.db.claim("ordinary")
+        handler = object.__new__(worker.Worker)
+        handler.worker_id, handler.ledger = "ordinary", self.db
+        handler.handle(claimed)
+        parent = self.db.get(reserved[1])
+        self.assertEqual((parent["state"], parent["release_state"]), ("FAILED", "NONE"))
+        manager._sync()
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0], "RETIRED")
+        missing.create.assert_not_called()
 
     def test_old_fence_cannot_close_turn_or_product(self):
         job_id = self.db.enqueue("agent_turn", {"kind": "agent_turn"})

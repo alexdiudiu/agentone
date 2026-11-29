@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-29",
+  "environment": "preview",
+  "candidate_image_digest": "sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe",
+  "candidate_tag": "v47-memory-pool-preview-20261129-05",
+  "source_archive_sha256": "90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a",
+  "workload": "BYO single-step runtime, no model call",
+  "pool": {"target": 1, "ready_ttl_seconds": 120, "template_fingerprint": "29c0811fbd79cedc246bccd23cde0b66c288eb298adbec53c7c74a0ae01d0689"},
+  "cohorts": {
+    "cube_cold": {"n": 30, "hits": 0, "median_ms": 2092.75, "sample_p95_ms": 2604.72,
+      "states": ["SUCCEEDED"], "releases": ["RELEASED"],
+      "phase_median_ms": {"claimed_to_create_started": 14.8, "create_call": 657.2,
+        "created_to_guest_contact": 1011.0, "guest_contact_to_workspace_ready": 26.4,
+        "workspace_ready_to_finished": 140.7}},
+    "cube_warm": {"n": 30, "hits": 27, "median_ms": 1109.15, "sample_p95_ms": 2094.09,
+      "states": ["SUCCEEDED"], "releases": ["RELEASED"],
+      "hit": {"n": 27, "median_ms": 1104.87,
+        "phase_median_ms": {"claimed_to_create_started": 20.7, "create_call": 30.7,
+          "created_to_guest_contact": 558.5, "guest_contact_to_workspace_ready": 26.6,
+          "workspace_ready_to_finished": 114.3},
+        "startup_create_started_to_workspace_ready_ms": 615.8},
+      "miss": {"n": 3, "median_ms": 2093.88}},
+    "container_cold": {"n": 30, "hits": 0, "median_ms": 2102.4, "sample_p95_ms": 2253.25,
+      "states": ["SUCCEEDED"], "releases": ["RELEASED"],
+      "phase_median_ms": {"claimed_to_create_started": 25.4, "create_call": 39.3,
+        "created_to_guest_contact": 1377.8, "guest_contact_to_workspace_ready": 29.6,
+        "workspace_ready_to_finished": 2288.9}}
+  },
+  "comparison": {
+    "cube_cold_previous_digest_median_ms": 3233.67,
+    "cube_warm_hit_previous_digest_median_ms": 3185.1,
+    "container_cold_previous_digest_median_ms": 3265.7,
+    "note": "Previous values were measured on sha256:e92824b4...; the change combines pooled PostgreSQL connections with the warm pool and 0.2s claim/0.5s completion polling. Container's workspace_ready_to_finished crosses the user-visible terminal point and is not user latency."
+  },
+  "pool_acceptance": {
+    "two_owner_concurrent": {"ok": true, "pool_hits": 2, "distinct_refs": 3,
+      "all_released": true, "cross_owner_marker_isolated": true,
+      "hit_terminal_ms": [1740.9, 1099.4], "cold_terminal_ms": 2420.3},
+    "controller_restart": {"released": true, "actually_absent": true},
+    "disable_and_drain": {"pool_active_zero": true, "live_guests_zero": true}
+  },
+  "limits": [
+    "Low-load observations on one preview environment; sample P95 is not a capacity or SLA claim.",
+    "Warm hit rate is 27/30 under back-to-back turns because one capacity unit must be replenished between claims.",
+    "Full-turn time includes client polling (0.5s interval) and queueing; startup figures use server phase events.",
+    "Raw per-sample files stay node-private; this summary omits resource identifiers and credentials."
+  ]
+}

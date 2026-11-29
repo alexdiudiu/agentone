@@ -23,6 +23,12 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
 - PostgreSQL 组同时包含本次涉及的 `test_batch_c_capabilities.py`。知识删除改为先下线并检查引用。
 - `resource_lifecycle_ui_accept.cjs`：本地真实浏览器、完全拦截的模拟 API；验证弹窗取消不写入、各类资源操作、引用拒绝提示、应用停用控件、关闭会话及窄屏。使用现有 Playwright 模块，可通过 `PLAYWRIGHT_MODULE`、`PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定本机安装。运行 `node tests/resource_lifecycle_ui_accept.cjs`，输出在 `output/playwright/resource-lifecycle-20261123/`，不连接集群。
 
+## 应用体验浏览器回归
+
+在仓库根目录运行 `node tests/experience_ui_accept.cjs`。需要 Playwright Core 和 Chromium，可通过 `PLAYWRIGHT_MODULE` 与 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定本机安装。脚本在 390px 宽度使用实际前端资源，拦截全部网页请求，覆盖托管页与跨站 Widget 的短期凭据、引用纯文本展示、发送、停止回复及恢复发送。集群端到端验收另行记录。
+
+Memory 提案界面可用同样环境运行 `node tests/memory_proposals_ui_accept.cjs`，覆盖 390px 更新来源、删除提案接受/拒绝和内容转义，全部 API 使用模拟数据。
+
 ## 现场端到端与浏览器
 
 这些脚本会创建任务、用户、网络、资源，部分会暂停节点组件，不能作为本地单测自动执行：
@@ -61,3 +67,18 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 
 新增 Batch B 测试时同步维护分组入口和验收范围；不要通过改默认 pytest 收集来静默隐藏旧测试。
 参考客户端在 `examples/batch_b_customer_app/`；演示登录不是生产账户系统。
+
+## 两轨 Memory 检索与作用域 TTL
+
+- `test_memory_retrieval.py` 随 local 分组运行单元部分（分词、精确 key 边界、RRF 排序来源、Embedding/向量故障降级、阈值与 revision/hash 拒绝、并发删除后复读、预算整条保留）；配置 `LEDGER_DSN` 后随 postgres 分组运行真实 PostgreSQL 部分，覆盖 pg8000 数组参数、应用/最终用户/session/实例的 NULL 精确隔离、过期与删除排除、语义命中按 PG 当前状态复读，以及 session 事实默认 7 天 TTL、long_term 无默认 TTL、更新生成的新候选同样带 TTL 且不追溯改写既有期限。跳过不算数据库验收。
+- `MIN_SEMANTIC_SCORE=0.35` 是当前 BGE-M3 平台策略常量，不是冲突阈值；语义不可用时保留词法结果，空查询直接返回空。
+
+## 流式、上传与启动性能续做
+
+- `test_session_stream.py` 随 local 分组运行，验证 SSE 游标、撤销、跨用户订阅与关闭流式后的轮询回退。
+- `streaming_preview_fixture.py`、`streaming_preview_browser.cjs`、`streaming_widget_preview_browser.cjs` 和 `upload_preview_browser.cjs` 为显式真实预览验收入口，使用节点私有合成 fixture。会创建合成资源、发送真实模型请求或上传文件，按本轮授权执行并记录资源回收。浏览器通过 SSH 转发访问实际预览，跨 origin 本地测试宿主需要 Chrome 本地网络访问权限。
+- `performance_baseline.py` 使用私有 token 文件，在指定运行时创建 BYO 无模型基线资源。新增原始执行事件、分段耗时、资源 ID 和成功样本中位数。v47 先比较同一固定候选、相同缓存条件与并发档位；少量样本保留为观测数据。测试后按资源 ID 下线合成服务并确认账本释放。
+- `test_v42_concurrency.py` 的独立 PostgreSQL 回归增加过期事实维护、实际向量对账的 revision 保护、事件重放、暂存引用/清理及存储盘点用例。外部对象存储在该组使用替身，真实 RGW 另由预览验收覆盖。
+
+- `warm_pool_preview_accept.py` 显式在启用容量 1 的预览 API Pod 运行，使用两个合成 owner 验证并发命中/冷回落、guest 私有标记隔离、一次性领取和释放。
+- `warm_pool_recovery_preview_accept.py capture|verify --receipt <path>` 记录空闲实例并验证控制器重启或关闭开关后的账本释放和实际消失；中间运维动作由部署流程执行，脚本不改账本终态或直接删除资源。

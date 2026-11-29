@@ -709,6 +709,8 @@ async function renderAppExperience(id) {
       <div class="field"><label for="experience-origins">允许来源（每行一个）</label><textarea class="textarea" id="experience-origins" placeholder="https://app.example.com">${esc((profile.allowed_origins || []).join('\n'))}</textarea></div>
       <label class="chip"><input type="checkbox" id="experience-files" ${profile.features?.files ? 'checked' : ''}>允许最终用户下载会话产物</label>
       <label class="chip"><input type="checkbox" id="experience-citations" ${profile.features?.citations ? 'checked' : ''}>显示已检索的知识来源</label>
+      <label class="chip"><input type="checkbox" id="experience-uploads" ${profile.features?.uploads ? 'checked' : ''}>允许最终用户上传文件</label>
+      <label class="chip"><input type="checkbox" id="experience-streaming" ${profile.features?.streaming ? 'checked' : ''}>实时流式回复</label>
       <button class="btn primary" type="submit" ${app.state === 'ACTIVE' ? '' : 'disabled'}>保存体验配置</button>
     </form>`;
   $('#app-back').onclick = () => nav('apps', id);
@@ -721,7 +723,9 @@ async function renderAppExperience(id) {
         title: $('#experience-title').value, welcome: $('#experience-welcome').value,
         allowed_origins: $('#experience-origins').value.split('\n').map(item => item.trim()).filter(Boolean),
         theme: profile.theme, features: {...profile.features, files: $('#experience-files').checked,
-          citations: $('#experience-citations').checked}
+          citations: $('#experience-citations').checked,
+          streaming: $('#experience-streaming').checked,
+          uploads: $('#experience-uploads').checked}
       })});
       toast('体验配置已保存');
     } catch (e) { toast(e.message); }
@@ -747,7 +751,7 @@ async function renderCapabilities() {
       <div class="card"><h2>Knowledge</h2><div class="row"><input class="input" id="kn-title" placeholder="标题" style="max-width:180px"><button class="btn primary" id="create-kn">创建并发布 v1</button></div><div class="field"><label for="kn-model">向量模型</label><select class="select" id="kn-model">
         <option value="">平台默认 BGE</option>${(models.items || []).filter(model => model.model_kind === 'embedding' && model.state === 'ACTIVE').map(model =>
           `<option value="${esc(model.id)}">${esc(model.name)}</option>`).join('')}
-        </select></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>处理</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${ingest[k.id] ? statusBadge(ingest[k.id].state) + (ingest[k.id].chunk_count ? ` <span class="small muted">· ${ingest[k.id].chunk_count} 块</span>` : '') : '<span class="small muted">-</span>'}${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<div class="small muted">${esc(String(ingest[k.id].error || '').slice(0, 60))}</div>` : ''}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<button class="btn small" data-kn-retry="${k.id}">重试处理</button>` : ''}${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
+        </select></div><textarea class="textarea" id="kn-content" placeholder="文档内容" style="margin-top:10px"></textarea>${(knowledge.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>标题</th><th>状态</th><th>处理</th><th>可见性</th><th>操作</th></tr></thead><tbody>${(knowledge.items||[]).map(k=>`<tr><td>${esc(k.title)}</td><td>${statusBadge(k.state)}</td><td>${ingest[k.id] ? statusBadge(ingest[k.id].state) + (ingest[k.id].chunk_count ? ` <span class="small muted">· ${ingest[k.id].chunk_count} 块</span>` : '') : '<span class="small muted">-</span>'}${ingest[k.id]?.truncated ? `<div class="small muted">文档已截断${Number.isInteger(ingest[k.id].omitted_chunks) ? '，省略 ' + ingest[k.id].omitted_chunks + ' 个分块' : ''}，检索仅覆盖已处理内容。</div>` : ''}${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<div class="small muted">${esc(String(ingest[k.id].error || '').slice(0, 60))}</div>` : ''}</td><td>${k.application_id?'应用':'owner'}</td><td><div class="actions">${ingest[k.id] && ingest[k.id].state === 'FAILED' ? `<button class="btn small" data-kn-retry="${k.id}">重试处理</button>` : ''}${lifecycleActions('knowledge', k)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无文档。</div>'}</div>
       <div class="card"><h2>固定 MCP</h2><table class="table"><thead><tr><th>服务</th><th>工具</th><th>状态</th></tr></thead><tbody><tr><td>${esc(mcp.name||mcp.id||'-')}</td><td>${(mcp.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td><td>${statusBadge(mcp.state||'ACTIVE')}</td></tr></tbody></table><div class="small muted" style="margin-top:8px">固定只读目录；不提供任意 MCP 地址或通用工具市场。</div></div></div>`;
   $('#create-skill').onclick = async () => { try{await post('/api/skills',{name:$('#skill-name').value,content:$('#skill-content').value});toast('已创建');nav('capabilities')}catch(e){toast(e.message)} };
   $$('[data-skill-publish]').forEach(b=>b.onclick=async()=>{try{const v=await post(`/api/skills/${b.dataset.skillPublish}/publish`,{});toast('已发布版本');nav('capabilities')}catch(e){toast(e.message)}});
@@ -831,6 +835,7 @@ async function renderMemory() {
   const [models, instances] = await Promise.all([get('/api/model-connections'), get('/api/memory-instances')]);
   const memItems = (await get('/api/memory?limit=50').catch(() => ({items: []}))).items || [];
   const memFacts = (await get('/api/memory/facts?state=CANDIDATE&limit=50').catch(() => ({items: []}))).items || [];
+  const changes = (await get('/api/memory/changes?state=PENDING&limit=50')).items || [];
   view.innerHTML = pageHead('记忆', '管理实例、显式记忆和抽取候选。', '') +
     `<div class="grid"><div class="card" style="grid-column:1/-1"><h2>Memory 实例</h2>
         <div class="formgrid"><div class="field"><label for="mi-name">名称</label><input class="input" id="mi-name"></div>
@@ -840,7 +845,24 @@ async function renderMemory() {
         ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : (m.engine === 'mem0' ? ' · 抽取已暂停' : '')}</span></div>${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}</div>`).join('')}
       </div>
       <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
-        <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${esc(f.preview || '')}<div class="small muted">${esc((instances.items || []).find(m => m.id === f.memory_instance_id)?.name || '历史记忆')}</div></td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
+        <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${f.supersedes ? '更新提案 · ' : '新增提案 · '}${esc(f.preview || '')}${f.supersedes ? `<div class="small muted">替代事实 ${esc(f.supersedes)}</div>` : ''}<div class="small muted">${esc((instances.items || []).find(m => m.id === f.memory_instance_id)?.name || '历史记忆')}</div></td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
+  const changePanel = document.createElement('section');
+  changePanel.className = 'card';
+  changePanel.innerHTML = '<h2>删除提案</h2>' + (changes.length ? changes.map(change =>
+    `<div class="listrow"><div><b>${esc(change.action === 'delete' ? '删除事实' : change.action)}</b><span>${esc(change.current_text || change.fact_id)}</span></div>
+    <div class="actions"><button class="btn small danger" data-change-accept="${esc(change.id)}">接受删除</button>
+    <button class="btn small" data-change-reject="${esc(change.id)}">拒绝</button></div></div>`).join('') : '<p class="small muted">暂无删除提案。</p>');
+  view.append(changePanel);
+  const decideChange = async (button, action) => {
+    button.disabled = true;
+    try {
+      const id = button.dataset.changeAccept || button.dataset.changeReject;
+      await post(`/api/memory/changes/${id}/${action}`, {});
+      await renderMemory();
+    } catch (error) { toast(error.message); button.disabled = false; }
+  };
+  $$('[data-change-accept]').forEach(button => button.onclick = () => decideChange(button, 'accept'));
+  $$('[data-change-reject]').forEach(button => button.onclick = () => decideChange(button, 'reject'));
   $('#mi-engine').onchange = () => { $('#mi-model').disabled = $('#mi-engine').value === 'explicit'; };
   $('#mi-create').onclick = async () => {
     const button = $('#mi-create');

@@ -32,10 +32,19 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import queue
+import time
 import urllib.parse
 import uuid
 
 import pg8000.native
+
+# Short-lived transactions dominate request latency: a fresh pg8000 connection
+# costs tens of milliseconds (TCP + scram), while a pooled round-trip is ~1ms.
+# Connections are exclusive while checked out, validated before reuse and
+# discarded on any doubtful state; transaction semantics are unchanged.
+POOL_MAX_IDLE = 8
+POOL_IDLE_SECONDS = 120.0
 
 QUEUED = "QUEUED"
 CLAIMED = "CLAIMED"
@@ -206,24 +215,67 @@ class Ledger:
         params = parse_dsn(dsn) if dsn else {}
         params.update(kwargs)
         self.params = params
+        self._pool = queue.LifoQueue(maxsize=POOL_MAX_IDLE)
+        self._pool_idle_seconds = POOL_IDLE_SECONDS
 
     # ---------------------------------------------------------------- plumbing
     def _connect(self):
         return pg8000.native.Connection(**self.params)
 
+    def _checkout(self):
+        while True:
+            try:
+                con, stamp = self._pool.get_nowait()
+            except queue.Empty:
+                return self._connect()
+            if time.monotonic() - stamp > self._pool_idle_seconds:
+                with contextlib.suppress(Exception):
+                    con.close()
+                continue
+            try:
+                con.run("SELECT 1")
+                return con
+            except Exception:
+                # A half-closed or server-expired connection is never reused.
+                with contextlib.suppress(Exception):
+                    con.close()
+
+    def _checkin(self, con):
+        try:
+            self._pool.put_nowait((con, time.monotonic()))
+        except queue.Full:
+            with contextlib.suppress(Exception):
+                con.close()
+
     @contextlib.contextmanager
     def _tx(self):
-        con = self._connect()
+        con = self._checkout()
         try:
-            con.run("BEGIN")
+            try:
+                con.run("BEGIN")
+            except Exception:
+                # BEGIN performs no work, so one transparent reconnect is safe.
+                with contextlib.suppress(Exception):
+                    con.close()
+                con = self._connect()
+                con.run("BEGIN")
             yield con
             con.run("COMMIT")
         except BaseException:
-            with contextlib.suppress(Exception):
+            rolled_back = False
+            try:
                 con.run("ROLLBACK")
+                rolled_back = True
+            except Exception:
+                pass
+            if rolled_back:
+                self._checkin(con)
+            else:
+                with contextlib.suppress(Exception):
+                    con.close()
             raise
-        finally:
-            con.close()
+        else:
+            self._checkin(con)
 
     def current_database(self):
         with self._tx() as con:
@@ -277,13 +329,14 @@ class Ledger:
                 )
             return job_id
 
-    def claim(self, worker, lease_seconds=60):
+    def claim(self, worker, lease_seconds=60, *, job_id=None, connection=None):
         """Atomically claim one QUEUED job; increments the fence token."""
-        with self._tx() as con:
+        with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             rows = con.run(
                 """WITH candidate AS (
                      SELECT id FROM ledger_jobs
                       WHERE state='QUEUED'
+                        AND (CAST(:specific AS TEXT) IS NULL OR id=:specific)
                         AND (not_before IS NULL OR not_before <= now())
                       ORDER BY created_at
                       FOR UPDATE SKIP LOCKED
@@ -299,7 +352,7 @@ class Ledger:
                      FROM candidate c
                     WHERE j.id=c.id
                 RETURNING j.id,j.kind,j.state,j.owner,j.fence_token,j.attempts,j.payload,j.tenant""",
-                w=worker, lease=lease_seconds,
+                w=worker, lease=lease_seconds, specific=job_id,
             )
             if not rows:
                 return None
@@ -350,8 +403,8 @@ class Ledger:
             raise LeaseExpired("job %s lease closed during update" % job_id)
         return True
 
-    def start(self, job_id, worker, fence):
-        with self._tx() as con:
+    def start(self, job_id, worker, fence, *, connection=None):
+        with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             ok = self._guarded_update(con, job_id, worker, fence, "state='RUNNING'")
             self._event(con, job_id, "started", {"worker": worker, "fence": fence})
             return ok
@@ -373,8 +426,8 @@ class Ledger:
                 lease=lease_seconds,
             )
 
-    def record_runtime(self, job_id, kind, ref, worker, fence):
-        with self._tx() as con:
+    def record_runtime(self, job_id, kind, ref, worker, fence, *, connection=None):
+        with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             ok = self._guarded_update(
                 con, job_id, worker, fence,
                 "runtime_kind=:k, runtime_ref=:r, runtime_state='alive'",
@@ -675,6 +728,13 @@ class Ledger:
                 raise InvalidState("job %s is not awaiting release" % job_id)
             self._event(con, job_id, "release_failed", {"error": str(error)})
             return True
+
+    def runtime_has_active_owner(self, kind, ref):
+        with self._tx() as con:
+            return bool(con.run(
+                """SELECT id FROM ledger_jobs WHERE runtime_kind=:k AND runtime_ref=:r
+                    AND (state IN ('CLAIMED','RUNNING','RECOVERING')
+                         OR release_state IN ('PENDING','FAILED')) LIMIT 1""", k=kind, r=ref))
 
     def list_unreleased(self):
         with self._tx() as con:

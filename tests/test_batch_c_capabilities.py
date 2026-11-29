@@ -3,11 +3,13 @@ import os
 import sys
 import unittest
 import uuid
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agentone.capabilities import CapabilityError, CapabilityStore, MCP_SERVICE
 from agentone.store import PlatformStore, token_hash
+from agentone.product import ProductStore
 from provider.task_ledger import Ledger, ensure_test_database
 
 DSN = os.environ.get("LEDGER_DSN")
@@ -21,6 +23,7 @@ class CapabilityTests(unittest.TestCase):
         self.db.init_schema()
         self.store = PlatformStore(self.db)
         self.store.init()
+        ProductStore(self.db).init()
         self.caps = CapabilityStore(self.db)
         self.caps.init()
         self.owner = self._user("cap-owner")
@@ -146,6 +149,54 @@ class CapabilityTests(unittest.TestCase):
                                                 expected_revision=2))
         self.assertIsNone(self.caps.memory_get(ctx, "session", "pref"))
         self.assertEqual(self.caps.memory_list(ctx, "long_term")[0]["key"], "pref")
+
+    def test_memory_write_and_index_job_roll_back_together(self):
+        ctx = self._ctx(user="alice")
+        original = self.caps.memory_put(ctx, "session", "pref", "old")
+        enqueue = self.db.enqueue
+
+        def enqueue_then_fail(*args, **kwargs):
+            enqueue(*args, **kwargs)
+            raise RuntimeError("injected failure after ledger insert")
+
+        with patch.object(self.db, "enqueue", side_effect=enqueue_then_fail):
+            with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                self.caps.memory_put(ctx, "session", "pref", "new",
+                                     expected_revision=1)
+
+        current = self.caps.memory_get(ctx, "session", "pref")
+        self.assertEqual((current["value"], current["revision"]), ("old", 1))
+        with self.db._tx() as con:
+            jobs = con.run(
+                """SELECT idempotency_key FROM ledger_jobs
+                    WHERE tenant=:owner AND kind='memory_index'""",
+                owner=self.owner)
+        self.assertEqual([row[0] for row in jobs],
+                         ["mem-index:item:" + original["id"] + ":1:upsert"])
+
+    def test_memory_reconciliation_repairs_missing_and_failed_jobs(self):
+        from agentone import memory_index
+
+        item = self.caps.memory_put(self._ctx(user="alice"), "session", "repair", "value")
+        with self.db._tx() as con:
+            con.run("DELETE FROM ledger_jobs WHERE tenant=:o AND kind='memory_index'",
+                    o=self.owner)
+        memory_index.reconcile_pending(self.db)
+        memory_index.reconcile_pending(self.db)
+        with self.db._tx() as con:
+            rows = con.run(
+                """SELECT id FROM ledger_jobs WHERE tenant=:o
+                    AND kind='memory_index' AND payload->>'id'=:i""",
+                o=self.owner, i=item["id"])
+            self.assertEqual(len(rows), 1)
+            con.run("UPDATE ledger_jobs SET state='FAILED' WHERE id=:i", i=rows[0][0])
+        memory_index.reconcile_pending(self.db)
+        with self.db._tx() as con:
+            rows = con.run(
+                """SELECT state FROM ledger_jobs WHERE tenant=:o
+                    AND kind='memory_index' AND payload->>'id'=:i ORDER BY state""",
+                o=self.owner, i=item["id"])
+        self.assertEqual([row[0] for row in rows], ["FAILED", "QUEUED"])
 
     def test_fixed_mcp_really_calls_server(self):
         result = self.caps.mcp_call(self._ctx(), "runtime_info",

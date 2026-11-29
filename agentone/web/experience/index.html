@@ -23,6 +23,13 @@
         <h2 id="artifact-title">会话产物</h2>
         <ul id="artifact-list"></ul>
       </section>
+      <form id="upload" hidden>
+        <label>上传文件（最大 512 KiB）<input id="upload-file" type="file" required></label>
+        <label>保存文件名<input id="upload-name" maxlength="64"
+          pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" required></label>
+        <button>上传</button>
+        <p id="upload-status" role="status"></p>
+      </form>
       <form id="send">
         <label>消息<textarea id="input" maxlength="4096" required></textarea></label>
         <button>发送</button>

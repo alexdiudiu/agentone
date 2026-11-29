@@ -9,6 +9,7 @@ Two connection shapes are supported:
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 import urllib.parse
@@ -161,7 +162,7 @@ def _openai_messages(messages, system):
 
 
 def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
-           connection=None, json_output=False):
+           connection=None, json_output=False, stream=False, on_text=None):
     base, name, key, provider = _connection(connection)
     if provider == 'openai':
         try:
@@ -178,6 +179,9 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
                               'description': tool.get('description') or '',
                               'parameters': tool.get('input_schema') or {}}}
                 for tool in tools]
+        if stream:
+            body['stream'] = True
+            body['stream_options'] = {'include_usage': True}
         raw = _bounded(body, 160000)
         headers = {'Content-Type': 'application/json'}
         if key:
@@ -192,6 +196,8 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
             body['system'] = system
         if tools:
             body['tools'] = tools
+        if stream:
+            body['stream'] = True
         raw = _bounded(body, 160000)
         req = urllib.request.Request(
             base + '/v1/messages', data=raw, method='POST',
@@ -200,13 +206,114 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
         parser = _parse_anthropic
     try:
         with _opener(registered=connection is not None).open(req, timeout=timeout) as response:
-            data = json.loads(response.read(400000))
+            data = (_read_stream(response, provider, name, on_text, timeout)
+                    if stream else json.loads(response.read(400000)))
     except urllib.error.HTTPError as exc:
         raise ModelError('model HTTP %s' % exc.code) from None
     except (urllib.error.URLError, TimeoutError):
         raise ModelError('model network error') from None
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, KeyError, TypeError, AttributeError):
         raise ModelError('model response invalid') from None
     result = parser(data, name)
     _bounded(result, 80000)
     return result
+
+
+def _read_stream(response, provider, name, on_text, timeout):
+    """Accumulate a bounded provider SSE response into the existing shape."""
+    deadline = time.monotonic() + timeout
+    total = 0
+    text = ""
+    tools = {}
+    blocks = {}
+    usage = {}
+    reason = ""
+    ended = False
+    data_lines = []
+
+    def events():
+        nonlocal total
+        while True:
+            if time.monotonic() >= deadline:
+                raise ModelError("model stream deadline exceeded")
+            line = response.readline(65537)
+            if not line:
+                return
+            total += len(line)
+            if len(line) > 65536 or total > 400000:
+                raise ModelError("model stream exceeds limit")
+            value = line.decode("utf-8").rstrip("\r\n")
+            if not value:
+                if data_lines:
+                    yield "\n".join(data_lines)
+                    data_lines.clear()
+            elif value.startswith("data:"):
+                data_lines.append(value[5:].lstrip(" "))
+
+    for raw in events():
+        if raw == "[DONE]" and provider == "openai":
+            ended = True
+            break
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("error") or data.get("type") == "error":
+            raise ModelError("model stream provider error")
+        if provider == "openai":
+            if data.get("usage"):
+                usage = data["usage"]
+            for choice in data.get("choices") or []:
+                if choice.get("index", 0) != 0:
+                    continue
+                delta = choice.get("delta") or {}
+                chunk = delta.get("content") or ""
+                if chunk:
+                    text += chunk
+                    if on_text:
+                        on_text(chunk)
+                for call in delta.get("tool_calls") or []:
+                    index = int(call["index"])
+                    target = tools.setdefault(index, {"id": "", "type": "function",
+                        "function": {"name": "", "arguments": ""}})
+                    target["id"] += call.get("id") or ""
+                    function = call.get("function") or {}
+                    target["function"]["name"] += function.get("name") or ""
+                    target["function"]["arguments"] += function.get("arguments") or ""
+                reason = choice.get("finish_reason") or reason
+        else:
+            kind = data.get("type")
+            if kind == "message_start":
+                usage.update((data.get("message") or {}).get("usage") or {})
+            elif kind == "content_block_start":
+                block = data["content_block"]
+                if block.get("type") in ("text", "tool_use"):
+                    blocks[int(data["index"])] = dict(block)
+            elif kind == "content_block_delta":
+                delta = data.get("delta") or {}
+                block = blocks.get(int(data["index"]))
+                if block is None:
+                    continue
+                if delta.get("type") == "text_delta":
+                    chunk = delta.get("text") or ""
+                    block["text"] = block.get("text", "") + chunk
+                    if on_text:
+                        on_text(chunk)
+                elif delta.get("type") == "input_json_delta":
+                    block["_json"] = block.get("_json", "") + delta.get("partial_json", "")
+            elif kind == "message_delta":
+                usage.update(data.get("usage") or {})
+                reason = (data.get("delta") or {}).get("stop_reason") or reason
+            elif kind == "message_stop":
+                ended = True
+                break
+    if not ended or not reason:
+        raise ModelError("model stream ended before completion")
+    if provider == "openai":
+        return {"choices": [{"message": {"content": text,
+                    "tool_calls": [tools[index] for index in sorted(tools)]},
+                    "finish_reason": reason}], "usage": usage}
+    content = []
+    for index in sorted(blocks):
+        block = blocks[index]
+        if "_json" in block:
+            block["input"] = json.loads(block.pop("_json"))
+        content.append(block)
+    return {"content": content, "stop_reason": reason, "usage": usage}

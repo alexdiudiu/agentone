@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from provider.task_ledger import IdempotencyConflict, Ledger
 
 from . import config, metrics
-from .capabilities import CapabilityError, CapabilityStore, normalize_loop
+from .capabilities import CapabilityError, CapabilityStore, normalize_loop, budget_memory_facts
 from . import workload_token
 from .files import FileWorkspace
 from . import model as model_client
@@ -510,6 +510,64 @@ class Handler(BaseHTTPRequestHandler):
                     'end_user_id': None})
         return dep
 
+    def _session_event_stream(self, dep, session):
+        from urllib.parse import parse_qs, urlsplit
+        query = parse_qs(urlsplit(self.path).query)
+        raw_cursor = self.headers.get("Last-Event-ID") or query.get("after", ["0"])[0]
+        try:
+            cursor = int(raw_cursor)
+            if not 0 <= cursor <= 9223372036854775807:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return self._send(400, {"error": "invalid event cursor"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        deadline = time.monotonic() + 20
+        self.connection.settimeout(10)
+        try:
+            while time.monotonic() < deadline:
+                current = self._endpoint_auth()
+                valid = (current and current["id"] == dep["id"]
+                         and current["owner_id"] == dep["owner_id"]
+                         and current.get("application_id") == dep.get("application_id")
+                         and current.get("end_user_id") == dep.get("end_user_id"))
+                if valid:
+                    valid = self.product.get_endpoint_session(
+                        dep["owner_id"], session["id"], dep.get("application_id"),
+                        dep.get("end_user_id"))
+                if valid and dep["kind"] == "browser":
+                    profile = self.product.get_ui_profile(
+                        dep["owner_id"], dep["application_id"]) or {}
+                    if (profile.get("state") != "ACTIVE"
+                            or (profile.get("features") or {}).get("streaming") is not True):
+                        self.wfile.write(b'event: polling\ndata: {}\n\n')
+                        self.wfile.flush()
+                        return
+                if not valid:
+                    self.wfile.write(b'event: revoked\ndata: {}\n\n')
+                    self.wfile.flush()
+                    return
+                events = self.product.session_events(dep["owner_id"], session["id"], cursor)
+                for event in events:
+                    data = json.dumps(event, ensure_ascii=False, default=str)
+                    self.wfile.write(("id: %s\nevent: execution\ndata: %s\n\n"
+                                      % (event["id"], data)).encode())
+                    cursor = event["id"]
+                if not events:
+                    self.wfile.write(b": heartbeat\n\n")
+                self.wfile.flush()
+                if len(events) < 100:
+                    time.sleep(1)
+        except (OSError, TimeoutError):
+            return
+        finally:
+            self.connection.settimeout(None)
+
     def _endpoint_get(self):
         dep = self._endpoint_auth()
         if not dep:
@@ -536,13 +594,17 @@ class Handler(BaseHTTPRequestHandler):
             artifacts_enabled = (
                 profile.get("state") == "ACTIVE"
                 and (profile.get("features") or {}).get("files") is True)
-            if suffix and not artifacts_enabled:
+            if suffix and suffix != "/events" and not artifacts_enabled:
                 return self._send(404, {"error": "not found"})
             if suffix == "/files":
                 return self._send(200, {"items": [
                     {"name": item["name"], "bytes": item["bytes"]}
                     for item in self.product.list_files(dep["owner_id"], session["id"])
                     if item["artifact"]]})
+        if suffix == "/events":
+            if browser and not (profile.get("features") or {}).get("streaming"):
+                return self._send(404, {"error": "not found"})
+            return self._session_event_stream(dep, session)
         if suffix == "/files":
             return self._send(200, {"items": self.product.list_files(
                 dep["owner_id"], session["id"])})
@@ -570,18 +632,90 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {
                 "session": {"id": session["id"], "application_id": dep["application_id"]},
                 "profile": {"title": profile.get("title"), "welcome": profile.get("welcome"),
-                            "files": artifacts_enabled},
+                            "files": artifacts_enabled,
+                            "streaming": (profile.get("features") or {}).get("streaming") is True,
+                            "uploads": (profile.get("features") or {}).get("uploads") is True},
                 "turns": [{key: turn.get(key) for key in
                            ("id", "input", "assistant_message", "state")} |
                           {"sources": sources.get(turn["id"], [])} for turn in turns],
             })
         return self._send(200, {"session": session, "turns": turns})
 
+    def _browser_upload(self, dep, session, body):
+        name = str(body.get("name") or "")
+        if not self.SAFE_FILE.fullmatch(name) or ".." in name:
+            return self._send(400, {"error": "invalid file name"})
+        try:
+            encoded = body.get("content_b64") or ""
+            raw = base64.b64decode(encoded, validate=True)
+        except Exception:
+            return self._send(400, {"error": "invalid file content"})
+        if len(raw) > self.MAX_WORKSPACE_FILE:
+            return self._send(400, {"error": "file exceeds 524288 bytes"})
+        profile = self.product.get_ui_profile(dep["owner_id"], dep["application_id"]) or {}
+        if profile.get("state") != "ACTIVE" or not (profile.get("features") or {}).get("uploads"):
+            return self._send(404, {"error": "upload unavailable"})
+        staged = []
+        committed = False
+        referenced = False
+        try:
+            staged = self._stage_completion_files(
+                {"owner_id": dep["owner_id"], "session_id": session["id"]}, {name: encoded})
+            with self.ledger._tx() as con:
+                lock_owner(con, dep["owner_id"])
+                current = self._endpoint_auth()
+                profile = self.product.get_ui_profile(dep["owner_id"], dep["application_id"]) or {}
+                if (not current or current.get("session_id") != session["id"]
+                        or profile.get("state") != "ACTIVE"
+                        or not (profile.get("features") or {}).get("uploads")):
+                    raise ProductError("upload access is no longer available")
+                rows = con.run(
+                    """SELECT state FROM agent_sessions WHERE id=:s AND owner_id=:o FOR UPDATE""",
+                    s=session["id"], o=dep["owner_id"])
+                if not rows or rows[0][0] != "ACTIVE":
+                    raise ProductError("session is closed")
+                if self.product.active_turns(dep["owner_id"], session["id"]):
+                    raise ProductError("wait for the active turn before uploading")
+                existing = self.product.file(dep["owner_id"], session["id"], name)
+                if existing:
+                    if existing["sha256"] != hashlib.sha256(raw).hexdigest():
+                        raise ProductError("file name already exists")
+                    meta = existing
+                else:
+                    if not self.product.check_quota(
+                            dep["owner_id"], "files_per_session", session_id=session["id"], connection=con):
+                        raise ProductError("file quota exceeded")
+                    if not self.product.check_quota(
+                            dep["owner_id"], "session_bytes", increment=len(raw), session_id=session["id"], connection=con):
+                        raise ProductError("workspace quota exceeded")
+                    meta = self.product.commit_file(
+                        dep["owner_id"], session["id"], name, raw, artifact=False,
+                        connection=con, object_key=staged[0][2])
+                    referenced = True
+                self.product.audit(dep["owner_id"], "browser", "file.upload",
+                                   "session:" + session["id"], {"name": name},
+                                   application_id=dep["application_id"],
+                                   end_user_id=dep["end_user_id"], connection=con)
+            committed = referenced
+            return self._send(200, meta)
+        except ProductError as error:
+            return self._send(409, {"error": str(error)})
+        finally:
+            if not committed and staged:
+                self._discard_completion_files(staged)
+
     def _endpoint_post(self):
         dep = self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
-        body = self._body()
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > 1048576:
+                self.close_connection = True
+                return self._send(413, {"error": "request body exceeds limit"})
+            body = self._body()
+        except (ValueError, UnicodeError):
+            return self._send(400, {"error": "invalid request body"})
         base = re.match(r"^/v1/endpoints/([0-9a-f-]+)(.*)$", self.path.split("?", 1)[0])
         rest = base.group(2) if base else ""
         actor = ("app:%s:%s" % (dep["application_id"], dep["end_user_id"])
@@ -610,7 +744,9 @@ class Handler(BaseHTTPRequestHandler):
             self._sensitive_response = True
             return self._send(200 if changed else 409,
                               {"state": "CANCELLED"} if changed else {"error": "turn already terminal"})
-        if dep["kind"] == "browser" and rest != "/sessions/" + dep["session_id"] + "/turns":
+        if dep["kind"] == "browser" and rest not in (
+                "/sessions/" + dep["session_id"] + "/turns",
+                "/sessions/" + dep["session_id"] + "/files"):
             return self._send(404, {"error": "session not found"})
         if rest == "/sessions":
             try:
@@ -633,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
                 dep.get("end_user_id"))
             if not session or session["deployment_id"] != dep["id"]:
                 return self._send(404, {"error": "session not found"})
+            if dep["kind"] == "browser":
+                return self._browser_upload(dep, session, body)
             name = str(body.get("name") or "")
             if not self.SAFE_FILE.match(name) or ".." in name:
                 return self._send(400, {"error": "invalid file name"})
@@ -917,6 +1055,8 @@ class Handler(BaseHTTPRequestHandler):
             staged.append((name, raw, prefix + "/" + name))
         if staged:
             try:
+                for _, _, key in staged:
+                    self.product.register_workspace_stage(turn["owner_id"], turn["session_id"], key)
                 if not self.s3.ensure_bucket(self.TURN_ARTIFACT_BUCKET):
                     raise RuntimeError("artifact bucket unavailable")
                 for _, raw, key in staged:
@@ -929,8 +1069,7 @@ class Handler(BaseHTTPRequestHandler):
     def _discard_completion_files(self, files):
         for _, _, key in files:
             try:
-                if not self.s3.delete(self.TURN_ARTIFACT_BUCKET, key):
-                    log.warning("could not discard uncommitted workspace object")
+                self.product.discard_workspace_stage(key)
             except Exception:
                 log.warning("could not discard uncommitted workspace object")
 
@@ -1222,6 +1361,7 @@ class Handler(BaseHTTPRequestHandler):
                 job, turn, session, version = self._job_context(principal)
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
+            self.product.record_execution_event(job, "guest_first_contact")
             history = []
             checkpoint = None
             for h in self.product.list_turns(turn["owner_id"], session["id"]):
@@ -1249,7 +1389,7 @@ class Handler(BaseHTTPRequestHandler):
             memory_cfg = (version.get("capabilities") or {}).get("memory") or {}
             facts = []
             if memory_cfg.get("long_term"):
-                facts += self.capabilities.memory_facts_context({
+                facts += self.capabilities.memory_context({
                     "owner_id": turn["owner_id"],
                     "agent_id": session["agent_id"],
                     "memory_instance_id": session.get("memory_instance_id"),
@@ -1257,7 +1397,7 @@ class Handler(BaseHTTPRequestHandler):
                     "end_user_id": session.get("end_user_id"),
                     "session_id": None}, limit=6, query=turn["input"])
             if memory_cfg.get("session"):
-                facts += self.capabilities.memory_facts_context({
+                facts += self.capabilities.memory_context({
                     "owner_id": turn["owner_id"],
                     "agent_id": session["agent_id"],
                     "memory_instance_id": session.get("memory_instance_id"),
@@ -1266,7 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
                     "session_id": session["id"]}, limit=6, query=turn["input"])
             payload = {"mode": "configured" if version["mode"] == "configured" else "byo",
                        "system_prompt": version["system_prompt"], "source": version["source"],
-                       "memory_facts": facts,
+                       "memory_facts": budget_memory_facts(facts),
                        "input": turn["input"], "history": history,
                        "checkpoint": checkpoint, "files": files,
                        "execution": job, "version_id": version["id"],
@@ -1799,9 +1939,16 @@ class Handler(BaseHTTPRequestHandler):
                         self.ledger, session["owner_id"], connection_id)
                     if connection is None:
                         raise ModelError("model connection unavailable")
+                def record_delta(text):
+                    if not self._principal() or not self.product.record_model_delta(
+                            session["owner_id"], job, text):
+                        raise ModelError("model stream execution is inactive")
+
                 result = model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
-                    body.get("tools") or [], max_tokens=2048, connection=connection)
+                    body.get("tools") or [], max_tokens=2048, connection=connection,
+                    stream=body.get("stream") is True,
+                    on_text=record_delta if body.get("stream") is True else None)
             except (ModelError, ModelGatewayError) as exc:
                 self.product.record_model_usage(session, job, "inference", connection_id, started)
                 self.product.audit(session["owner_id"], "workload", "model.denied",
@@ -1813,6 +1960,20 @@ class Handler(BaseHTTPRequestHandler):
                 output_tokens=int(usage.get("output_tokens") or 0))
             self.product.record_model_usage(session, job, "inference", connection_id, started, result)
             return self._send(200, result)
+
+        if self.path == "/api/runtime/stage":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, _, _, _ = self._job_context(principal)
+            except ProductError as error:
+                return self._send(409, {"error": str(error)})
+            body = self._body()
+            if not isinstance(body, dict) or body.get("stage") != "workspace_ready":
+                return self._send(400, {"error": "invalid runtime stage"})
+            self.product.record_execution_event(job, "workspace_ready")
+            return self._send(200, {"recorded": True})
 
         if self.path == "/api/runtime/step":
             principal = self._principal()

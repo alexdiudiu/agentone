@@ -294,3 +294,131 @@ class RecoveryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkerPollingTests(unittest.TestCase):
+    def test_idle_poll_interval_and_error_backoff_are_independent(self):
+        from unittest import mock
+        loop = object.__new__(worker.Worker)
+        loop.worker_id = "poll-fixture"
+        loop.ledger = mock.Mock()
+        loop.ledger.claim.return_value = None
+        with mock.patch.object(worker.time, "sleep", side_effect=StopIteration) as sleep:
+            with self.assertRaises(StopIteration):
+                loop.loop()
+        sleep.assert_called_once_with(worker.config.CLAIM_IDLE_SECONDS)
+        loop.ledger.claim.side_effect = RuntimeError("database unavailable")
+        with mock.patch.object(worker.time, "sleep", side_effect=StopIteration) as sleep,                 mock.patch.object(worker.log, "exception"):
+            with self.assertRaises(StopIteration):
+                loop.loop()
+        sleep.assert_called_once_with(2)
+
+    def test_poll_interval_configuration_rejects_invalid_or_nonfinite_values(self):
+        from unittest import mock
+        for value in ("0", "-1", "nan", "inf", "invalid"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"AGENTONE_TEST_DELAY": value}):
+                self.assertEqual(worker.config._seconds("AGENTONE_TEST_DELAY", 0.2), 0.2)
+        with mock.patch.dict(os.environ, {"AGENTONE_TEST_DELAY": "0.125"}):
+            self.assertEqual(worker.config._seconds("AGENTONE_TEST_DELAY", 0.2), 0.125)
+
+
+class CubePoolIdentityTests(unittest.TestCase):
+    def test_inspection_is_read_only_and_not_found_is_distinct_from_unknown(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+        from agentone.runtime import CubeRuntime
+        class NotFound(Exception):
+            pass
+        runtime = object.__new__(CubeRuntime)
+        runtime._cfg = object()
+        runtime._Sandbox = mock.Mock()
+        guest = runtime._Sandbox.return_value
+        guest.get_info.return_value = SimpleNamespace(state="paused")
+        self.assertEqual(runtime.inspect("guest"), {"status": "alive"})
+        runtime._Sandbox.connect.assert_not_called()
+        with mock.patch.dict(sys.modules, {"cubesandbox": SimpleNamespace(SandboxNotFoundError=NotFound)}):
+            guest.get_info.side_effect = NotFound()
+            self.assertEqual(runtime.inspect("guest"), {"status": "missing"})
+            guest.get_info.side_effect = TimeoutError()
+            self.assertEqual(runtime.inspect("guest"), {"status": "unknown"})
+
+    def test_delete_waits_for_actual_absence(self):
+        from unittest import mock
+        from agentone.runtime import CubeRuntime
+        runtime = object.__new__(CubeRuntime)
+        runtime._data_envs = {"guest": {"private": "fixture"}}
+        runtime._Sandbox = mock.Mock()
+        runtime._cfg = object()
+        runtime.inspect = mock.Mock(side_effect=[{"status": "alive"},
+                                                {"status": "unknown"},
+                                                {"status": "missing"}])
+        with mock.patch("agentone.runtime.time.sleep"):
+            self.assertTrue(runtime.delete("guest"))
+        self.assertEqual(runtime.inspect.call_count, 3)
+        self.assertNotIn("guest", runtime._data_envs)
+
+    def test_delete_unknown_keeps_release_obligation_open(self):
+        from unittest import mock
+        from agentone.runtime import CubeRuntime
+        runtime = object.__new__(CubeRuntime)
+        runtime._data_envs = {}
+        runtime._Sandbox = mock.Mock()
+        runtime._cfg = object()
+        runtime.inspect = mock.Mock(return_value={"status": "unknown"})
+        with mock.patch("agentone.runtime.time.sleep"), self.assertRaises(RuntimeError):
+            runtime.delete("guest")
+
+    def test_pool_metadata_and_task_credentials_are_separate(self):
+        from unittest import mock
+        from agentone.runtime import CubeRuntime
+        runtime = object.__new__(CubeRuntime)
+        runtime._Sandbox = mock.Mock()
+        runtime._Sandbox.create.return_value.sandbox_id = "warm-guest"
+        runtime._cfg = object()
+        runtime._data_envs = {}
+        ref = runtime.create_pool("pool-job", "platform:warm-pool", {"fence": 1})
+        metadata = runtime._Sandbox.create.call_args.kwargs["metadata"]
+        self.assertEqual(metadata["agentone.pool_job"], "pool-job")
+        self.assertNotIn("agentone.job", metadata)
+        self.assertEqual(runtime._data_envs[ref], {})
+        runtime.bind(ref, {"data_token": "fixture-user-token", "job_id": "actual-job"})
+        self.assertEqual(runtime._data_envs[ref]["AGENTONE_DATA_TOKEN"], "fixture-user-token")
+        self.assertEqual(runtime._data_envs[ref]["AGENTONE_JOB_ID"], "actual-job")
+
+    def test_pool_resources_are_discoverable_under_their_technical_owner(self):
+        from unittest import mock
+        from agentone.runtime import CubeRuntime
+        runtime = object.__new__(CubeRuntime)
+        runtime._Sandbox = mock.Mock()
+        runtime._Sandbox.list.return_value = [{
+            "sandboxID": "warm-guest",
+            "metadata": {"agentone.pool_job": "pool-job", "agentone.fence": "1"},
+        }]
+        runtime._cfg = object()
+        self.assertEqual(runtime.find_by_job("pool-job"), "warm-guest")
+        self.assertEqual(runtime.list_managed()[0][:2], ("pool-job", "warm-guest"))
+
+
+class CubeTemplateGenerationTests(unittest.TestCase):
+    def test_request_ids_do_not_change_generation_but_source_changes_do(self):
+        import copy
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+        from agentone.runtime import CubeRuntime
+        first = SimpleNamespace(status="READY", template_id="template", version="v2",
+            image_info="", job_id="build", cpu_count=0, memory_mb=0,
+            create_request={"requestID": "first-call", "volumes": [{"source": "snapshot-a"}]})
+        second = copy.deepcopy(first)
+        second.create_request["requestID"] = "second-call"
+        third = copy.deepcopy(second)
+        third.create_request["volumes"][0]["source"] = "snapshot-b"
+        template = SimpleNamespace(get=mock.Mock(side_effect=[first, second, third]))
+        runtime = object.__new__(CubeRuntime)
+        runtime._cfg = object()
+        with mock.patch.dict(sys.modules, {"cubesandbox": SimpleNamespace(Template=template)}):
+            fingerprints = [runtime.template_fingerprint() for _ in range(3)]
+        self.assertEqual(fingerprints[0], fingerprints[1])
+        self.assertNotEqual(fingerprints[1], fingerprints[2])
+        self.assertEqual(first.create_request["requestID"], "first-call")

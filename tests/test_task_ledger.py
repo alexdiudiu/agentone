@@ -11,6 +11,7 @@ No resolution can run without such an observation, and an observation from an
 older epoch (or for a different runtime) is rejected.
 """
 
+import contextlib
 import os
 import threading
 import time
@@ -28,6 +29,112 @@ class TestDatabaseGuard(unittest.TestCase):
 
     def test_accepts_test_database(self):
         self.assertEqual(L.ensure_test_database("ledger_test"), "ledger_test")
+
+
+class FakeConnection:
+    def __init__(self, log, broken=False):
+        self.log = log
+        self.broken = broken
+        self.dead = False
+        self.closed = False
+
+    def run(self, sql, **params):
+        self.log.append((id(self), sql.split()[0]))
+        if self.dead:
+            raise RuntimeError("connection is dead")
+        if self.broken and sql not in ("SELECT 1", "BEGIN"):
+            raise RuntimeError("query failed")
+        return []
+
+    def close(self):
+        self.closed = True
+
+
+class PooledTransactionTests(unittest.TestCase):
+    def _ledger(self, factory):
+        ledger = L.Ledger()
+        ledger._connect = factory
+        return ledger
+
+    def test_sequential_transactions_reuse_one_connection(self):
+        created = []
+
+        def factory():
+            con = FakeConnection([])
+            created.append(con)
+            return con
+        ledger = self._ledger(factory)
+        for _ in range(5):
+            with ledger._tx() as con:
+                con.run("SELECT 1")
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].closed)
+
+    def test_failed_transaction_rolls_back_and_is_reused(self):
+        created = []
+
+        def factory():
+            con = FakeConnection([])
+            created.append(con)
+            return con
+        ledger = self._ledger(factory)
+        with self.assertRaises(RuntimeError):
+            with ledger._tx() as con:
+                con.run("UPDATE x")
+                raise RuntimeError("boom")
+        self.assertIn("ROLLBACK", [sql for _, sql in created[0].log])
+        with ledger._tx() as con:
+            con.run("SELECT 1")
+        self.assertEqual(len(created), 1)
+
+    def test_dead_pooled_connection_is_replaced(self):
+        created = []
+
+        def factory():
+            con = FakeConnection([])
+            created.append(con)
+            return con
+        ledger = self._ledger(factory)
+        with ledger._tx():
+            pass
+        created[0].dead = True
+        with ledger._tx():
+            pass
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].closed)
+
+    def test_connection_with_broken_begin_is_replaced_once(self):
+        created = []
+
+        class BeginBroken(FakeConnection):
+            def run(self, sql, **params):
+                if sql == "BEGIN":
+                    raise RuntimeError("stale")
+                return super().run(sql, **params)
+
+        def factory():
+            con = BeginBroken([]) if not created else FakeConnection([])
+            created.append(con)
+            return con
+        ledger = self._ledger(factory)
+        with ledger._tx() as con:
+            con.run("SELECT 1")
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].closed)
+
+    def test_pool_is_bounded_and_closes_excess_connections(self):
+        created = []
+
+        def factory():
+            con = FakeConnection([])
+            created.append(con)
+            return con
+        ledger = self._ledger(factory)
+        with contextlib.ExitStack() as stack:
+            for _ in range(L.POOL_MAX_IDLE + 3):
+                stack.enter_context(ledger._tx())
+        self.assertEqual(len(created), L.POOL_MAX_IDLE + 3)
+        self.assertEqual(sum(1 for con in created if con.closed), 3)
 
 
 @unittest.skipUnless(DSN, "LEDGER_DSN not set; skipping PostgreSQL ledger tests")

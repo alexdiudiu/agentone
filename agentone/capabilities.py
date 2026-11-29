@@ -236,6 +236,21 @@ CREATE INDEX IF NOT EXISTS mcp_calls_turn ON mcp_calls(turn_id, created_at);
 """
 
 
+def budget_memory_facts(facts, max_chars=2000):
+    """Preserve provenance while bounding combined session/long-term text."""
+    selected = []
+    remaining = max(0, int(max_chars))
+    for fact in facts:
+        text = str(fact.get('text') or '')
+        if not text:
+            continue
+        if len(text) > remaining:
+            continue
+        selected.append(dict(fact))
+        remaining -= len(text)
+    return selected
+
+
 class CapabilityError(ValueError):
     pass
 
@@ -645,20 +660,16 @@ class CapabilityStore:
             return [{'key': r[0], 'revision': r[1], 'updated_at': r[2]}
                     for r in rows]
 
-    def _enqueue_memory_index(self, owner, target, target_id, action, revision=0):
-        """Index work is asynchronous and idempotent; PG stays authoritative."""
-        try:
-            self.ledger.enqueue(
-                'memory_index',
-                {'kind': 'memory_index', 'target': target, 'id': target_id,
-                 'action': action, 'owner_id': owner,
-                 'revision': int(revision or 0)},
-                tenant=owner,
-                idempotency_key='mem-index:%s:%s:%s:%s'
-                                % (target, target_id, revision, action))
-        except Exception:
-            # The write already committed; reconciliation can rebuild the index.
-            pass
+    def _enqueue_memory_index(self, con, owner, target, target_id, action, revision):
+        """Commit index work atomically with the authoritative Memory change."""
+        self.ledger.enqueue(
+            'memory_index',
+            {'kind': 'memory_index', 'target': target, 'id': target_id,
+             'action': action, 'owner_id': owner, 'revision': int(revision)},
+            tenant=owner,
+            idempotency_key='mem-index:%s:%s:%s:%s'
+                            % (target, target_id, revision, action),
+            connection=con)
 
     def memory_put(self, scope_ctx, scope, key, value, expected_revision=None,
                    provenance=None):
@@ -703,8 +714,8 @@ class CapabilityStore:
                         i=row[0])
                 result = {'id': row[0], 'key': key,
                           'revision': int(row[2]) + 1, 'scope': scope}
-        self._enqueue_memory_index(scope_ctx['owner_id'], 'item', result['id'],
-                                   'upsert', result['revision'])
+            self._enqueue_memory_index(con, scope_ctx['owner_id'], 'item', result['id'],
+                                       'upsert', result['revision'])
         return result
 
     def memory_delete(self, scope_ctx, scope, key, expected_revision=None):
@@ -721,8 +732,8 @@ class CapabilityStore:
                        revision=revision+1,index_state='PENDING',updated_at=now()
                        WHERE id=:i""",
                     i=item_id)
-        self._enqueue_memory_index(scope_ctx['owner_id'], 'item', item_id,
-                                   'delete', revision)
+            self._enqueue_memory_index(con, scope_ctx['owner_id'], 'item', item_id,
+                                       'delete', revision)
         return True
 
     def memory_delete_by_id(self, owner, item_id, expected_revision=None):
@@ -742,9 +753,14 @@ class CapabilityStore:
             con.run("""UPDATE memory_items SET state='DELETED', value='',
                        revision=revision+1, index_state='PENDING', updated_at=now()
                        WHERE id=:i AND owner_id=:o""", i=item_id, o=owner)
-        self._enqueue_memory_index(owner, 'item', item_id, 'delete',
-                                   revision=revision + 1)
+            self._enqueue_memory_index(con, owner, 'item', item_id, 'delete',
+                                       revision=revision + 1)
         return True
+
+    def memory_context(self, scope_ctx, limit=6, query=None):
+        from .memory_retrieval import retrieve
+        self._memory_scope(scope_ctx, "session" if scope_ctx.get("session_id") else "long_term")
+        return retrieve(self.ledger, scope_ctx, query, limit=limit)
 
     def memory_facts_context(self, scope_ctx, limit=6, query=None):
         """Feed accepted facts into the runtime; always re-read PG state."""
@@ -893,7 +909,7 @@ class CapabilityStore:
                 params[name] = value
         sql = ("""SELECT id,agent_id,application_id,end_user_id,session_id,scope,
                          text,state,confidence,source_turn_id,extractor,
-                         superseded_by,expires_at,created_at,updated_at,memory_instance_id
+                         superseded_by,expires_at,created_at,updated_at,memory_instance_id,supersedes
                     FROM memory_facts WHERE """ + " AND ".join(clauses) +
                " ORDER BY created_at DESC LIMIT :n")
         with self.ledger._tx() as con:
@@ -903,7 +919,8 @@ class CapabilityStore:
                      'text': r[6], 'state': r[7], 'confidence': r[8],
                      'source_turn_id': r[9], 'extractor': r[10],
                      'superseded_by': r[11], 'expires_at': r[12],
-                     'created_at': r[13], 'updated_at': r[14], 'memory_instance_id': r[15]}
+                     'created_at': r[13], 'updated_at': r[14], 'memory_instance_id': r[15],
+                     'supersedes': r[16]}
                     for r in rows]
 
     def memory_fact_get(self, owner, fact_id):
@@ -943,7 +960,7 @@ class CapabilityStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT fact_id,action FROM memory_fact_changes
-                    WHERE id=:i AND owner_id=:o AND state='PENDING'""",
+                    WHERE id=:i AND owner_id=:o AND state='PENDING' FOR UPDATE""",
                 i=change_id, o=owner)
             if not rows:
                 raise CapabilityError('change not found or already decided')
@@ -966,9 +983,9 @@ class CapabilityStore:
                        VALUES(:o,:f,:a,:u,(:d)::jsonb)""",
                     o=owner, f=fact_id, a='change.' + action, u=actor,
                     d=json.dumps({'change_id': change_id, 'kind': kind}))
-        if action == 'accept' and kind == 'delete':
-            self._enqueue_memory_index(owner, 'fact', fact_id, 'delete',
-                                       revision=revision)
+            if action == 'accept' and kind == 'delete':
+                self._enqueue_memory_index(con, owner, 'fact', fact_id, 'delete',
+                                           revision=revision)
         return {'id': change_id, 'state': 'ACCEPTED' if action == 'accept'
                 else 'REJECTED'}
 
@@ -1027,15 +1044,15 @@ class CapabilityStore:
                     o=owner, f=fact_id, a=action, u=actor,
                     d=json.dumps({'state': target,
                                   'supersedes': supersedes}))
-        if target == 'ACTIVE':
-            self._enqueue_memory_index(owner, 'fact', fact_id, 'upsert',
-                                       revision=revision)
-            if supersedes:
-                self._enqueue_memory_index(owner, 'fact', supersedes, 'delete',
-                                           revision=old[0][0])
-        else:
-            self._enqueue_memory_index(owner, 'fact', fact_id, 'delete',
-                                       revision=revision)
+            if target == 'ACTIVE':
+                self._enqueue_memory_index(con, owner, 'fact', fact_id, 'upsert',
+                                           revision=revision)
+                if supersedes:
+                    self._enqueue_memory_index(con, owner, 'fact', supersedes, 'delete',
+                                               revision=old[0][0])
+            else:
+                self._enqueue_memory_index(con, owner, 'fact', fact_id, 'delete',
+                                           revision=revision)
         return {'id': fact_id, 'state': target, 'revision': revision,
                 'supersedes': supersedes}
 

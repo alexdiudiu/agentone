@@ -1,0 +1,68 @@
+# Claude 接续：v47 预热池与 v42 两轨检索预览验收（2026-11-29）
+
+本记录续 [Claude 开发接手](Claude-开发接手-2026-11-29.md)，只陈述本轮实际完成的实现、部署与现场验收。正式环境未升级；正式仍为 2026-11-28 发布摘要 `sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc`。
+
+## 已实现（工作区）
+
+### 两轨 Memory 检索与作用域 TTL
+
+- 显式 KV 项与 ACTIVE 事实分别做 PG 词法召回与 Qdrant 语义召回，RRF 合并，精确 key 加权；候选按 PG 当前 `state/revision/content_sha256` 与作用域复读，返回 kind、id、revision、来源。
+- 精确 key 从子串匹配改为 ASCII 词边界匹配，修正 `id` 命中 `idea` 的误加权；中文 key 仍可在更长文本中命中。
+- session 新抽取事实从创建起默认 7 天 TTL，long_term 默认 NULL；接受候选保留候选期限；不追溯改写既有事实。
+- 合并后继续使用 2000 字预算，整条保留来源与 revision。
+- 新增 `tests/test_memory_retrieval.py`（单元 + 独立 PostgreSQL）、`tests/memory_retrieval_preview_accept.py`（真实 Embedding/Qdrant）。
+
+### PostgreSQL 连接复用
+
+- `provider/task_ledger.py` 的 `_tx()` 改为有界空闲连接池：领取时校验、失效丢弃、idle 120 秒回收、池满关闭；事务语义、rollback 与异常传播不变；BEGIN 失败仅做一次无副作用重连。
+- 独立 PostgreSQL 上单事务从约 35 ms 降至约 0.3 ms；数据库分组执行时间 47 s → 22 s。`tests/test_task_ledger.py` 新增连接复用、回滚复用、失效替换、BEGIN 重连与池上限用例。
+
+### v47 修正版保留
+
+上一候选 `v47-pool-preview-20261129-04` 的 Cube 删除等待明确 missing、只读 GET 观测、池责任转移代码保持不变，并随本候选一起部署复验。
+
+## 已部署（仅预览）
+
+- tag `v47-memory-pool-preview-20261129-05`，清单摘要 `sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe`，源码归档 SHA256 `90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a`。
+- 四节点（ebn0001/ebn0002/ebn0003/hci0001）均已导入 tag、digest 引用、config ID 引用并标记 `io.cri-containerd.image=managed`；预览 API/Worker/Reconciler 1/2/1 就绪。
+- 切换按空队列门槛执行：关闭并排空池 → API 0 → 确认 → Worker/Reconciler 0 并等 Pod 消失 → 确认 → 更新 runtime agent 镜像与三个 Deployment → 恢复 1/2/1。
+- 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（configmap、三个 Deployment、Pod 列表、`agentone_preview.sql`，dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）。回退摘要为 `sha256:e92824b49ed5333de4ec98904069ea210d095d0a199936f28d3ddb31918fcfa4`。
+- 当前预览开关：`AGENTONE_CUBE_WARM_POOL_TARGET=0`，池无活动条目、无存活 guest。
+
+## 已验收
+
+### 测试
+
+- local：171 passed / 77 skipped / 13 subtests。
+- 独立 PostgreSQL（`agentone_index_test`）：165 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池。
+- 跳过项不计为数据库通过。
+
+### 真实预览
+
+- **两轨检索**：session 候选 7 天 TTL、接受后保留 TTL、真实向量点按 revision 命中、session 语义命中、长期项词法+语义+精确 key、应用精确隔离、过期隐藏并删除向量、Embedding 故障词法降级、2000 字预算、探针向量清理，全部通过。
+- **双 owner 并发**：一项命中、一项冷回落；第三轮命中新实例；三个 ref 不同，私有标记未串用，均 SUCCEEDED/RELEASED；命中终态约 1740.9/1099.4 ms，冷回落 2420.3 ms。
+- **控制器重启**：空闲 guest 经账本恢复为 RELEASED、条目 RETIRED，只读 GET 确认实际 missing。
+- **关闭与排空**：活动池条目归零、实际 guest 归零。
+
+### 同版本冷/热 30 轮（见 [证据](../../evidence/performance/2026-11-29/README.md)）
+
+| 组合 | 中位数 | 样本 P95 |
+| --- | --- | --- |
+| Cube 冷 | 2092.75 ms | 2604.72 ms |
+| Cube 热（27/30 命中） | 1109.15 ms | 2094.09 ms |
+| Container 冷 | 2102.40 ms | 2253.25 ms |
+
+池命中时创建段中位数 30.7 ms，`runtime_create_started → workspace_ready` 615.8 ms，达到“启动段 1 秒内”的目标；完整轮次仍含排队与 0.5 秒客户端轮询。上一摘要对照：Cube 冷 3233.67 ms、热命中 3185.10 ms、Container 冷 3265.70 ms。改善同时来自连接复用与预热池，不能全部归因于池。
+
+## 未完成与边界
+
+- Container 预热池未实现。本轮 Container 只获得共享的连接复用与轮询优化（3.27 s → 2.10 s）；通用引导/领取协议与最小权限仍未设计，不能用复用客户 Pod 代替。
+- 两轨检索的迁移版本账本、近似冲突阈值策略与向量代际（影子重建、覆盖率、原子切换、旧代回退）未做。
+- v44 durable checkpoint/工具副作用契约、v45 业务仓库 ACL/签名、v46 全旅程回归、AgentKit 全量对标与发布门禁仍按交接顺序待做。
+- 正式环境、正式发布与正式数据未改动。
+
+## 合成资源与清理
+
+- 性能 owner 的 `perf-*` 智能体、服务、会话已按规则关闭、下线并逻辑删除；性能脚本每次运行的资源 ID 保留在节点私有原始数据中。
+- 检索探针 owner 保留为审计与逻辑墓碑，探针向量已删除。
+- 独立测试 Pod `agentone-pool-pg-test-20261129` 与旧 `agentone-index-pg-test-20261129` 仍在，前者 2/2，后者 1/2 NotReady；清理会丢失其 emptyDir 测试库，待证据归档后再决定。

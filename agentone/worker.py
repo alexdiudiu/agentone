@@ -17,6 +17,8 @@ from provider.task_ledger import (
 from . import config, knowledge_index, memory_engine, memory_index, workload_token
 from .lease import LeaseLost
 from .product import ProductStore
+from . import workspace_staging, warm_pool
+from .storage import S3
 from .runtime import get_runtime, vpc_mac
 from .store import PlatformStore
 from .vpc import VpcLedger
@@ -247,7 +249,7 @@ class Worker:
                 time.sleep(2)
                 continue
             if not job:
-                time.sleep(1)
+                time.sleep(config.CLAIM_IDLE_SECONDS)
                 continue
             try:
                 self.handle(job)
@@ -305,6 +307,11 @@ class Worker:
         job_id = job["id"]
         fence = job["fence_token"]
         payload = payload_of(job)
+        if payload.get("kind") == "warm_pool":
+            self.ledger.start(job_id, self.worker_id, fence)
+            self.ledger.fail(job_id, self.worker_id, fence,
+                             "pool reservation was recovered before resource creation")
+            return
         if payload.get("kind") == "memory_index":
             return self._handle_memory_index(job, payload)
         if payload.get("kind") == "memory_extract":
@@ -400,9 +407,25 @@ class Worker:
                 create_spec.update(self._vm_vpc_identity(
                     job["tenant"], create_spec["vpc_id"],
                     create_spec.get("agent_id") or job_id))
-            ref = adapter.create(job_id, job["tenant"], create_spec)
+            _stage(self.product, job_id, "runtime_create_started", {"kind": kind})
+            pool_hit = False
+            pool_profile = (kind == "cube" and payload.get("kind") == "agent_turn"
+                            and warm_pool.enabled()
+                            and create_spec.get("template", config.CUBE_TEMPLATE_ID) == config.CUBE_TEMPLATE_ID)
+            if pool_profile:
+                ref = warm_pool.claim(self.ledger, job_id, self.worker_id, fence)
+                if ref:
+                    adapter.bind(ref, create_spec)
+                    pool_hit = True
+            if not ref:
+                if pool_profile and adapter.template_fingerprint() != config.CUBE_POOL_TEMPLATE_FINGERPRINT:
+                    raise RuntimeError("runtime template generation changed")
+                ref = adapter.create(job_id, job["tenant"], create_spec)
             self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
-            _stage(self.product, job_id, "runtime_created", {"ref": ref})
+            if (pool_profile and not pool_hit
+                    and adapter.template_fingerprint() != config.CUBE_POOL_TEMPLATE_FINGERPRINT):
+                raise RuntimeError("runtime template generation changed during creation")
+            _stage(self.product, job_id, "runtime_created", {"ref": ref, "pool_hit": pool_hit})
             if is_agent_turn:
                 self.product.update_execution(job_id, runtime_ref=ref)
             cancel_watch = threading.Event()
@@ -481,7 +504,8 @@ class Worker:
             if lost.is_set():
                 return
             try:
-                ref = adapter.find_by_job(job_id) or ref
+                ref = (self.ledger.get(job_id) or {}).get("runtime_ref") or ref
+                ref = ref or adapter.find_by_job(job_id)
             except Exception:
                 pass
             if ref:
@@ -639,6 +663,7 @@ def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
                 detail = {"state": current}
                 if current == "FAILED":
                     detail["error"] = message[:300]
+                ProductStore.lock_session_events(con, job_id)
                 con.run(
                     """INSERT INTO agent_execution_events(job_id,stage,detail)
                        VALUES(:j,'finished',(:d)::jsonb)""",
@@ -988,6 +1013,13 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
                     continue  # legitimate live job
                 if job["release_state"] in ("PENDING", "FAILED"):
                     continue  # release loop owns it
+                if job["release_state"] == "TRANSFERRED":
+                    try:
+                        if ledger.runtime_has_active_owner(kind, ref):
+                            continue
+                    except Exception:
+                        log.exception("could not resolve transferred runtime ownership")
+                        continue
                 if job.get("runtime_ref") and job["runtime_ref"] != ref:
                     continue  # not the runtime this job recorded
                 if runtime_fence is not None and str(runtime_fence) != str(job["fence_token"]):
@@ -1001,8 +1033,37 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
                     log.exception("orphan delete failed %s", ref)
 
 
+def _maintain_derived_state(ledger):
+    memory_cursors = {"item": "", "fact": ""}
+    last_storage_audit = 0
+    while True:
+        try:
+            memory_index.expire_facts(ledger)
+            memory_index.reconcile_pending(ledger)
+        except Exception:
+            log.exception("Memory maintenance failed")
+        for target, cursor in memory_cursors.items():
+            try:
+                memory_cursors[target] = memory_index.audit_index_page(
+                    ledger, target, after=cursor)
+            except Exception:
+                log.exception("Memory vector audit failed for %s", target)
+        try:
+            workspace_staging.cleanup(ledger, S3())
+            if time.time() - last_storage_audit > 600:
+                workspace_staging.audit_storage(ledger, S3())
+                last_storage_audit = time.time()
+        except Exception:
+            log.exception("workspace maintenance failed")
+        time.sleep(60)
+
+
 def reconcile_loop(ledger, adapter_factory=None):
     log.info("reconciler started")
+    pool_manager = warm_pool.CubePoolManager(ledger, get_runtime)
+    threading.Thread(target=pool_manager.loop, name="cube-warm-pool", daemon=True).start()
+    threading.Thread(target=_maintain_derived_state, args=(ledger,),
+                     name="derived-state-maintenance", daemon=True).start()
     last_sweep = 0
     while True:
         try:

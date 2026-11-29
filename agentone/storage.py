@@ -80,11 +80,24 @@ class S3:
         return status in (200, 204, 404)
 
     def list(self, bucket, prefix=""):
-        status, body = self._request("GET", bucket, query={"list-type": "2", "prefix": prefix})
-        if status == 404:
-            return []
-        if status != 200:
-            raise RuntimeError("S3 list failed: %s" % status)
-        root = ET.fromstring(body)
-        ns = "{http://s3.amazonaws.com/doc/2006-03-01/}"
-        return [e.text for e in root.iter(ns + "Key")]
+        keys = []
+        continuation = None
+        seen = set()
+        while True:
+            query = {"list-type": "2", "prefix": prefix}
+            if continuation:
+                query["continuation-token"] = continuation
+            status, body = self._request("GET", bucket, query=query)
+            if status == 404:
+                return keys
+            if status != 200:
+                raise RuntimeError("S3 list failed: %s" % status)
+            root = ET.fromstring(body)
+            ns = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+            keys.extend(e.text for e in root.iter(ns + "Key"))
+            if root.findtext(ns + "IsTruncated") != "true":
+                return keys
+            continuation = root.findtext(ns + "NextContinuationToken")
+            if not continuation or continuation in seen:
+                raise RuntimeError("S3 list continuation invalid")
+            seen.add(continuation)

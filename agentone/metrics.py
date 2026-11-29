@@ -38,6 +38,41 @@ def _ledger_lines(ledger):
     return lines
 
 
+def _workspace_lines(ledger):
+    if ledger is None:
+        return []
+    try:
+        with ledger._tx() as con:
+            rows = con.run("SELECT state,count(*) FROM workspace_staging GROUP BY state")
+            audits = con.run(
+                """SELECT object_count,referenced_count,registered_unreferenced_count,
+                          untracked_count,EXTRACT(EPOCH FROM observed_at)
+                     FROM workspace_storage_audits WHERE bucket='agentone-turn-artifacts'""")
+        lines = ['agentone_workspace_staging_objects{state="%s"} %d' % (state, count)
+                 for state, count in rows if state in ('PENDING', 'CLEANUP', 'CLEANED', 'COMMITTED')]
+        if audits:
+            names = ("objects", "referenced", "registered_unreferenced", "outside_current_database",
+                     "observed_timestamp_seconds")
+            lines.extend("agentone_workspace_storage_%s %s" % (name, value)
+                         for name, value in zip(names, audits[0]))
+        return lines
+    except Exception:
+        return ["# workspace staging metrics unavailable"]
+
+
+def _pool_lines(ledger):
+    if ledger is None:
+        return []
+    try:
+        with ledger._tx() as con:
+            rows = con.run("SELECT state,count(*) FROM runtime_pool_entries GROUP BY state")
+        counts = dict(rows)
+        return ['agentone_runtime_pool_entries{state="%s"} %d' % (state, counts.get(state, 0))
+                for state in ('CREATING', 'READY', 'CLAIMED', 'RETIRING', 'RETIRED')]
+    except Exception:
+        return ["# runtime pool metrics unavailable"]
+
+
 def render(ledger=None):
     with _lock:
         requests = dict(_requests)
@@ -59,4 +94,14 @@ def render(ledger=None):
         "# TYPE agentone_jobs gauge",
     ]
     out += _ledger_lines(ledger)
+    out += [
+        "# HELP agentone_workspace_staging_objects Registered workspace objects by state.",
+        "# TYPE agentone_workspace_staging_objects gauge",
+    ]
+    out += _workspace_lines(ledger)
+    out += [
+        "# HELP agentone_runtime_pool_entries Registered single-use pool entries by state.",
+        "# TYPE agentone_runtime_pool_entries gauge",
+    ]
+    out += _pool_lines(ledger)
     return "\n".join(out) + "\n"

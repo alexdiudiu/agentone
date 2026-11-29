@@ -190,3 +190,65 @@ class ProviderAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProviderStreamingTests(unittest.TestCase):
+    def _invoke(self, provider, events):
+        import io
+        wire = "".join("data: " + (event if isinstance(event, str) else json.dumps(event))
+                       + "\n\n" for event in events).encode()
+        response = io.BytesIO(wire)
+        response.__enter__ = lambda: response
+        chunks = []
+        opener = mock.Mock()
+        opener.open.return_value = response
+        with mock.patch.object(model, "_opener", return_value=opener):
+            result = model.invoke(
+                [{"role": "user", "content": "hello"}],
+                connection={"provider": provider, "base_url": "https://fixture.test",
+                            "model": "fixture", "api_key": "fixture-key"},
+                stream=True, on_text=chunks.append)
+        request = opener.open.call_args.args[0]
+        self.assertIs(json.loads(request.data)["stream"], True)
+        return result, chunks
+
+    def test_openai_text_tool_fragments_and_usage(self):
+        result, chunks = self._invoke("openai", [
+            {"choices": [{"index": 0, "delta": {"content": "你"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "好", "tool_calls": [
+                {"index": 0, "id": "call-1", "function": {"name": "lookup", "arguments": '{"q":'}}]}}]},
+            {"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "function": {"arguments": '"政策"}'}}]},
+                "finish_reason": "tool_calls"}]},
+            {"choices": [], "usage": {"prompt_tokens": 8, "completion_tokens": 4}},
+            "[DONE]",
+        ])
+        self.assertEqual(chunks, ["你", "好"])
+        self.assertEqual(result["content"], [
+            {"type": "text", "text": "你好"},
+            {"type": "tool_use", "id": "call-1", "name": "lookup", "input": {"q": "政策"}},
+        ])
+        self.assertEqual(result["usage"], {"input_tokens": 8, "output_tokens": 4})
+
+    def test_anthropic_text_tool_fragments_and_usage(self):
+        result, chunks = self._invoke("anthropic", [
+            {"type": "message_start", "message": {"usage": {"input_tokens": 9}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "你好"}},
+            {"type": "content_block_start", "index": 1,
+             "content_block": {"type": "tool_use", "id": "tool-1", "name": "lookup", "input": {}}},
+            {"type": "content_block_delta", "index": 1,
+             "delta": {"type": "input_json_delta", "partial_json": '{"q":'}},
+            {"type": "content_block_delta", "index": 1,
+             "delta": {"type": "input_json_delta", "partial_json": '"政策"}'}},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 5}},
+            {"type": "message_stop"},
+        ])
+        self.assertEqual(chunks, ["你好"])
+        self.assertEqual(result["content"][1]["input"], {"q": "政策"})
+        self.assertEqual(result["usage"], {"input_tokens": 9, "output_tokens": 5})
+
+    def test_truncated_or_provider_error_stream_is_rejected(self):
+        for events in ([], [{"error": {"message": "private provider details"}}]):
+            with self.subTest(events=events), self.assertRaises(model.ModelError):
+                self._invoke("openai", events)

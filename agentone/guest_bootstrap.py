@@ -125,10 +125,10 @@ def safe(name):
 
 def model_call(messages, tools, system):
     status, body = _request('POST', '/api/runtime/model', {
-        'messages': messages, 'tools': tools, 'system': system}, token=TOKEN)
+        'messages': messages, 'tools': tools, 'system': system, 'stream': True}, token=TOKEN)
     if status == 401 and _renew():
         status, body = _request('POST', '/api/runtime/model', {
-            'messages': messages, 'tools': tools, 'system': system}, token=TOKEN)
+            'messages': messages, 'tools': tools, 'system': system, 'stream': True}, token=TOKEN)
     if status >= 400:
         raise RuntimeError(body.get('error') or ('model http %s' % status))
     return body
@@ -436,6 +436,10 @@ try:
         # by this turn and must be committed again.
         if not item.get('artifact'):
             _inputs.add(name)
+    try:
+        api('POST', '/api/runtime/stage', {'stage': 'workspace_ready'})
+    except (OSError, RuntimeError, ValueError):
+        print('workspace readiness evidence unavailable', file=sys.stderr)
     mode = context.get('mode')
     if mode == 'configured':
         output = standard_loop(context)

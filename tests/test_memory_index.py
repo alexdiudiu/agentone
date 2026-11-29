@@ -17,6 +17,20 @@ class FakeLedger:
 
 
 class MemoryIndexMappingTests(unittest.TestCase):
+    def test_combined_memory_budget_preserves_sources_and_whole_facts(self):
+        facts = [{"id": "long", "text": "x" * 2001, "revision": 1},
+                 {"id": "session", "text": "中" * 1500, "revision": 2,
+                  "source_turn_id": "turn-1"},
+                 {"id": "small", "text": "y" * 500, "revision": 3},
+                 {"id": "overflow", "text": "z", "revision": 4}]
+        result = capabilities.budget_memory_facts(facts)
+        self.assertEqual([fact["id"] for fact in result], ["session", "small"])
+        self.assertEqual(sum(len(fact["text"]) for fact in result), 2000)
+        self.assertEqual(result[0]["source_turn_id"], "turn-1")
+        self.assertEqual(result[0]["revision"], 2)
+        self.assertIsNot(result[0], facts[1])
+        self.assertEqual(capabilities.budget_memory_facts(facts, 0), [])
+
     def test_item_text_includes_key_and_value(self):
         row = {"key": "refund_limit", "value": "500 USD"}
         self.assertEqual(memory_index.text_of(row, "item"),

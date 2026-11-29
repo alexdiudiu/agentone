@@ -1,5 +1,6 @@
 """Environment configuration for the Phase 1 platform."""
 import os
+import math
 import socket
 
 
@@ -9,6 +10,18 @@ def _int(name, default):
     except (TypeError, ValueError):
         return default
 
+
+
+def _seconds(name, default):
+    try:
+        value = float(os.environ.get(name, default))
+        return value if math.isfinite(value) and value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+CLAIM_IDLE_SECONDS = _seconds("AGENTONE_CLAIM_IDLE_SECONDS", 0.2)
+CONTAINER_POLL_SECONDS = _seconds("AGENTONE_CONTAINER_POLL_SECONDS", 0.5)
 
 DB_DSN = os.environ.get("AGENTONE_DB_DSN", "")
 RUNTIME_NAMESPACE = os.environ.get("AGENTONE_RUNTIME_NAMESPACE", "agentone-runtime")
@@ -139,3 +152,9 @@ BROWSER_NO_PROXY = tuple(
     item.strip().lower() for item in os.environ.get(
         "AGENTONE_BROWSER_NO_PROXY",
         ".svc,.cluster.local,localhost,127.0.0.1").split(",") if item.strip())
+
+
+# Preview experiment. Zero keeps all runtime creation on the cold path.
+CUBE_WARM_POOL_TARGET = max(0, min(2, _int("AGENTONE_CUBE_WARM_POOL_TARGET", 0)))
+CUBE_WARM_POOL_TTL = max(30, min(180, _int("AGENTONE_CUBE_WARM_POOL_TTL", 120)))
+CUBE_POOL_TEMPLATE_FINGERPRINT = os.environ.get("AGENTONE_CUBE_POOL_TEMPLATE_FINGERPRINT", "")

@@ -154,3 +154,114 @@ def index_one(ledger, target, target_id, owner, action="upsert", revision=None,
             log.exception("failed to record index failure for %s/%s",
                           target, target_id)
         raise
+
+
+def reconcile_pending(ledger, limit=100):
+    """Requeue missing or failed derived work without changing terminal jobs."""
+    queued = 0
+    for target in ("item", "fact"):
+        with ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,owner_id,revision,state FROM %s
+                    WHERE index_state IN ('PENDING','FAILED')
+                      AND state <> 'CANDIDATE'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ledger_jobs j
+                           WHERE j.tenant=owner_id AND j.kind='memory_index'
+                             AND j.payload->>'target'=:target
+                             AND j.payload->>'id'=%s.id
+                             AND j.payload->>'revision'=(%s.revision)::text
+                             AND j.state IN ('QUEUED','RUNNING','RECOVERING'))
+                    ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED"""
+                % (_table(target), _table(target), _table(target)),
+                limit=limit, target=target)
+            for record_id, owner, revision, state in rows:
+                # Any live work for this revision owns the attempt. Terminal
+                # ledger rows stay immutable and a repair receives a fresh key.
+                existing = con.run(
+                    """SELECT id FROM ledger_jobs
+                        WHERE tenant=:o AND kind='memory_index'
+                          AND payload->>'target'=:t AND payload->>'id'=:i
+                          AND payload->>'revision'=:r
+                          AND state IN ('QUEUED','RUNNING','RECOVERING')
+                        LIMIT 1""",
+                    o=owner, t=target, i=record_id, r=str(revision))
+                if existing:
+                    continue
+                ledger.enqueue(
+                    "memory_index",
+                    {"kind": "memory_index", "target": target, "id": record_id,
+                     "owner_id": owner, "revision": int(revision),
+                     "action": "upsert" if state == "ACTIVE" else "delete"},
+                    tenant=owner, connection=con)
+                queued += 1
+    return queued
+
+
+
+def expire_facts(ledger, limit=100):
+    """Logically delete expired facts and atomically queue vector removal."""
+    with ledger._tx() as con:
+        rows = con.run(
+            """SELECT id,owner_id,revision FROM memory_facts
+                WHERE state='ACTIVE' AND expires_at<=now()
+                ORDER BY expires_at,id LIMIT :limit FOR UPDATE SKIP LOCKED""",
+            limit=limit)
+        for fact_id, owner, revision in rows:
+            revision = int(revision) + 1
+            con.run(
+                """UPDATE memory_facts SET state='DELETED',revision=:r,
+                       index_state='PENDING',updated_at=now() WHERE id=:i""",
+                r=revision, i=fact_id)
+            con.run(
+                """INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
+                   VALUES(:o,:i,'expire','system',(:d)::jsonb)""",
+                o=owner, i=fact_id, d='{"reason":"expires_at"}')
+            ledger.enqueue(
+                "memory_index",
+                {"kind": "memory_index", "target": "fact", "id": fact_id,
+                 "owner_id": owner, "revision": revision, "action": "delete"},
+                tenant=owner,
+                idempotency_key="mem-index:fact:%s:%s:delete" % (fact_id, revision),
+                connection=con)
+        return len(rows)
+
+
+def audit_index_page(ledger, target, after="", limit=100):
+    """Audit a bounded PG page against Qdrant and queue guarded repairs."""
+    table = _table(target)
+    with ledger._tx() as con:
+        rows = con.run(
+            """SELECT id,owner_id,revision,content_sha256 FROM %s
+                WHERE id>:after AND state='ACTIVE' AND index_state='INDEXED'
+                ORDER BY id LIMIT :limit""" % table, after=after, limit=limit)
+    if not rows:
+        return ""
+    try:
+        result = ai.retrieve_points([point_id(target, row[0], row[2]) for row in rows])
+        points = {str(point["id"]): point.get("payload") or {}
+                  for point in result.get("result") or []}
+    except ai.AiError as exc:
+        if exc.status != 404:
+            raise
+        points = {}
+    for record_id, owner, revision, digest in rows:
+        payload = points.get(point_id(target, record_id, revision), {})
+        if (payload.get("revision") == revision
+                and payload.get("sha256") == digest
+                and payload.get("owner_id") == owner
+                and payload.get("record_id") == record_id):
+            continue
+        with ledger._tx() as con:
+            changed = con.run(
+                """UPDATE %s SET index_state='PENDING'
+                    WHERE id=:i AND owner_id=:o AND revision=:r
+                      AND state='ACTIVE' AND index_state='INDEXED'
+                    RETURNING id""" % table, i=record_id, o=owner, r=revision)
+            if changed:
+                ledger.enqueue(
+                    "memory_index",
+                    {"kind": "memory_index", "target": target, "id": record_id,
+                     "owner_id": owner, "revision": int(revision), "action": "upsert"},
+                    tenant=owner, connection=con)
+    return rows[-1][0]

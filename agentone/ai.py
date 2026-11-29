@@ -108,3 +108,11 @@ def collection_exists(name=None):
         if exc.status == 404:
             return False
         raise
+
+
+def retrieve_points(ids, name=None):
+    name = name or config.MEMORY_COLLECTION
+    url = "%s/collections/%s/points" % (config.QDRANT_URL.rstrip("/"), name)
+    return _request("POST", url, {
+        "ids": list(ids), "with_payload": True, "with_vector": False,
+    })

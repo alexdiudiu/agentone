@@ -264,8 +264,9 @@ class PgFactStore:
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
                        scope,text,state,source_turn_id,extractor,engine_id,
-                       content_sha256,index_state,revision,memory_instance_id)
-                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:m)
+                       content_sha256,index_state,revision,memory_instance_id,expires_at)
+                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:m,
+                          CASE WHEN :sc='session' THEN now()+interval '7 days' ELSE NULL END)
                    ON CONFLICT (id) DO NOTHING""",
                 i=pid, o=scope["owner_id"], a=scope["application_id"],
                 u=scope["end_user_id"], g=scope["agent_id"],
@@ -373,8 +374,9 @@ class PgFactStore:
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
                        scope,text,state,source_turn_id,extractor,engine_id,
-                       content_sha256,index_state,revision,supersedes,memory_instance_id)
-                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:sup,:m)""",
+                       content_sha256,index_state,revision,supersedes,memory_instance_id,expires_at)
+                   VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:sup,:m,
+                          CASE WHEN :sc='session' THEN now()+interval '7 days' ELSE NULL END)""",
                 i=new_id, o=old["owner_id"], a=old["application_id"],
                 u=old["end_user_id"], g=old["agent_id"], s=old["session_id"],
                 sc=old["scope"], t=text, x=EXTRACTOR, e=new_id, h=sha,
