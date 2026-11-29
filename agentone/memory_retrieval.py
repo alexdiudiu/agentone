@@ -6,6 +6,7 @@ from . import ai, memory_index
 
 log = logging.getLogger("agentone.memory_retrieval")
 MIN_SEMANTIC_SCORE = .35  # Current platform BGE-M3 policy, not a conflict threshold.
+NEAR_DUPLICATE_THRESHOLD = .85  # Surface review conflicts; never auto-merge.
 
 
 def terms(query):
@@ -29,6 +30,14 @@ def _mentions(key, query):
         return False
     pattern = r"(?<![a-z0-9_])" + re.escape(key) + r"(?![a-z0-9_])"
     return re.search(pattern, query.lower()) is not None
+
+
+def jaccard(left, right):
+    """Deterministic lexical overlap for conflict review, not auto-merge."""
+    a, b = set(terms(left)), set(terms(right))
+    if not a or not b:
+        return 0.
+    return len(a & b) / len(a | b)
 
 
 def scope_sql(ctx):

@@ -266,6 +266,26 @@ class RetrieveUnitTests(unittest.TestCase):
         self.assertEqual(len(out), 20)
 
 
+class NearDuplicateTests(unittest.TestCase):
+    def test_identical_text_is_one(self):
+        self.assertEqual(memory_retrieval.jaccard("alpha beta", "alpha beta"), 1.0)
+
+    def test_disjoint_and_empty_are_zero(self):
+        self.assertEqual(memory_retrieval.jaccard("alpha beta", "gamma delta"), 0.0)
+        self.assertEqual(memory_retrieval.jaccard("", "alpha"), 0.0)
+
+    def test_one_substitution_in_thirteen_tokens_meets_threshold(self):
+        left = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike"
+        right = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima november"
+        score = memory_retrieval.jaccard(left, right)
+        self.assertGreaterEqual(score, memory_retrieval.NEAR_DUPLICATE_THRESHOLD)
+        self.assertLess(score, 1.0)
+
+    def test_chinese_bigrams_overlap(self):
+        self.assertEqual(memory_retrieval.jaccard("项目进度正常", "项目进度正常"), 1.0)
+        self.assertLess(memory_retrieval.jaccard("项目进度正常", "项目风险偏高"), 0.5)
+
+
 @unittest.skipUnless(DSN, "LEDGER_DSN not set; skipping PostgreSQL retrieval tests")
 class MemoryRetrievalPostgresTests(unittest.TestCase):
     @classmethod
@@ -431,6 +451,42 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
                 mock.patch.object(memory_retrieval.ai, "search", side_effect=search):
             out = memory_retrieval.retrieve(self.db, self._ctx(), "alpha", 6)
         self.assertEqual(out, [])
+
+    def test_candidate_list_flags_near_duplicate_without_merging(self):
+        base = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike"
+        near = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima november"
+        self._fact("active", base, state="ACTIVE")
+        self._fact("candidate", near, state="CANDIDATE")
+        self._fact("exact", base, state="CANDIDATE")
+        items = {row["id"]: row for row in self.caps.memory_fact_list(
+            "u1", state="CANDIDATE")}
+        self.assertEqual(items["candidate"]["near_duplicate_of"], "active")
+        self.assertGreaterEqual(items["candidate"]["near_duplicate_score"], .85)
+        self.assertEqual(items["exact"]["near_duplicate_score"], 1.0)
+        # The review view never promotes, merges or mutates the candidate.
+        with self.db._tx() as con:
+            states = [tuple(r) for r in con.run(
+                "SELECT id,state FROM memory_facts ORDER BY id")]
+        self.assertEqual(states, [("active", "ACTIVE"), ("candidate", "CANDIDATE"),
+                                  ("exact", "CANDIDATE")])
+
+    def test_near_duplicate_is_scope_exact(self):
+        base = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike"
+        near = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima november"
+        self._fact("active-app", base, state="ACTIVE", application="app-1")
+        self._fact("candidate", near, state="CANDIDATE")
+        items = self.caps.memory_fact_list("u1", state="CANDIDATE")
+        self.assertNotIn("near_duplicate_of", items[0])
+
+    def test_explicit_update_does_not_flag_its_superseded_fact(self):
+        base = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike"
+        near = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima november"
+        self._fact("active", base, state="ACTIVE")
+        self._fact("candidate", near, state="CANDIDATE")
+        with self.db._tx() as con:
+            con.run("UPDATE memory_facts SET supersedes='active' WHERE id='candidate'")
+        items = self.caps.memory_fact_list("u1", state="CANDIDATE")
+        self.assertNotIn("near_duplicate_of", items[0])
 
     def test_capability_memory_context_validates_scope(self):
         from agentone import capabilities

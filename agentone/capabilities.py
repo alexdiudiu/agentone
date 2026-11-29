@@ -914,14 +914,51 @@ class CapabilityStore:
                " ORDER BY created_at DESC LIMIT :n")
         with self.ledger._tx() as con:
             rows = con.run(sql, **params)
-            return [{'id': r[0], 'agent_id': r[1], 'application_id': r[2],
-                     'end_user_id': r[3], 'session_id': r[4], 'scope': r[5],
-                     'text': r[6], 'state': r[7], 'confidence': r[8],
-                     'source_turn_id': r[9], 'extractor': r[10],
-                     'superseded_by': r[11], 'expires_at': r[12],
-                     'created_at': r[13], 'updated_at': r[14], 'memory_instance_id': r[15],
-                     'supersedes': r[16]}
-                    for r in rows]
+            items = [{'id': r[0], 'agent_id': r[1], 'application_id': r[2],
+                      'end_user_id': r[3], 'session_id': r[4], 'scope': r[5],
+                      'text': r[6], 'state': r[7], 'confidence': r[8],
+                      'source_turn_id': r[9], 'extractor': r[10],
+                      'superseded_by': r[11], 'expires_at': r[12],
+                      'created_at': r[13], 'updated_at': r[14], 'memory_instance_id': r[15],
+                      'supersedes': r[16]}
+                     for r in rows]
+            if state == 'CANDIDATE':
+                self._mark_near_duplicates(con, owner, items)
+            return items
+
+    @staticmethod
+    def _same_fact_scope(item, active):
+        """Exact scope match; NULL is a value, never a wildcard."""
+        for field, index in (('application_id', 3), ('end_user_id', 4),
+                             ('session_id', 5), ('scope', 6),
+                             ('memory_instance_id', 7)):
+            if item.get(field) != active[index]:
+                return False
+        if item.get('memory_instance_id') is None:
+            return item.get('agent_id') == active[2]
+        return True
+
+    def _mark_near_duplicates(self, con, owner, items):
+        """Surface near-duplicates for review; never merge or auto-resolve."""
+        from .memory_retrieval import NEAR_DUPLICATE_THRESHOLD, jaccard
+        active = con.run(
+            """SELECT id,text,agent_id,application_id,end_user_id,session_id,
+                      scope,memory_instance_id FROM memory_facts
+                WHERE owner_id=:o AND state='ACTIVE'
+                ORDER BY updated_at DESC LIMIT 500""", o=owner)
+        for item in items:
+            best = None
+            for row in active:
+                if row[0] == item['id'] or row[0] == item.get('supersedes'):
+                    continue
+                if not self._same_fact_scope(item, row):
+                    continue
+                score = jaccard(item.get('text'), row[1])
+                if score >= NEAR_DUPLICATE_THRESHOLD and (best is None or score > best[1]):
+                    best = (row[0], score)
+            if best:
+                item['near_duplicate_of'] = best[0]
+                item['near_duplicate_score'] = round(best[1], 3)
 
     def memory_fact_get(self, owner, fact_id):
         with self.ledger._tx() as con:

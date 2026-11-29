@@ -10,6 +10,7 @@
 - 精确 key 从子串匹配改为 ASCII 词边界匹配，修正 `id` 命中 `idea` 的误加权；中文 key 仍可在更长文本中命中。
 - session 新抽取事实从创建起默认 7 天 TTL，long_term 默认 NULL；接受候选保留候选期限；不追溯改写既有事实。
 - 合并后继续使用 2000 字预算，整条保留来源与 revision。
+- 候选近似冲突策略：同一精确作用域内与 ACTIVE 事实做词法 Jaccard（阈值 0.85），只在候选列表附加 `near_duplicate_of`/`near_duplicate_score` 与控制台提示；不自动合并、不自动晋升、不改写事实，显式 `supersedes` 不重复标记。该增量在部署后实现，**未进入当前预览摘要**。
 - 新增 `tests/test_memory_retrieval.py`（单元 + 独立 PostgreSQL）、`tests/memory_retrieval_preview_accept.py`（真实 Embedding/Qdrant）。
 
 ### PostgreSQL 连接复用
@@ -33,8 +34,8 @@
 
 ### 测试
 
-- local：171 passed / 77 skipped / 13 subtests。
-- 独立 PostgreSQL（`agentone_index_test`）：165 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池。
+- local：175 passed / 80 skipped / 13 subtests（其中部署前基线为 171/77/13；新增近似冲突用例后为 175/80/13）。
+- 独立 PostgreSQL（`agentone_index_test`）：172 passed / 12 subtests（部署前基线 165/12），含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池与近似冲突只读性。
 - 跳过项不计为数据库通过。
 
 ### 真实预览
@@ -57,7 +58,7 @@
 ## 未完成与边界
 
 - Container 预热池未实现。本轮 Container 只获得共享的连接复用与轮询优化（3.27 s → 2.10 s）；通用引导/领取协议与最小权限仍未设计，不能用复用客户 Pod 代替。
-- 两轨检索的迁移版本账本、近似冲突阈值策略与向量代际（影子重建、覆盖率、原子切换、旧代回退）未做。
+- 两轨检索的迁移版本账本与向量代际（影子重建、覆盖率、原子切换、旧代回退）未做；近似冲突阈值已实现并测试，但未进入当前预览摘要。
 - v44 durable checkpoint/工具副作用契约、v45 业务仓库 ACL/签名、v46 全旅程回归、AgentKit 全量对标与发布门禁仍按交接顺序待做。
 - 正式环境、正式发布与正式数据未改动。
 
