@@ -158,6 +158,8 @@ CREATE TABLE IF NOT EXISTS agent_turns (
 );
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_seq INT NOT NULL DEFAULT 0;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_safe BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_of TEXT;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_checkpoint JSONB;
 CREATE TABLE IF NOT EXISTS agent_executions (
   id TEXT PRIMARY KEY,
   turn_id TEXT NOT NULL REFERENCES agent_turns(id),
@@ -1294,7 +1296,8 @@ class ProductStore:
             return [{'id': r[0], 'seq': r[1], 'job_id': r[2]} for r in rows]
 
     # ---------------------------------------------------------------- turns
-    def create_turn(self, owner, session_id, input_text):
+    def create_turn(self, owner, session_id, input_text, resume_of=None,
+                    resume_checkpoint=None):
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             parent = con.run('''SELECT s.agent_id,s.deployment_id,s.application_id,d.state
@@ -1324,26 +1327,88 @@ class ProductStore:
             tid = _id()
             con.run(
                 """INSERT INTO agent_turns(id,session_id,owner_id,application_id,
-                       end_user_id,seq,input_text,state)
-                   VALUES(:i,:s,:o,:app,:eu,:n,:x,'QUEUED')""",
+                       end_user_id,seq,input_text,state,resume_of,resume_checkpoint)
+                   VALUES(:i,:s,:o,:app,:eu,:n,:x,'QUEUED',:ro,
+                          (:rc)::jsonb)""",
                 i=tid, s=session_id, o=owner, app=app, eu=eu, n=seq,
-                x=input_text)
-            return {'id': tid, 'seq': seq, 'state': 'QUEUED'}
+                x=input_text, ro=resume_of,
+                rc=(json.dumps(resume_checkpoint, ensure_ascii=False)
+                    if resume_checkpoint is not None else None))
+            return {'id': tid, 'seq': seq, 'state': 'QUEUED',
+                    'resume_of': resume_of}
+
+    def resume_turn(self, owner, turn_id):
+        """Create a new turn that continues a failed turn's safe checkpoint.
+
+        Only a safe checkpoint (tool results applied) qualifies, and every child
+        tool job must be terminal with its runtime released; otherwise the
+        outcome is unknown and resume is refused.
+        """
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT t.id,t.session_id,t.input_text,t.state,t.job_id,
+                          t.checkpoint,t.checkpoint_seq,t.checkpoint_safe
+                     FROM agent_turns t
+                    WHERE t.id=:i AND t.owner_id=:o""", i=turn_id, o=owner)
+            if not rows:
+                raise ProductError("turn not found")
+            (old_id, session_id, input_text, state, job_id,
+             checkpoint, seq, safe) = rows[0]
+            if state not in ("FAILED", "CANCELLED"):
+                raise ProductError("only a failed or cancelled turn can resume")
+            if not safe or not seq or not isinstance(checkpoint, dict) or not checkpoint:
+                raise ProductError("turn has no safe checkpoint")
+            if job_id:
+                old_job = con.run(
+                    """SELECT state,release_state,runtime_ref FROM ledger_jobs
+                        WHERE id=:j AND tenant=:o""", j=job_id, o=owner)
+                if not old_job:
+                    raise ProductError("turn job not found")
+                job_state, release, ref = old_job[0]
+                if job_state not in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                    raise ProductError("turn job is still active")
+                if ref and release != "RELEASED":
+                    raise ProductError("old runtime is not released; resume refused")
+                pending = con.run(
+                    """SELECT 1 FROM ledger_jobs
+                        WHERE tenant=:o AND payload->>'parent_job_id'=:j
+                          AND kind IN ('code_tool','browser_tool')
+                          AND (state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+                               OR release_state NOT IN ('NONE','RELEASED')
+                               OR (runtime_ref IS NOT NULL AND release_state<>'RELEASED'))
+                        LIMIT 1""", o=owner, j=job_id)
+                if pending:
+                    raise ProductError(
+                        "a child tool has unresolved effects; resume refused")
+        new = self.create_turn(owner, session_id, input_text,
+                               resume_of=old_id, resume_checkpoint=checkpoint)
+        return {**new, "resumed_from": old_id}
 
     def attach_turn_job(self, turn_id, job_id):
         with self.ledger._tx() as con:
             con.run("UPDATE agent_turns SET job_id=:j WHERE id=:i", j=job_id, i=turn_id)
 
+    def turn_resume_checkpoint(self, turn_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                "SELECT resume_checkpoint FROM agent_turns WHERE id=:i",
+                i=turn_id)
+        return rows[0][0] if rows else None
+
     def list_turns(self, owner, session_id):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,seq,input_text,state,assistant_message,result,checkpoint,
-                          error,created_at,completed_at FROM agent_turns
+                          error,created_at,completed_at,checkpoint_seq,
+                          checkpoint_safe,resume_of
+                     FROM agent_turns
                     WHERE session_id=:s AND owner_id=:o ORDER BY seq""",
                 s=session_id, o=owner)
             return [{'id': r[0], 'seq': r[1], 'input': r[2], 'state': r[3],
                      'assistant_message': r[4], 'result': r[5], 'checkpoint': r[6],
-                     'error': r[7], 'created_at': r[8], 'completed_at': r[9]}
+                     'error': r[7], 'created_at': r[8], 'completed_at': r[9],
+                     'checkpoint_seq': r[10], 'checkpoint_safe': r[11],
+                     'resume_of': r[12]}
                     for r in rows]
 
     def get_turn(self, turn_id):
@@ -1375,7 +1440,10 @@ class ProductStore:
                                    result=None, checkpoint=None, error=None):
         rows = con.run(
             """UPDATE agent_turns SET state=:st,assistant_message=:m,
-                       result=(:r)::jsonb,checkpoint=(:c)::jsonb,error=:e,completed_at=now()
+                       result=(:r)::jsonb,
+                       checkpoint=CASE WHEN (:c)::jsonb IS NULL
+                                       THEN checkpoint ELSE (:c)::jsonb END,
+                       error=:e,completed_at=now()
                     WHERE id=:i AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
                    RETURNING session_id""",
             i=turn_id, st=state, m=assistant_message,

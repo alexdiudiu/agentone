@@ -138,6 +138,39 @@ class V42ConcurrencyTests(unittest.TestCase):
         with self.assertRaises(Exception):
             product.save_turn_checkpoint(job_id, {"messages": []}, 4, True)
 
+    def test_resume_requires_safe_checkpoint_and_no_pending_tools(self):
+        from agentone.product import ProductError
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        checkpoint = {"messages": [{"role": "user", "content": "数到 300"}],
+                      "round": 2}
+        self.assertTrue(product.save_turn_checkpoint(job_id, checkpoint, 2, True))
+        self.db.fail(job_id, "w1", fence, "runtime disappeared")
+        self.assertTrue(product.finish_turn("t1", "FAILED", error="runtime disappeared"))
+        self.assertEqual(product.get_turn("t1")["checkpoint"], checkpoint)
+        with self.db._tx() as con:
+            con.run("UPDATE agent_turns SET checkpoint_safe=FALSE WHERE id='t1'")
+        with self.assertRaises(ProductError):
+            product.resume_turn("u1", "t1")
+        with self.db._tx() as con:
+            con.run("UPDATE agent_turns SET checkpoint_safe=TRUE WHERE id='t1'")
+        tool = self.db.enqueue("code_tool", {"kind": "code_tool",
+                                             "parent_job_id": job_id},
+                               tenant="u1")
+        with self.assertRaisesRegex(ProductError, "unresolved"):
+            product.resume_turn("u1", "t1")
+        with self.db._tx() as con:
+            con.run("DELETE FROM ledger_jobs WHERE id=:j", j=tool)
+        resumed = product.resume_turn("u1", "t1")
+        self.assertEqual(resumed["resume_of"], "t1")
+        self.assertEqual(resumed["seq"], 2)
+        self.assertEqual(product.turn_resume_checkpoint(resumed["id"]), checkpoint)
+        self.assertEqual(product.list_turns("u1", "s1")[-1]["resume_of"], "t1")
+        with self.assertRaises(ProductError):
+            product.resume_turn("u2", "t1")
+        with self.assertRaises(ProductError):
+            product.resume_turn("u1", resumed["id"])
+
     def test_callback_success_before_lock_preserves_full_result(self):
         job_id, fence = self._running_job()
         with self.db._tx() as con:

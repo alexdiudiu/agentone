@@ -1408,7 +1408,10 @@ class Handler(BaseHTTPRequestHandler):
                        "system_prompt": version["system_prompt"], "source": version["source"],
                        "memory_facts": budget_memory_facts(facts),
                        "input": turn["input"], "history": history,
-                       "checkpoint": checkpoint, "files": files,
+                       "checkpoint": checkpoint,
+                       "resume_checkpoint": self.product.turn_resume_checkpoint(
+                           turn["id"]),
+                       "files": files,
                        "execution": job, "version_id": version["id"],
                        "capabilities": self.capabilities.runtime_context(
                            turn["owner_id"], version.get("capabilities") or {}),
@@ -2414,6 +2417,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
+
+        match = re.match(r"^/api/turns/([0-9a-f-]+)/resume$", self.path)
+        if match:
+            turn = self.product.get_turn(match.group(1))
+            if not turn or turn["owner_id"] != user["id"]:
+                return self._send(404, {"error": "turn not found"})
+            session = self.product.get_session(user["id"], turn["session_id"])
+            if not session:
+                return self._send(404, {"error": "session not found"})
+            if not self.product.check_quota(
+                    user["id"], "turns_per_session", session_id=session["id"]):
+                return self._send(429, {"error": "turn quota exceeded"})
+            try:
+                agent = self._agent(user, session["agent_id"])
+                resumed = self.product.resume_turn(user["id"], turn["id"])
+                job_id = self._enqueue_turn(user, agent, session, resumed["id"])
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"], "turn.resume",
+                               "turn:" + resumed["id"],
+                               {"resumed_from": turn["id"]})
+            return self._send(201, {"id": resumed["id"], "job_id": job_id,
+                                    "seq": resumed["seq"],
+                                    "resumed_from": turn["id"]})
 
         match = re.match(r"^/api/turns/([0-9a-f-]+)/cancel$", self.path)
         if match:

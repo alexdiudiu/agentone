@@ -298,19 +298,27 @@ def standard_loop(context):
         for fact in facts:
             system += '\n- %s' % (fact.get('text') or '')
     messages = []
-    for message in context.get('history') or []:
-        content = message.get('content')
-        if isinstance(content, dict):
-            content = content.get('text', '')
-        messages.append({'role': message['role'], 'content': content})
-    messages.append({'role': 'user', 'content': context['input']})
+    resume = context.get('resume_checkpoint') or {}
+    start_round = 1
+    if isinstance(resume, dict) and isinstance(resume.get('messages'), list) \
+            and resume['messages']:
+        messages = [m for m in resume['messages'] if isinstance(m, dict)]
+        start_round = int(resume.get('round') or 0) + 1
+    else:
+        for message in context.get('history') or []:
+            content = message.get('content')
+            if isinstance(content, dict):
+                content = content.get('text', '')
+            messages.append({'role': message['role'], 'content': content})
+        messages.append({'role': 'user', 'content': context['input']})
     stats = None
     events = []
     answer = ''
     budget = caps.get('loop') or {}
     max_tool_calls = budget.get('max_tool_calls', 12)
     tool_calls = 0
-    for round_number in range(1, budget.get('max_steps', 6) + 1):
+    for round_number in range(
+            start_round, start_round + budget.get('max_steps', 6)):
         reply = model_call(messages, tools, system)
         blocks = reply.get('content') or []
         messages.append({'role': 'assistant', 'content': blocks})

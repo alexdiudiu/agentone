@@ -26,18 +26,19 @@
 
 - 前一预览候选 `v47-memory-pool-preview-20261129-05`：清单摘要 `sha256:e97237c68967f9350957e04d54411527e913f4552b0d3e3bce6ccc4738ec4ffe`，源码归档 SHA256 `90bdb1fbf1cd1d3e74749be31f0cbc31caaf4636aad93310dbd8527527e1c28a`。
 - 候选 `v47-memory-pool-preview-20261129-06`：清单摘要 `sha256:b846375d610c8ec56678303db19dfd885080ac87c12e50397270bcf95cbebc06`，源码归档 SHA256 `25c15f789777c6b8966e1cb96783314cdf6beacc33953a3e02a56664b5162ab6`，包含近似冲突提示与 Memory 代际指针。
-- 当前预览候选 `v47-memory-pool-preview-20261129-07`：清单摘要 `sha256:24e4cf889eee673e7ce096b39c52b0ae495cff7bf2d9be18783ef3e922bb1917`，源码归档 SHA256 `787cacf9074cb55123f8e5c825c41cb9984a2d4c19ab06595cc11b4744e068a9`，增加代际覆盖率门禁/追补/清理与 v44 中途 checkpoint。
+- 候选 `v47-memory-pool-preview-20261129-07`：清单摘要 `sha256:24e4cf889eee673e7ce096b39c52b0ae495cff7bf2d9be18783ef3e922bb1917`，源码归档 SHA256 `787cacf9074cb55123f8e5c825c41cb9984a2d4c19ab06595cc11b4744e068a9`，增加代际覆盖率门禁/追补/清理与 v44 中途 checkpoint。
+- 当前预览候选 `v47-memory-pool-preview-20261129-08`：清单摘要 `sha256:f885878cb74053a0e267e9584bd946331d2f7932c3a0d6ee6fc1268110c09172`，源码归档 SHA256 `35d603f61def6b57ba60efc1e8f63713c5f120046282170056e4d408ede12af2`，增加从安全点人工续跑。
 - 四节点（ebn0001/ebn0002/ebn0003/hci0001）均已导入 tag、digest 引用、config ID 引用并标记 `io.cri-containerd.image=managed`；预览 API/Worker/Reconciler 1/2/1 就绪。
 - 切换按空队列门槛执行：关闭并排空池 → API 0 → 确认 → Worker/Reconciler 0 并等 Pod 消失 → 确认 → 更新 runtime agent 镜像与三个 Deployment → 恢复 1/2/1。
-- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）。07 的回退摘要为 `sha256:b846375d…`。
+- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）；候选 08 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-08-claude/`（dump SHA256 `f896901a543a613e1d940fd13cbdf29176266546fb2035192e859702552497b7`）。08 的回退摘要为 `sha256:24e4cf88…`。
 - 当前预览开关：`AGENTONE_CUBE_WARM_POOL_TARGET=0`，池无活动条目、无存活 guest。
 
 ## 已验收
 
 ### 测试
 
-- local：177 passed / 87 skipped / 13 subtests。
-- 独立 PostgreSQL（`agentone_index_test`）：181 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换与中途 checkpoint。
+- local：177 passed / 88 skipped / 13 subtests。
+- 独立 PostgreSQL（`agentone_index_test`）：182 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换、中途 checkpoint 与续跑门禁。
 - 跳过项不计为数据库通过。
 
 ### 真实预览
@@ -100,3 +101,11 @@
 - 真实会话：configured turn SUCCEEDED，`checkpoint_seq=1`、`checkpoint_safe=true`、存在 `{"seq":1,"safe":true}` 事件。
 - 运行中强制删除 guest：turn FAILED（runtime disappeared）、`checkpoint_seq=0`、0 个检查点，说明未到达安全点时不盲重派；账本 FAILED/RELEASED，运行时无残留。
 - 未实现：从安全点自动/人工续跑、工具副作用未知的核实流程、人工审批。当前策略仍是“无安全点则保守失败”。
+
+## v44 安全点人工续跑（候选 08）
+
+- 新增 `POST /api/turns/{id}/resume` 与 `ProductStore.resume_turn`：仅 FAILED/CANCELLED、`checkpoint_safe=true`、旧作业终态且运行时 RELEASED、子工具作业无未决效应时，才在同一会话创建新轮次；新轮次保存 `resume_of` 与 `resume_checkpoint`。
+- 上下文接口返回 `resume_checkpoint`；configured 标准 Loop 以检查点消息与轮次继续，不再重复追加历史输入。控制台失败轮次显示“从安全点续跑”。
+- 终止轮次写入时不再用 NULL 覆盖已有 checkpoint（`CASE WHEN NULL THEN 保留`），避免运行中丢失安全点。
+- 真实现场：配置式智能体先执行 `code_run`（sleep 2s），安全点 seq=2/safe=true 落库后强杀 guest；旧轮次 FAILED、CHECKPOINT 保留；`resume` 返回 201，新轮次 SUCCEEDED、答案 3907 字符、`resume_of` 指向旧轮次；旧 job 的 code_tool=1、新 job 的 code_tool=0，工具未被重复执行；新 job SUCCEEDED/RELEASED。
+- 未实现：自动续跑（当前需 owner 触发）、工具调用前人工审批、未知工具副作用的核实入口。
