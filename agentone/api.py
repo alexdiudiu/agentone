@@ -1585,6 +1585,14 @@ class Handler(BaseHTTPRequestHandler):
                 end_user_id=s.get("end_user_id"))
             return self._send(200, data.encode() if isinstance(data, str) else data,
                               "application/octet-stream")
+        match = re.match(r"^/api/turns/([0-9a-f-]+)/tool-effects$", self.path)
+        if match:
+            turn = self.product.get_turn(match.group(1))
+            if not turn or turn["owner_id"] != user["id"]:
+                return self._send(404, {"error": "turn not found"})
+            return self._send(200, {"items": self.product.list_tool_effects(
+                user["id"], turn["id"])})
+
         match = re.match(r"^/api/turns/([0-9a-f-]+)/steps$", self.path)
         if match:
             trace = self.product.turn_steps(user["id"], match.group(1))
@@ -2449,6 +2457,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
+
+        match = re.match(
+            r"^/api/turns/([0-9a-f-]+)/tool-effects/([0-9a-f-]+)/resolve$",
+            self.path)
+        if match:
+            body = self._body()
+            try:
+                result = self.product.resolve_tool_effect(
+                    user["id"], match.group(1), match.group(2),
+                    str(body.get("decision") or ""), user["username"])
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "tool.effect.resolve",
+                               "job:" + match.group(2),
+                               {"decision": result["decision"],
+                                "turn": match.group(1)})
+            return self._send(200, result)
 
         match = re.match(r"^/api/approvals/([0-9a-f-]+)/decide$", self.path)
         if match:

@@ -219,6 +219,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS memory_generations_active
 ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_at TIMESTAMPTZ;
 ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_expected INT;
 ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_found INT;
+ALTER TABLE memory_generations ADD COLUMN IF NOT EXISTS coverage_sha TEXT;
 CREATE TABLE IF NOT EXISTS mcp_services (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

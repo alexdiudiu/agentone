@@ -1384,12 +1384,15 @@ class ProductStore:
                 if ref and release != "RELEASED":
                     raise ProductError("old runtime is not released; resume refused")
                 pending = con.run(
-                    """SELECT 1 FROM ledger_jobs
-                        WHERE tenant=:o AND payload->>'parent_job_id'=:j
-                          AND kind IN ('code_tool','browser_tool')
-                          AND (state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
-                               OR release_state NOT IN ('NONE','RELEASED')
-                               OR (runtime_ref IS NOT NULL AND release_state<>'RELEASED'))
+                    """SELECT 1 FROM ledger_jobs j
+                        LEFT JOIN ledger_effects e
+                          ON e.job_id=j.id AND e.effect_key='run'
+                        WHERE j.tenant=:o AND j.payload->>'parent_job_id'=:j
+                          AND j.kind IN ('code_tool','browser_tool')
+                          AND (j.state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+                               OR j.release_state NOT IN ('NONE','RELEASED')
+                               OR (j.runtime_ref IS NOT NULL AND j.release_state<>'RELEASED')
+                               OR e.state='UNKNOWN')
                         LIMIT 1""", o=owner, j=job_id)
                 if pending:
                     raise ProductError(
@@ -1480,6 +1483,51 @@ class ProductStore:
                      "payload": (json.loads(r[3]) if isinstance(r[3], str) else r[3]),
                      "state": r[4], "created_at": r[5],
                      "decided_at": r[6]} for r in rows]
+
+    def list_tool_effects(self, owner, turn_id):
+        """Child tool jobs and their durable effect state for one turn."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT j.id,j.kind,j.state,j.release_state,e.state,e.fence_token
+                     FROM agent_turns t
+                     JOIN ledger_jobs j ON j.payload->>'parent_job_id'=t.job_id
+                     LEFT JOIN ledger_effects e
+                       ON e.job_id=j.id AND e.effect_key='run'
+                    WHERE t.id=:t AND t.owner_id=:o
+                      AND j.kind IN ('code_tool','browser_tool')
+                    ORDER BY j.created_at DESC""", t=turn_id, o=owner)
+            return [{"job_id": r[0], "kind": r[1], "state": r[2],
+                     "release_state": r[3], "effect_state": r[4],
+                     "fence_token": r[5]}
+                    for r in rows if r[4] == "UNKNOWN"]
+
+    def resolve_tool_effect(self, owner, turn_id, job_id, decision, actor):
+        """Owner attestation for an UNKNOWN tool effect, with audit."""
+        if decision not in ("applied", "not_applied"):
+            raise ProductError("decision must be applied or not_applied")
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT j.id,j.kind FROM agent_turns t
+                     JOIN ledger_jobs j ON j.payload->>'parent_job_id'=t.job_id
+                    WHERE t.id=:t AND t.owner_id=:o AND j.id=:j
+                      AND j.kind IN ('code_tool','browser_tool')""",
+                t=turn_id, o=owner, j=job_id)
+            if not rows:
+                raise ProductError("tool job not found for this turn")
+            effect = con.run(
+                """SELECT state,fence_token FROM ledger_effects
+                    WHERE job_id=:j AND effect_key='run'""", j=job_id)
+            if not effect or effect[0][0] != "UNKNOWN":
+                raise ProductError("tool effect is not UNKNOWN")
+            fence = effect[0][1]
+        from provider.task_ledger import LedgerError
+        try:
+            state = self.ledger.resolve_unknown_effect(
+                job_id, "run", fence, observed=(decision == "applied"))
+        except LedgerError as exc:
+            raise ProductError(str(exc))
+        return {"job_id": job_id, "effect_state": state,
+                "decision": decision, "actor": actor}
 
     def turn_resume_checkpoint(self, turn_id):
         with self.ledger._tx() as con:

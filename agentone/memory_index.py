@@ -4,6 +4,7 @@ PostgreSQL is authoritative; Qdrant points can always be rebuilt.  Each index
 job resolves the row by (owner, id), so a stale job cannot index another
 tenant's memory or resurrect a deleted one.
 """
+import hashlib
 import logging
 import uuid
 
@@ -134,21 +135,45 @@ def register_generation(ledger, collection, source=None):
     return {"collection": collection, "state": state}
 
 
-def record_coverage(ledger, collection, expected, found):
+def _manifest(con):
+    """Hash of the authoritative ACTIVE memory set (revision + content)."""
+    rows = con.run(
+        """SELECT target,id,revision,sha FROM (
+             SELECT 'item' AS target,id,revision,content_sha256 AS sha
+               FROM memory_items WHERE state='ACTIVE'
+             UNION ALL
+             SELECT 'fact',id,revision,content_sha256
+               FROM memory_facts WHERE state='ACTIVE'
+                 AND (expires_at IS NULL OR expires_at>now())
+           ) t ORDER BY target,id""")
+    digest = hashlib.sha256()
+    for target, record_id, revision, sha in rows:
+        digest.update(("%s:%s:%s:%s\n" % (target, record_id, revision, sha)).encode())
+    return digest.hexdigest()
+
+
+def manifest_sha(ledger):
+    with ledger._tx() as con:
+        return _manifest(con)
+
+
+def record_coverage(ledger, collection, expected, found, manifest=None):
     """Persist a verified coverage snapshot; activation requires a fresh one."""
     expected, found = int(expected), int(found)
     if expected < 0 or found < 0 or found > expected:
         raise ValueError("invalid coverage counts")
+    manifest = manifest or manifest_sha(ledger)
     with ledger._tx() as con:
         rows = con.run(
             """UPDATE memory_generations
-                  SET coverage_at=now(), coverage_expected=:e, coverage_found=:f
+                  SET coverage_at=now(), coverage_expected=:e, coverage_found=:f,
+                      coverage_sha=:h
                 WHERE collection=:c RETURNING state""",
-            e=expected, f=found, c=collection)
+            e=expected, f=found, h=manifest, c=collection)
         if not rows:
             raise ValueError("generation is not registered")
     return {"collection": collection, "expected": expected, "found": found,
-            "complete": found == expected}
+            "manifest": manifest, "complete": found == expected}
 
 
 def activate_generation(ledger, collection, source=None, force=False,
@@ -163,13 +188,13 @@ def activate_generation(ledger, collection, source=None, force=False,
             con.run("UPDATE memory_generations SET embedding_source=:s "
                     "WHERE collection=:c", s=source, c=collection)
         rows = con.run(
-            """SELECT state, coverage_expected, coverage_found,
+            """SELECT state, coverage_expected, coverage_found, coverage_sha,
                       coverage_at > now() - make_interval(secs => :a) AS fresh
                  FROM memory_generations WHERE collection=:c FOR UPDATE""",
             c=collection, a=int(max_age))
         if not rows:
             raise ValueError("generation is not registered")
-        state, expected, found, fresh = rows[0]
+        state, expected, found, coverage_sha, fresh = rows[0]
         if not force:
             if expected is None or found is None:
                 raise ValueError("generation coverage has not been verified")
@@ -178,6 +203,9 @@ def activate_generation(ledger, collection, source=None, force=False,
                     "generation coverage is incomplete (%s/%s)" % (found, expected))
             if not fresh:
                 raise ValueError("generation coverage is stale; re-verify")
+            if not coverage_sha or coverage_sha != _manifest(con):
+                raise ValueError(
+                    "memory rows changed since verification; re-verify")
             current = con.run(
                 """SELECT (SELECT count(*) FROM memory_items WHERE state='ACTIVE')
                         + (SELECT count(*) FROM memory_facts
@@ -222,10 +250,12 @@ def generation_rows(ledger):
                      "embedding_source": r[2],
                      "activated_at": (r[3].isoformat() if r[3] else None),
                      "coverage_at": (r[4].isoformat() if r[4] else None),
-                     "coverage_expected": r[5], "coverage_found": r[6]}
+                     "coverage_expected": r[5], "coverage_found": r[6],
+                     "coverage_sha": r[7]}
                     for r in con.run(
                         """SELECT collection,state,embedding_source,activated_at,
-                                  coverage_at,coverage_expected,coverage_found
+                                  coverage_at,coverage_expected,coverage_found,
+                                  coverage_sha
                              FROM memory_generations ORDER BY created_at""")]
     except Exception:
         return []

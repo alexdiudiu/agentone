@@ -548,6 +548,17 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory_index.mark_deleted(self.db, "shadow-retire")
 
+    def test_activation_detects_revision_drift_with_same_count(self):
+        from agentone import memory_index
+        self._item("drift", "alpha drift")
+        memory_index.register_generation(self.db, "shadow-drift")
+        memory_index.record_coverage(self.db, "shadow-drift", 1, 1)
+        with self.db._tx() as con:
+            con.run("""UPDATE memory_items SET value='alpha changed', revision=2,
+                       content_sha256=:h WHERE id='drift'""", h="f" * 64)
+        with self.assertRaisesRegex(ValueError, "changed since verification"):
+            memory_index.activate_generation(self.db, "shadow-drift")
+
     def test_only_one_generation_can_be_active(self):
         from agentone import memory_index
         memory_index.register_generation(self.db, "shadow-unique")

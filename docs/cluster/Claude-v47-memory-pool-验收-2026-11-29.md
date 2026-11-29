@@ -29,18 +29,19 @@
 - 候选 `v47-memory-pool-preview-20261129-07`：清单摘要 `sha256:24e4cf889eee673e7ce096b39c52b0ae495cff7bf2d9be18783ef3e922bb1917`，源码归档 SHA256 `787cacf9074cb55123f8e5c825c41cb9984a2d4c19ab06595cc11b4744e068a9`，增加代际覆盖率门禁/追补/清理与 v44 中途 checkpoint。
 - 候选 `v47-memory-pool-preview-20261129-08`：清单摘要 `sha256:f885878cb74053a0e267e9584bd946331d2f7932c3a0d6ee6fc1268110c09172`，源码归档 SHA256 `35d603f61def6b57ba60efc1e8f63713c5f120046282170056e4d408ede12af2`，增加从安全点人工续跑。
 - 候选 `v47-memory-pool-preview-20261129-09`：清单摘要 `sha256:6fd8bc703ca81f0738633c738d01d68f8e4914fa367967e9cd5ea95b13d7857f`，源码归档 SHA256 `8c2d5fe466acc9c23189a27219c19475e367d9b8835d1d6d2189e372a7f912eb`，增加代码/浏览器工具人工审批。
-- 当前预览候选 `v47-memory-pool-preview-20261129-10`：清单摘要 `sha256:fc7505e5c37a486aa20e980791b127706ed964af9b913432a87ccb6b3850d974`，源码归档 SHA256 `c34f52ad140e2409610caa2e2b1f761c6bdc8eed5c6525e44a1a2a8e9598d5af`，修复审批列表路由的查询串处理。
+- 候选 `v47-memory-pool-preview-20261129-10`：清单摘要 `sha256:fc7505e5c37a486aa20e980791b127706ed964af9b913432a87ccb6b3850d974`，源码归档 SHA256 `c34f52ad140e2409610caa2e2b1f761c6bdc8eed5c6525e44a1a2a8e9598d5af`，修复审批列表路由的查询串处理。
+- 当前预览候选 `v47-memory-pool-preview-20261129-11`：清单摘要 `sha256:33e15861e449174cd612d0839def1bafb72f00669c9c9ab2a263c6ebce5a62c5`，源码归档 SHA256 `bca55c9aaf64a9a7dc77976a948bc691057be1b2453bdd40ea74fe6af6f04871`，增加代际 manifest 门禁与未知工具副作用核实。
 - 四节点（ebn0001/ebn0002/ebn0003/hci0001）均已导入 tag、digest 引用、config ID 引用并标记 `io.cri-containerd.image=managed`；预览 API/Worker/Reconciler 1/2/1 就绪。
 - 切换按空队列门槛执行：关闭并排空池 → API 0 → 确认 → Worker/Reconciler 0 并等 Pod 消失 → 确认 → 更新 runtime agent 镜像与三个 Deployment → 恢复 1/2/1。
-- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）；候选 08 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-08-claude/`（dump SHA256 `f896901a543a613e1d940fd13cbdf29176266546fb2035192e859702552497b7`）；候选 09 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-09-claude/`（dump SHA256 `b5b52b6a714bb392630ef6244b4ec4f846236ed01e005f362ff910a588f6775c`）；候选 10 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-10-claude/`（dump SHA256 `fb3a8a80c7a54d5651faa50bc5ad9fde913aeae705fabc656a09b97e2e879b03`）。10 的回退摘要为 `sha256:6fd8bc70…`。
+- 候选 05 切换前备份：`/root/agentone-backups/v47-pool-preview-20261129-04-claude/`（dump SHA256 `6749e2d01b6b6dbc7033f7bca374f804e6d1ef871b5c3286f8c23ce0cada8cab`）；候选 06 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-06-claude/`（dump SHA256 `ae6791bec24db131c5ee6b03595232c956a1b1ecb9f3d8b1d381390efd3e75f9`）；候选 07 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-07-claude/`（dump SHA256 `66e76e6ffa7e5fa25961d62bd2ca4a0b4afbaeff0ee1afba73fe68b5a591177c`）；候选 08 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-08-claude/`（dump SHA256 `f896901a543a613e1d940fd13cbdf29176266546fb2035192e859702552497b7`）；候选 09 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-09-claude/`（dump SHA256 `b5b52b6a714bb392630ef6244b4ec4f846236ed01e005f362ff910a588f6775c`）；候选 10 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-10-claude/`（dump SHA256 `fb3a8a80c7a54d5651faa50bc5ad9fde913aeae705fabc656a09b97e2e879b03`）；候选 11 切换前备份：`/root/agentone-backups/v47-memory-pool-20261129-11-claude/`（dump SHA256 `08c2030d5492a1f286efa8a18158f1cfa7f49424545fd44cf34c83fbbceda53b`）。11 的回退摘要为 `sha256:fc7505e5…`。
 - 当前预览开关：`AGENTONE_CUBE_WARM_POOL_TARGET=0`，池无活动条目、无存活 guest。
 
 ## 已验收
 
 ### 测试
 
-- local：177 passed / 89 skipped / 13 subtests。
-- 独立 PostgreSQL（`agentone_index_test`）：183 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换、中途 checkpoint、续跑门禁与工具审批幂等/超时。
+- local：177 passed / 91 skipped / 13 subtests。
+- 独立 PostgreSQL（`agentone_index_test`）：185 passed / 12 subtests，含真实 pg8000 `text[]`/`ANY` 参数、NULL 精确作用域、TTL、连接池、近似冲突只读性、代际指针切换、manifest 漂移门禁、中途 checkpoint、续跑门禁、工具审批与未知副作用核实。
 - 跳过项不计为数据库通过。
 
 ### 真实预览
@@ -119,3 +120,10 @@
 - `GET /api/approvals?state=...` 与控制台会话页“待审批工具调用”卡片；批准/拒绝按钮。
 - 真实现场：批准用例中 code_tool 作业 SUCCEEDED/RELEASED、turn SUCCEEDED；拒绝用例审批 REJECTED、该 turn 下 code_tool 作业数 0、turn 仍可由模型收尾。审批人记录为 owner。
 - 未实现：自动续跑、未知工具副作用的核实入口、审批通知/超时策略配置。
+
+## v43 manifest 漂移门禁与 v44 未知副作用核实（候选 11）
+
+- `record_coverage` 现在同时记录 ACTIVE 集合的 manifest（target/id/revision/content_sha256 的哈希）；`activate_generation` 额外要求当前 manifest 与验证时一致，关闭“验证后仅更新既有行（数量不变）”的窗口。
+- 真实现场：影子 16/16 验证后把同一探针项从 rev2 更新到 rev3，激活被拒（`memory rows changed since verification`）；`catch_up` 后 16/16 无强制切换成功；回退原集合后删除探针，15/15。
+- v44 新增 `GET /api/turns/{id}/tool-effects` 与 `POST .../tool-effects/{job}/resolve`：子工具 effect 为 UNKNOWN 时续跑被拒；owner 以 applied/not_applied 核实后写审计并解锁。
+- 真实现场：注入 UNKNOWN 子工具 effect 后 resume 返回 409 `a child tool has unresolved effects`；核实 `NOT_APPLIED` 返回 200；再次 resume 返回 201，新轮 SUCCEEDED。

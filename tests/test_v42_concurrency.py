@@ -206,6 +206,35 @@ class V42ConcurrencyTests(unittest.TestCase):
         with self.assertRaises(ProductError):
             product.resume_turn("u1", resumed["id"])
 
+    def test_unknown_tool_effect_blocks_resume_until_owner_resolves(self):
+        from agentone.product import ProductError
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        product.save_turn_checkpoint(job_id, {"messages": [], "round": 2}, 2, True)
+        self.db.fail(job_id, "w1", fence, "runtime disappeared")
+        product.finish_turn("t1", "FAILED", error="runtime disappeared")
+        tool = self.db.enqueue("code_tool", {"kind": "code_tool",
+                                             "parent_job_id": job_id},
+                               tenant="u1")
+        with self.db._tx() as con:
+            con.run("""UPDATE ledger_jobs SET state='FAILED',
+                           release_state='RELEASED' WHERE id=:j""", j=tool)
+            con.run("""INSERT INTO ledger_effects(job_id,effect_key,request_hash,
+                           state,fence_token,owner)
+                       VALUES(:j,'run','h','UNKNOWN',1,'w1')""", j=tool)
+        with self.assertRaisesRegex(ProductError, "unresolved"):
+            product.resume_turn("u1", "t1")
+        effects = product.list_tool_effects("u1", "t1")
+        self.assertEqual(effects[0]["job_id"], tool)
+        self.assertEqual(effects[0]["effect_state"], "UNKNOWN")
+        resolved = product.resolve_tool_effect(
+            "u1", "t1", tool, "not_applied", "u1")
+        self.assertEqual(resolved["effect_state"], "NOT_APPLIED")
+        with self.assertRaises(ProductError):
+            product.resolve_tool_effect("u1", "t1", tool, "applied", "u1")
+        resumed = product.resume_turn("u1", "t1")
+        self.assertEqual(resumed["resume_of"], "t1")
+
     def test_callback_success_before_lock_preserves_full_result(self):
         job_id, fence = self._running_job()
         with self.db._tx() as con:
