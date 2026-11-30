@@ -16,6 +16,16 @@ API = os.environ.get("AGENTONE_API_URL", "").rstrip("/")
 TOKEN = os.environ.get("AGENTONE_POOL_TOKEN", "").strip()
 POD = os.environ.get("POD_NAME") or os.uname().nodename
 WORKSPACE = "/tmp/agentone-workspace"
+# Only these inherited variables reach the task; the pool token and API URL
+# stay in the runner process.
+BASE_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
+            "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def task_env(extra):
+    env = {key: os.environ[key] for key in BASE_ENV if key in os.environ}
+    env.update(extra or {})
+    return env
 
 
 def request(method, path, body=None):
@@ -53,8 +63,7 @@ def register():
 
 
 def run_once(assignment):
-    env = dict(os.environ)
-    env.update(assignment.get("env") or {})
+    env = task_env(assignment.get("env"))
     try:
         subprocess.run(assignment["command"], shell=True, env=env,
                        timeout=int(assignment.get("timeout") or 1800),
@@ -87,6 +96,10 @@ def main():
         run_once(body)
         request("POST", "/api/runtime/pool/done",
                 {"pod_name": POD, "job_id": job_id})
+        # Single use: the container instance exits and the Deployment starts a
+        # fresh one. The pod object may be reused, but its writable layer,
+        # processes and temp files are discarded with the container.
+        return 0
 
 
 if __name__ == "__main__":

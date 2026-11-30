@@ -175,6 +175,22 @@ class V42ConcurrencyTests(unittest.TestCase):
         self.assertEqual(product.list_tool_approvals("u1", state="APPROVED")[0]["id"],
                          first["id"])
 
+    def test_approval_decision_refuses_stale_pending(self):
+        from agentone.product import ProductError
+        product = ProductStore(self.db)
+        approval = product.create_tool_approval(
+            "u1", "job-stale", "code", {"kind": "code_tool", "command": "x"})
+        with self.db._tx() as con:
+            con.run("""UPDATE tool_approvals
+                          SET created_at=now()-interval '11 minutes'
+                        WHERE id=:i""", i=approval["id"])
+        with self.assertRaisesRegex(ProductError, "expired"):
+            product.decide_tool_approval("u1", approval["id"], "approve", "u1")
+        with self.db._tx() as con:
+            self.assertEqual(con.run(
+                "SELECT state FROM tool_approvals WHERE id=:i",
+                i=approval["id"])[0][0], "EXPIRED")
+
     def test_resume_requires_safe_checkpoint_and_no_pending_tools(self):
         from agentone.product import ProductError
         job_id, fence = self._running_job()

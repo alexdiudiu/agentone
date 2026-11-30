@@ -9,6 +9,7 @@ revision/hash rehydration guards.
 import contextlib
 import hashlib
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -632,6 +633,56 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
             con.run("UPDATE memory_facts SET supersedes='active' WHERE id='candidate'")
         items = self.caps.memory_fact_list("u1", state="CANDIDATE")
         self.assertNotIn("near_duplicate_of", items[0])
+
+    def test_generation_switch_waits_for_memory_writers(self):
+        from agentone import memory_index
+        memory_index.register_generation(self.db, "shadow-lock")
+        memory_index.record_coverage(self.db, "shadow-lock", 0, 0)
+        holder = self.db._connect()
+        holder.run("BEGIN")
+        holder.run("SELECT pg_advisory_xact_lock_shared(hashtext('agentone-memory-write'))")
+        out = {}
+
+        def switch():
+            try:
+                out["value"] = memory_index.activate_generation(
+                    self.db, "shadow-lock")
+            except Exception as exc:  # pragma: no cover - assertion path
+                out["error"] = exc
+
+        thread = threading.Thread(target=switch)
+        thread.start()
+        thread.join(0.6)
+        self.assertTrue(thread.is_alive(), "activation did not wait for writers")
+        holder.run("ROLLBACK")
+        holder.close()
+        thread.join(10)
+        self.assertIn("value", out)
+        memory_index.activate_generation(
+            self.db, config.MEMORY_COLLECTION, force=True)
+
+    def test_memory_write_waits_for_generation_switch(self):
+        from agentone import memory_index
+        holder = self.db._connect()
+        holder.run("BEGIN")
+        holder.run("SELECT pg_advisory_xact_lock(hashtext('agentone-memory-write'))")
+        out = {}
+
+        def put():
+            try:
+                out["value"] = self.caps.memory_put(
+                    self._ctx(), "long_term", "lock_probe", "v")
+            except Exception as exc:  # pragma: no cover - assertion path
+                out["error"] = exc
+
+        thread = threading.Thread(target=put)
+        thread.start()
+        thread.join(0.6)
+        self.assertTrue(thread.is_alive(), "write did not wait for the switch")
+        holder.run("ROLLBACK")
+        holder.close()
+        thread.join(10)
+        self.assertIn("value", out)
 
     def test_capability_memory_context_validates_scope(self):
         from agentone import capabilities

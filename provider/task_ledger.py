@@ -33,6 +33,7 @@ import contextlib
 import hashlib
 import json
 import queue
+import threading
 import time
 import urllib.parse
 import uuid
@@ -44,7 +45,9 @@ import pg8000.native
 # Connections are exclusive while checked out, validated before reuse and
 # discarded on any doubtful state; transaction semantics are unchanged.
 POOL_MAX_IDLE = 8
+POOL_MAX_TOTAL = 16
 POOL_IDLE_SECONDS = 120.0
+POOL_WAIT_SECONDS = 5.0
 
 QUEUED = "QUEUED"
 CLAIMED = "CLAIMED"
@@ -217,10 +220,37 @@ class Ledger:
         self.params = params
         self._pool = queue.LifoQueue(maxsize=POOL_MAX_IDLE)
         self._pool_idle_seconds = POOL_IDLE_SECONDS
+        self._slots = threading.BoundedSemaphore(POOL_MAX_TOTAL)
+        self._live = set()
+        self._live_lock = threading.Lock()
 
     # ---------------------------------------------------------------- plumbing
-    def _connect(self):
+    def _new_connection(self):
         return pg8000.native.Connection(**self.params)
+
+    def _connect(self):
+        if not self._slots.acquire(timeout=POOL_WAIT_SECONDS):
+            raise LedgerError("database connection pool exhausted")
+        try:
+            con = self._new_connection()
+        except BaseException:
+            self._slots.release()
+            raise
+        with self._live_lock:
+            self._live.add(id(con))
+        return con
+
+    def _drop(self, con):
+        """Close a connection exactly once and return its total-pool slot."""
+        release = False
+        with self._live_lock:
+            if id(con) in self._live:
+                self._live.discard(id(con))
+                release = True
+        with contextlib.suppress(Exception):
+            con.close()
+        if release:
+            self._slots.release()
 
     def _checkout(self):
         while True:
@@ -229,23 +259,20 @@ class Ledger:
             except queue.Empty:
                 return self._connect()
             if time.monotonic() - stamp > self._pool_idle_seconds:
-                with contextlib.suppress(Exception):
-                    con.close()
+                self._drop(con)
                 continue
             try:
                 con.run("SELECT 1")
                 return con
             except Exception:
                 # A half-closed or server-expired connection is never reused.
-                with contextlib.suppress(Exception):
-                    con.close()
+                self._drop(con)
 
     def _checkin(self, con):
         try:
             self._pool.put_nowait((con, time.monotonic()))
         except queue.Full:
-            with contextlib.suppress(Exception):
-                con.close()
+            self._drop(con)
 
     @contextlib.contextmanager
     def _tx(self):
@@ -255,8 +282,7 @@ class Ledger:
                 con.run("BEGIN")
             except Exception:
                 # BEGIN performs no work, so one transparent reconnect is safe.
-                with contextlib.suppress(Exception):
-                    con.close()
+                self._drop(con)
                 con = self._connect()
                 con.run("BEGIN")
             yield con
@@ -271,8 +297,7 @@ class Ledger:
             if rolled_back:
                 self._checkin(con)
             else:
-                with contextlib.suppress(Exception):
-                    con.close()
+                self._drop(con)
             raise
         else:
             self._checkin(con)

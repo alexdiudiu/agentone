@@ -4,9 +4,24 @@ import os
 import unittest
 from unittest import mock
 
-from agentone import config, container_pool
+from agentone import config, container_pool, pool_runner
 
 DSN = os.environ.get("LEDGER_DSN")
+
+
+class PoolRunnerEnvTests(unittest.TestCase):
+    def test_task_env_whitelists_and_never_leaks_manager_secrets(self):
+        with mock.patch.dict(os.environ, {
+                "AGENTONE_POOL_TOKEN": "manager-secret",
+                "AGENTONE_API_URL": "http://api",
+                "POD_NAME": "pool-pod",
+                "PATH": "/bin", "HOME": "/tmp", "CUSTOM": "x"}):
+            env = pool_runner.task_env({"AGENTONE_DATA_TOKEN": "task-token"})
+        for leaked in ("AGENTONE_POOL_TOKEN", "AGENTONE_API_URL", "POD_NAME",
+                       "CUSTOM"):
+            self.assertNotIn(leaked, env)
+        self.assertEqual(env["PATH"], "/bin")
+        self.assertEqual(env["AGENTONE_DATA_TOKEN"], "task-token")
 
 
 class PoolTokenTests(unittest.TestCase):

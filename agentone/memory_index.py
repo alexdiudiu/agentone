@@ -135,6 +135,19 @@ def register_generation(ledger, collection, source=None):
     return {"collection": collection, "state": state}
 
 
+WRITE_LOCK = "agentone-memory-write"
+
+
+def lock_memory_write(con):
+    """Shared lock: a mutation and a generation switch cannot interleave."""
+    con.run("SELECT pg_advisory_xact_lock_shared(hashtext(:k))", k=WRITE_LOCK)
+
+
+def lock_memory_switch(con):
+    """Exclusive lock: no write can commit between manifest check and switch."""
+    con.run("SELECT pg_advisory_xact_lock(hashtext(:k))", k=WRITE_LOCK)
+
+
 def _manifest(con):
     """Hash of the authoritative ACTIVE memory set (revision + content)."""
     rows = con.run(
@@ -184,6 +197,7 @@ def activate_generation(ledger, collection, source=None, force=False,
     from :func:`record_coverage`; this closes the verify-then-new-write window.
     """
     with ledger._tx() as con:
+        lock_memory_switch(con)
         if source:
             con.run("UPDATE memory_generations SET embedding_source=:s "
                     "WHERE collection=:c", s=source, c=collection)
@@ -366,6 +380,7 @@ def reconcile_pending(ledger, limit=100):
 def expire_facts(ledger, limit=100):
     """Logically delete expired facts and atomically queue vector removal."""
     with ledger._tx() as con:
+        lock_memory_write(con)
         rows = con.run(
             """SELECT id,owner_id,revision FROM memory_facts
                 WHERE state='ACTIVE' AND expires_at<=now()

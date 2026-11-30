@@ -1438,20 +1438,37 @@ class ProductStore:
         if action not in ("approve", "reject"):
             raise ProductError("action must be approve or reject")
         state = "APPROVED" if action == "approve" else "REJECTED"
+        expired = False
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT state,kind,parent_job_id FROM tool_approvals
+                """SELECT state,kind,parent_job_id,
+                          created_at <= now()-make_interval(secs => :ttl) AS stale
+                     FROM tool_approvals
                     WHERE id=:i AND owner_id=:o FOR UPDATE""",
-                i=approval_id, o=owner)
+                i=approval_id, o=owner, ttl=config.APPROVAL_TTL_SECONDS)
             if not rows:
                 raise ProductError("approval not found")
-            if rows[0][0] != "PENDING":
+            current, kind, _, stale = rows[0]
+            if current != "PENDING":
                 raise ProductError("approval already decided")
-            con.run(
-                """UPDATE tool_approvals SET state=:s,decided_by=:a,
-                       decided_at=now() WHERE id=:i""",
-                s=state, a=actor, i=approval_id)
-        return {"id": approval_id, "state": state, "kind": rows[0][1]}
+            if stale:
+                con.run("""UPDATE tool_approvals SET state='EXPIRED',
+                               decided_at=now()
+                            WHERE id=:i AND owner_id=:o AND state='PENDING'""",
+                        i=approval_id, o=owner)
+                expired = True
+            else:
+                changed = con.run(
+                    """UPDATE tool_approvals SET state=:s,decided_by=:a,
+                           decided_at=now()
+                        WHERE id=:i AND owner_id=:o AND state='PENDING'
+                        RETURNING state""",
+                    s=state, a=actor, i=approval_id, o=owner)
+                if not changed:
+                    raise ProductError("approval already decided")
+        if expired:
+            raise ProductError("approval expired")
+        return {"id": approval_id, "state": state, "kind": kind}
 
     def await_tool_approval(self, owner, approval_id, timeout=None):
         timeout = config.APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
@@ -1470,16 +1487,35 @@ class ProductStore:
                 if state in ("APPROVED", "REJECTED", "EXPIRED"):
                     return state
                 if stale:
-                    con.run("UPDATE tool_approvals SET state='EXPIRED', "
-                            "decided_at=now() WHERE id=:i", i=approval_id)
-                    return "EXPIRED"
+                    changed = con.run(
+                        """UPDATE tool_approvals SET state='EXPIRED',
+                               decided_at=now()
+                            WHERE id=:i AND owner_id=:o AND state='PENDING'
+                            RETURNING state""", i=approval_id, o=owner)
+                    if changed:
+                        return "EXPIRED"
+                    # A concurrent decision won the transition; report it.
+                    current = con.run(
+                        "SELECT state FROM tool_approvals WHERE id=:i AND owner_id=:o",
+                        i=approval_id, o=owner)
+                    if not current:
+                        raise ProductError("approval not found")
+                    return current[0][0]
             time.sleep(0.5)
         with self.ledger._tx() as con:
-            con.run("""UPDATE tool_approvals SET state='EXPIRED',
-                           decided_at=now()
-                        WHERE id=:i AND owner_id=:o AND state='PENDING'""",
-                    i=approval_id, o=owner)
-        return "EXPIRED"
+            changed = con.run(
+                """UPDATE tool_approvals SET state='EXPIRED',
+                       decided_at=now()
+                    WHERE id=:i AND owner_id=:o AND state='PENDING'
+                    RETURNING state""", i=approval_id, o=owner)
+            if changed:
+                return "EXPIRED"
+            current = con.run(
+                "SELECT state FROM tool_approvals WHERE id=:i AND owner_id=:o",
+                i=approval_id, o=owner)
+        if not current:
+            raise ProductError("approval not found")
+        return current[0][0]
 
     def notify_approval(self, owner, approval_id, kind, parent_job):
         """Best-effort webhook for pending approvals; never sends tool content."""

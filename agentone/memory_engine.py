@@ -260,6 +260,7 @@ class PgFactStore:
         sha = str(payload.get("hash") or _sha(text))
         with self.ledger._tx() as con:
             check(self.guard, con)
+            memory_index.lock_memory_write(con)
             con.run(
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
@@ -373,6 +374,7 @@ class PgFactStore:
         sha = _sha(text)
         with self.ledger._tx() as con:
             check(self.guard, con)
+            memory_index.lock_memory_write(con)
             con.run(
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,

@@ -16,6 +16,7 @@ import os
 import threading
 import time
 import unittest
+from unittest import mock
 
 from provider import task_ledger as L
 
@@ -53,7 +54,7 @@ class FakeConnection:
 class PooledTransactionTests(unittest.TestCase):
     def _ledger(self, factory):
         ledger = L.Ledger()
-        ledger._connect = factory
+        ledger._new_connection = factory
         return ledger
 
     def test_sequential_transactions_reuse_one_connection(self):
@@ -121,6 +122,25 @@ class PooledTransactionTests(unittest.TestCase):
             con.run("SELECT 1")
         self.assertEqual(len(created), 2)
         self.assertTrue(created[0].closed)
+
+    def test_total_connections_are_capped_and_wait(self):
+        created = []
+
+        def factory():
+            con = FakeConnection([])
+            created.append(con)
+            return con
+        with mock.patch.object(L, "POOL_MAX_TOTAL", 2), \
+                mock.patch.object(L, "POOL_WAIT_SECONDS", 0.05):
+            ledger = self._ledger(factory)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(ledger._tx())
+                stack.enter_context(ledger._tx())
+                with self.assertRaisesRegex(L.LedgerError, "pool exhausted"):
+                    with ledger._tx():
+                        pass
+        self.assertEqual(len(created), 2)
+        self.assertEqual(len(ledger._live), 2)
 
     def test_pool_is_bounded_and_closes_excess_connections(self):
         created = []

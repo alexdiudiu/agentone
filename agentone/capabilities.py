@@ -10,7 +10,7 @@ import re
 import secrets
 import uuid
 
-from . import config, mcp as mcp_client
+from . import config, mcp as mcp_client, memory_index
 
 MCP_SERVICE = 'runtime-docs-v1'
 MCP_TOOLS = ('runtime_info', 'workspace_rules')
@@ -700,6 +700,7 @@ class CapabilityStore:
             raise CapabilityError('memory value too large')
         digest = _sha(key + '\x00' + value)
         with self.ledger._tx() as con:
+            memory_index.lock_memory_write(con)
             row, session_id = self._memory_key(con, scope_ctx, scope, key, for_update=True)
             if row is None:
                 count = con.run("""SELECT count(*) FROM memory_items
@@ -744,6 +745,7 @@ class CapabilityStore:
         item_id = None
         revision = 0
         with self.ledger._tx() as con:
+            memory_index.lock_memory_write(con)
             row, _ = self._memory_key(con, scope_ctx, scope, key, for_update=True)
             if not row or row[3] != 'ACTIVE':
                 return False
@@ -761,6 +763,7 @@ class CapabilityStore:
     def memory_delete_by_id(self, owner, item_id, expected_revision=None):
         """Management delete by stable id, so the full scope is implicit."""
         with self.ledger._tx() as con:
+            memory_index.lock_memory_write(con)
             rows = con.run(
                 """SELECT owner_id,application_id,end_user_id,agent_id,
                           session_id,scope,key,revision
@@ -1018,6 +1021,7 @@ class CapabilityStore:
         revision = None
         fact_id = None
         with self.ledger._tx() as con:
+            memory_index.lock_memory_write(con)
             rows = con.run(
                 """SELECT fact_id,action FROM memory_fact_changes
                     WHERE id=:i AND owner_id=:o AND state='PENDING' FOR UPDATE""",
@@ -1056,6 +1060,7 @@ class CapabilityStore:
         supersedes = None
         revision = 1
         with self.ledger._tx() as con:
+            memory_index.lock_memory_write(con)
             rows = con.run(
                 """SELECT state,supersedes,revision,memory_instance_id,application_id,end_user_id,session_id,scope FROM memory_facts
                     WHERE id=:i AND owner_id=:o FOR UPDATE""",
