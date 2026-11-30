@@ -36,3 +36,9 @@
 ## 下一步
 
 先实现 runner 与三个 API，再在 worker 增加受开关保护的 pool 分支；用 1 个副本做“命中/冷回落/单次使用/重启回收”验收，再评估 Container 启动收益。
+
+## 关闭/排空演练（2026-11-30）
+
+- 将 `AGENTONE_CONTAINER_POOL_TARGET=0`，滚动重启 Worker；`agentone-container-pool` 副本置 0，池 Pod 归零；所有条目置 RETIRING。
+- 下一轮容器 turn 回落冷创建（`pool_hit=false`，`agentone-task-*`），SUCCEEDED；无 READY 条目、无池 Pod。
+- 当前保持关闭（target=0、Deployment 0）；代码与镜像已部署，重启 Deployment 并置 target=1 即可恢复实验。
