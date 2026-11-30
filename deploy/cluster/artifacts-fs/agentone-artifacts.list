@@ -1,0 +1,5 @@
+# source|destination-relative-to-/data/agentone-artifacts
+# Uncomment after confirming the material is no longer needed locally:
+# /root/models|materials/models
+# /root/cuda_12.4.1_550.54.15_linux.run|materials/cuda
+# /root/ollama-linux-amd64.tar.zst|materials/ollama

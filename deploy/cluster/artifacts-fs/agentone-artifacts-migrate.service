@@ -1,0 +1,10 @@
+[Unit]
+Description=Move host build materials to the shared AgentOne artifacts CephFS
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agentone-artifacts-migrate.sh
+Nice=10
+IOSchedulingClass=idle
