@@ -78,9 +78,12 @@ CREATE TABLE IF NOT EXISTS registry_accounts (
   username TEXT NOT NULL UNIQUE,
   htpasswd TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'ACTIVE',
+  actions TEXT[] NOT NULL DEFAULT '{pull,push}',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   revoked_at TIMESTAMPTZ
 );
+ALTER TABLE registry_accounts
+  ADD COLUMN IF NOT EXISTS actions TEXT[] NOT NULL DEFAULT '{pull,push}';
 CREATE INDEX IF NOT EXISTS registry_accounts_owner
   ON registry_accounts(owner_id, state);
 CREATE TABLE IF NOT EXISTS image_captures (
@@ -355,8 +358,11 @@ class ImageStore:
         return version
 
     # ------------------------------------------------------- registry accounts
-    def issue_registry_account(self, owner, repo_id):
+    def issue_registry_account(self, owner, repo_id, actions=("pull", "push")):
         """One active basic-auth account per owner/repository; password once."""
+        actions = [a for a in ("pull", "push") if a in (actions or ())]
+        if not actions:
+            raise ImageError("at least one registry action is required")
         password = secrets.token_urlsafe(24)
         username = "u-%s-%s" % (str(owner)[:8], secrets.token_hex(4))
         line = htpasswd_digest(password)
@@ -367,9 +373,10 @@ class ImageStore:
                     o=owner, r=repo_id)
             account_id = str(uuid.uuid4())
             con.run("""INSERT INTO registry_accounts(
-                           id,owner_id,repository_id,username,htpasswd)
-                       VALUES(:i,:o,:r,:u,:h)""",
-                    i=account_id, o=owner, r=repo_id, u=username, h=line)
+                           id,owner_id,repository_id,username,htpasswd,actions)
+                       VALUES(:i,:o,:r,:u,:h,:a)""",
+                    i=account_id, o=owner, r=repo_id, u=username, h=line,
+                    a=actions)
         return {"id": account_id, "username": username, "password": password}
 
     def revoke_registry_account(self, owner, account_id):
@@ -396,6 +403,36 @@ class ImageStore:
                                    ORDER BY created_at DESC""", o=owner)
         return [{"id": r[0], "repository_id": r[1], "username": r[2],
                  "state": r[3], "created_at": r[4]} for r in rows]
+
+    def verify_registry_account(self, username, password):
+        """Basic-auth verification for the registry token endpoint."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT a.id,a.repository_id,a.htpasswd,a.actions,r.namespace
+                     FROM registry_accounts a
+                     JOIN image_repositories r ON r.id=a.repository_id
+                    WHERE a.username=:u AND a.state='ACTIVE'""",
+                u=str(username or ""))
+        if not rows:
+            raise ImageError("invalid registry credentials")
+        account_id, repository_id, stored, actions, namespace = rows[0]
+        try:
+            import crypt
+            valid = crypt.crypt(str(password or ""), stored) == stored
+        except Exception:
+            valid = False
+        if not valid:
+            raise ImageError("invalid registry credentials")
+        return {"id": account_id, "repository_id": repository_id,
+                "actions": list(actions or []), "namespace": namespace}
+
+    def repository_by_namespace(self, namespace):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                "SELECT " + REPO_COLUMNS +
+                " FROM image_repositories WHERE namespace=:n",
+                n=str(namespace or ""))
+        return _row_repository(rows[0]) if rows else None
 
     def render_htpasswd(self):
         with self.ledger._tx() as con:

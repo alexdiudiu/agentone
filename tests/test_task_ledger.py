@@ -165,6 +165,25 @@ class TaskLedgerTests(unittest.TestCase):
         L.ensure_test_database(self.db.current_database())
         self.db.init_schema(reset=True)
 
+    def test_pooled_connection_sees_committed_changes(self):
+        if not DSN:
+            self.skipTest("LEDGER_DSN not set")
+        with self.db._tx() as con:
+            con.run("INSERT INTO platform_users(id,username,token_hash,role) "
+                    "VALUES('pool-read','pool-read','h','user')")
+        for _ in range(2):
+            with self.db._tx() as con:
+                self.assertEqual(con.run(
+                    "SELECT role FROM platform_users WHERE id='pool-read'")[0][0],
+                    "user")
+        other = L.Ledger(DSN)
+        with other._tx() as con:
+            con.run("UPDATE platform_users SET role='admin' WHERE id='pool-read'")
+        with self.db._tx() as con:
+            self.assertEqual(con.run(
+                "SELECT role FROM platform_users WHERE id='pool-read'")[0][0],
+                "admin")
+
     # --------------------------------------------------------------- helpers
     def new_job(self, worker="w1", lease=60):
         job_id = self.db.enqueue("job", {})

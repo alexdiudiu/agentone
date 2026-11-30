@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 import uuid
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +22,7 @@ from . import model_gateway
 from .model import ModelError
 from .model_gateway import ModelGatewayError
 from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
-from . import container_pool
+from . import container_pool, registry_token
 from .images import ImageStore, ImageError
 from .product import ProductStore, ProductError
 from .runtime import get_runtime
@@ -261,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         return ok
 
     # ------------------------------------------------------------- plumbing
-    def _send(self, code, obj, content_type="application/json"):
+    def _send(self, code, obj, content_type="application/json", headers=None):
         body = obj if isinstance(obj, bytes) else json.dumps(
             obj, default=str, ensure_ascii=False).encode()
         request_id = getattr(self, "request_id", "") or "-"
@@ -281,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
                              + getattr(self, "_experience_ancestors", "'none'") + "; form-action 'none'")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
         started = getattr(self, "_request_started", None)
@@ -1245,6 +1248,37 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path.startswith("/v1/endpoints/"):
             return self._endpoint_get()
+
+        if self.path.split("?", 1)[0] == "/api/registry/token":
+            query = urllib.parse.parse_qs(
+                self.path.split("?", 1)[1] if "?" in self.path else "")
+            auth = self.headers.get("Authorization") or ""
+            challenge = {"WWW-Authenticate": 'Basic realm="agentone-registry"'}
+            if not auth.startswith("Basic "):
+                return self._send(401, {"error": "registry token requires basic auth"},
+                                  headers=challenge)
+            try:
+                username, password = base64.b64decode(
+                    auth[6:]).decode().split(":", 1)
+            except Exception:
+                return self._send(401, {"error": "invalid basic auth"},
+                                  headers=challenge)
+            service = (query.get("service") or [""])[0]
+            if service != config.REGISTRY_TOKEN_SERVICE:
+                return self._send(401, {"error": "unknown token service"},
+                                  headers=challenge)
+            try:
+                token, claims = registry_token.issue_token(
+                    self.images, username, password, query.get("scope") or [],
+                    service, config.REGISTRY_TOKEN_KEY_FILE,
+                    issuer=config.REGISTRY_TOKEN_ISSUER,
+                    ttl=config.REGISTRY_TOKEN_TTL)
+            except ImageError as exc:
+                status = 503 if "signing key" in str(exc) else 401
+                return self._send(status, {"error": str(exc)},
+                                  headers=challenge if status == 401 else None)
+            return self._send(200, {"token": token, "access_token": token,
+                                    "expires_in": claims["exp"] - claims["iat"]})
 
         if self.path.split("?", 1)[0] == "/api/runtime/pool/assignment":
             token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
@@ -2562,8 +2596,10 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/api/images/repositories/([0-9a-f-]+)/accounts$", self.path)
         if match:
             try:
+                body = self._body()
                 account = self.images.issue_registry_account(
-                    user["id"], match.group(1))
+                    user["id"], match.group(1),
+                    actions=body.get("actions") or ("pull", "push"))
             except ImageError as exc:
                 return self._send(409, {"error": str(exc)})
             self.product.audit(user["id"], user["username"],

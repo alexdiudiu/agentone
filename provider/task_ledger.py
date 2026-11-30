@@ -263,6 +263,10 @@ class Ledger:
                 continue
             try:
                 con.run("SELECT 1")
+                # pg8000 starts a transaction on the validation statement;
+                # ending it prevents a later _tx from reading a stale snapshot.
+                with contextlib.suppress(Exception):
+                    con.run("COMMIT")
                 return con
             except Exception:
                 # A half-closed or server-expired connection is never reused.
@@ -279,6 +283,10 @@ class Ledger:
         con = self._checkout()
         try:
             try:
+                # Clear any transaction left by validation/previous use so this
+                # transaction takes a fresh snapshot.
+                with contextlib.suppress(Exception):
+                    con.run("ROLLBACK")
                 con.run("BEGIN")
             except Exception:
                 # BEGIN performs no work, so one transparent reconnect is safe.

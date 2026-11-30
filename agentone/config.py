@@ -133,6 +133,12 @@ AUTO_RESUME_MAX_AGE_SECONDS = _int("AGENTONE_AUTO_RESUME_MAX_AGE_SECONDS", 86400
 CONTAINER_POOL_TARGET = max(0, min(2, _int("AGENTONE_CONTAINER_POOL_TARGET", 0)))
 CONTAINER_POOL_TTL = max(30, min(600, _int("AGENTONE_CONTAINER_POOL_TTL", 120)))
 CONTAINER_POOL_TOKEN = os.environ.get("AGENTONE_CONTAINER_POOL_TOKEN", "")
+REGISTRY_TOKEN_KEY_FILE = os.environ.get("AGENTONE_REGISTRY_TOKEN_KEY_FILE", "")
+REGISTRY_TOKEN_SERVICE = os.environ.get("AGENTONE_REGISTRY_TOKEN_SERVICE",
+                                        "agentone-registry")
+REGISTRY_TOKEN_ISSUER = os.environ.get("AGENTONE_REGISTRY_TOKEN_ISSUER",
+                                       "agentone-registry")
+REGISTRY_TOKEN_TTL = max(60, min(900, _int("AGENTONE_REGISTRY_TOKEN_TTL", 300)))
 BYO_IMAGE_ALLOW = tuple(
     item.strip() for item in os.environ.get(
         "AGENTONE_BYO_IMAGE_ALLOW",

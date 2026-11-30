@@ -64,7 +64,8 @@ class ImagePostgresTests(unittest.TestCase):
 
     def setUp(self):
         with self.db._tx() as con:
-            for table in ("image_captures", "image_credentials", "image_versions",
+            for table in ("registry_accounts", "image_captures",
+                          "image_credentials", "image_versions",
                           "image_repositories"):
                 con.run("DELETE FROM %s" % table)
             con.run("INSERT INTO platform_users(id,username,token_hash,role) "
@@ -142,6 +143,21 @@ class ImagePostgresTests(unittest.TestCase):
             "u1", repo["id"], "container", "job-1")
         self.assertEqual(capture["state"], "REQUESTED")
         self.assertEqual(len(self.images.list_captures("u1", repo["id"])), 1)
+
+    def test_registry_account_verifies_basic_password_and_actions(self):
+        repo = self.images.create_repository("u1", "basic")
+        account = self.images.issue_registry_account(
+            "u1", repo["id"], actions=("pull",))
+        verified = self.images.verify_registry_account(
+            account["username"], account["password"])
+        self.assertEqual(verified["repository_id"], repo["id"])
+        self.assertEqual(verified["actions"], ["pull"])
+        self.assertEqual(verified["namespace"], repo["namespace"])
+        with self.assertRaises(images.ImageError):
+            self.images.verify_registry_account(account["username"], "wrong")
+        self.assertEqual(
+            self.images.repository_by_namespace(repo["namespace"])["id"],
+            repo["id"])
 
     def test_registry_accounts_are_single_active_and_htpasswd_render(self):
         repo = self.images.create_repository("u1", "accounts")
