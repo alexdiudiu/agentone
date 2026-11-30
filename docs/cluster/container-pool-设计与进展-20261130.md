@@ -17,12 +17,21 @@
 - token 校验（常量时间比较）、过期回收、已领取 Pod 拒绝重复注册。
 - 测试：`tests/test_container_pool.py` 本地 token/开关 + 独立 PostgreSQL 3 项；当前 local 181、PG 201。
 
-## 未实现
+## 已实现并现场验收（候选 20）
 
-- `pool_runner.py` 与 `POST /api/runtime/pool/register|assignment|done`。
-- Worker 容器路径的 pool 分支（分配、跳过创建、等待 turn、pool-aware release、取消/租约处理）。
-- `agentone-pool` Deployment/镜像入口、RBAC（runner 只需读 API；worker 不需要 pool 命名空间权限）。
-- 现场双会话/故障/关闭回收验收与性能对照。
+- `agentone/pool_runner.py`：注册 READY、5 秒长轮询领取、领取后子进程执行 bootstrap、清理 `/tmp/agentone-workspace`、done；空闲每 0.2 秒刷新 READY 过期。
+- API：`POST /api/runtime/pool/register|done`、`GET /api/runtime/pool/assignment`（长轮询，领取后签发短期数据凭据；响应不含凭据存储）。
+- Worker：容器 turn 在开关开启时先尝试分配 READY 条目；命中则跳过 Pod 创建、等待 turn 终态、`release_succeeded` 而不删除池 Pod；未命中回落冷创建；失败路径同样不删除池 Pod。
+- 现场：`agentone-pool` 1 副本；容器 turn 命中池 Pod，SUCCEEDED，`pool_hit=true`，无 `agentone-task-*` 冷 Pod；done 后条目回到 READY；retire 条目后下一轮回落冷创建（`pool_hit=false`）。
+- 启动分段（同一 workload）：热命中 create 12–17ms、首联系 162–301ms、workspace 27–28ms，启动段约 **200–345ms**；冷创建 create 62ms、首联系 1402ms、workspace 31ms，启动段约 **1.5s**。模型/Loop 段不属启动。
+- 测试：local 181、PG 201。
+
+## 仍未实现
+
+- 池关闭/控制器重启的自动回收演练（当前用条目 RETIRING + Deployment 滚动）。
+- Runner 的取消/租约丢失信号（目前依赖 turn 终态与子进程退出）。
+- 控制台池状态、容量/空闲成本监控。
+
 
 ## 下一步
 

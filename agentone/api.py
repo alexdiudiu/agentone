@@ -7,7 +7,7 @@ import logging
 import re
 import time
 import uuid
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from provider.task_ledger import IdempotencyConflict, Ledger
@@ -21,6 +21,7 @@ from . import model_gateway
 from .model import ModelError
 from .model_gateway import ModelGatewayError
 from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
+from . import container_pool
 from .images import ImageStore, ImageError
 from .product import ProductStore, ProductError
 from .runtime import get_runtime
@@ -1245,6 +1246,53 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/endpoints/"):
             return self._endpoint_get()
 
+        if self.path.split("?", 1)[0] == "/api/runtime/pool/assignment":
+            token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
+            try:
+                container_pool.authorize(token)
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                pod = dict(part.split("=", 1) for part in query.split("&")
+                           if "=" in part).get("pod", "")
+                deadline = time.time() + 5
+                while True:
+                    assigned = self.pool.assignment(pod)
+                    if assigned is not None or time.time() >= deadline:
+                        break
+                    time.sleep(0.2)
+            except container_pool.PoolError as exc:
+                return self._send(403, {"error": str(exc)})
+            if assigned is None:
+                return self._send(204, {})
+            if assigned.get("retire"):
+                return self._send(409, {"retire": True})
+            job_id = assigned["job_id"]
+            job = self.ledger.get(job_id)
+            if not job or job["state"] not in ("RUNNING", "CLAIMED"):
+                return self._send(409, {"error": "job is not active"})
+            from .runtime import _proxy_env
+            payload = payload_of(job)
+            prefix = payload.get("data_prefix") or (
+                "agents/%s/" % (payload.get("agent_id") or ""))
+            data_token = workload_token.issue(
+                config.WORKLOAD_KEY, job["tenant"], payload.get("agent_id"), job_id,
+                ttl=config.WORKLOAD_TOKEN_TTL, prefixes=[prefix],
+                resources=("objects", "files", "tools"),
+                application_id=payload.get("application_id"),
+                end_user_id=payload.get("end_user_id"))
+            env = dict(_proxy_env())
+            env.update({"AGENTONE_DATA_URL": config.DATA_API_URL,
+                        "AGENTONE_DATA_TOKEN": data_token,
+                        "AGENTONE_DATA_PREFIX": prefix,
+                        "AGENTONE_DATA_RENEW_URL": config.DATA_API_URL + "/api/data/token",
+                        "AGENTONE_JOB_ID": job_id,
+                        "HOME": "/tmp", "TMPDIR": "/tmp"})
+            return self._send(200, {"job_id": job_id,
+                                    "command": container_pool.agent_command(),
+                                    "env": env,
+                                    "timeout": config.TASK_TIMEOUT_SECONDS})
+
+
+
         principal = self._principal()
         if principal is None and self.path.startswith("/api/"):
             return self._send(401, {"error": "unauthorized"})
@@ -1733,6 +1781,32 @@ class Handler(BaseHTTPRequestHandler):
                 "token": token, "expires_in": config.WORKLOAD_TOKEN_TTL,
                 "prefix": principal["prefixes"][0],
                 "data_url": config.DATA_API_URL})
+
+        if self.path == "/api/runtime/pool/register":
+            token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
+            body = self._body()
+            try:
+                container_pool.authorize(token)
+                result = self.pool.register(
+                    str(body.get("pod_name") or ""),
+                    str(body.get("pod_ip") or ""))
+            except container_pool.PoolError as exc:
+                return self._send(409, {"error": str(exc)})
+            return self._send(200, result)
+
+
+        if self.path == "/api/runtime/pool/done":
+            token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
+            body = self._body()
+            try:
+                container_pool.authorize(token)
+                result = self.pool.done(
+                    str(body.get("pod_name") or ""),
+                    str(body.get("job_id") or ""))
+            except container_pool.PoolError as exc:
+                return self._send(409, {"error": str(exc)})
+            return self._send(200, result)
+
 
         if self.path == "/api/runtime/tools/code":
             principal = self._principal()
@@ -3060,6 +3134,8 @@ def main():
     Handler.capabilities.init()
     Handler.images = ImageStore(ledger)
     Handler.images.init()
+    Handler.pool = container_pool.ContainerPool(ledger)
+    Handler.pool.init()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     log.info("api listening on :8080")
     server.serve_forever()

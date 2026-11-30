@@ -1,0 +1,58 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentone-pool
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: container-pool-token
+  namespace: agentone-pool
+type: Opaque
+stringData:
+  token: REPLACE_WITH_AGENTONE_CONTAINER_POOL_TOKEN
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentone-container-pool
+  namespace: agentone-pool
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agentone-container-pool
+  template:
+    metadata:
+      labels:
+        app: agentone-container-pool
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: runner
+        image: docker.io/agentone/phase1@sha256:REPLACE_WITH_RUNNER_DIGEST
+        imagePullPolicy: Never
+        command: ["python3", "-m", "agentone.pool_runner"]
+        env:
+        - name: AGENTONE_API_URL
+          value: http://agentone-preview-api.agentone-system.svc.cluster.local:80
+        - name: AGENTONE_POOL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: container-pool-token
+              key: token
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: HOME
+          value: /tmp
+        - name: TMPDIR
+          value: /tmp
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65534
+          allowPrivilegeEscalation: false
+        resources:
+          requests: {cpu: 100m, memory: 256Mi}
+          limits: {cpu: "1", memory: 1Gi}

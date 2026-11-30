@@ -17,7 +17,7 @@ from provider.task_ledger import (
 from . import config, knowledge_index, memory_engine, memory_index, workload_token
 from .lease import LeaseLost
 from .product import ProductStore
-from . import auto_resume, workspace_staging, warm_pool
+from . import auto_resume, container_pool, workspace_staging, warm_pool
 from .storage import S3
 from .runtime import get_runtime, vpc_mac
 from .store import PlatformStore
@@ -60,8 +60,14 @@ def _stage(product, job_id, stage, detail=None):
         log.exception("execution event %s failed for %s", stage, job_id)
 
 
-def _release(ledger, adapter, job_id, ref):
+def _release(ledger, adapter, job_id, ref, delete=True):
     if not ref:
+        return
+    if not delete:
+        try:
+            ledger.release_succeeded(job_id, runtime_ref=ref)
+        except LedgerError:
+            pass
         return
     try:
         adapter.delete(ref)
@@ -286,6 +292,18 @@ class Worker:
                 "vpc_ip": self.vpcs.allocate_ip(tenant, vpc_id, agent_id),
                 "vpc_mac": vpc_mac(agent_id)}
 
+    def _wait_pool_turn(self, turn_id, timeout):
+        deadline = time.time() + max(1, int(timeout or config.TASK_TIMEOUT_SECONDS))
+        while time.time() < deadline:
+            turn = self.product.get_turn(turn_id) or {}
+            state = turn.get("state")
+            if state in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                return {"exit_code": 0 if state == "SUCCEEDED" else 1,
+                        "stdout": turn.get("assistant_message") or "",
+                        "stderr": turn.get("error") or ""}
+            time.sleep(.2)
+        raise TimeoutError("pool turn did not finish")
+
     @staticmethod
     def _agent_turn_command():
         code = (
@@ -356,6 +374,7 @@ class Worker:
         beat = threading.Thread(target=heartbeat, daemon=True)
         beat.start()
         ref = None
+        pool_hit = False
         try:
             deadline = payload.get("hard_deadline_at") if is_agent_turn else None
             if deadline is not None and time.time() >= deadline:
@@ -408,7 +427,15 @@ class Worker:
                     job["tenant"], create_spec["vpc_id"],
                     create_spec.get("agent_id") or job_id))
             _stage(self.product, job_id, "runtime_create_started", {"kind": kind})
-            pool_hit = False
+            container_profile = (kind == "container"
+                                 and payload.get("kind") == "agent_turn"
+                                 and container_pool.enabled())
+            if container_profile:
+                assigned = container_pool.ContainerPool(self.ledger).assign(
+                    job_id, self.worker_id, fence)
+                if assigned:
+                    ref = assigned["pod"]
+                    pool_hit = True
             pool_profile = (kind == "cube" and payload.get("kind") == "agent_turn"
                             and warm_pool.enabled()
                             and create_spec.get("template", config.CUBE_TEMPLATE_ID) == config.CUBE_TEMPLATE_ID)
@@ -421,7 +448,7 @@ class Worker:
                 if pool_profile and adapter.template_fingerprint() != config.CUBE_POOL_TEMPLATE_FINGERPRINT:
                     raise RuntimeError("runtime template generation changed")
                 ref = adapter.create(job_id, job["tenant"], create_spec)
-            self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
+                self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
             if (pool_profile and not pool_hit
                     and adapter.template_fingerprint() != config.CUBE_POOL_TEMPLATE_FINGERPRINT):
                 raise RuntimeError("runtime template generation changed during creation")
@@ -458,7 +485,10 @@ class Worker:
                     timeout = min(timeout, math.ceil(deadline - time.time()))
                     if timeout <= 0:
                         raise TimeoutError("configured Loop deadline exceeded")
-                result = adapter.run(ref, command, timeout)
+                if pool_hit:
+                    result = self._wait_pool_turn(payload.get("turn_id"), timeout)
+                else:
+                    result = adapter.run(ref, command, timeout)
             finally:
                 cancel_watch.set()
             if lost.is_set():
@@ -496,7 +526,7 @@ class Worker:
             self.ledger.confirm_effect(job_id, "run", self.worker_id, fence, result)
             self.ledger.complete(job_id, self.worker_id, fence, result)
             _stage(self.product, job_id, "finished", {"state": "SUCCEEDED"})
-            _release(self.ledger, adapter, job_id, ref)
+            _release(self.ledger, adapter, job_id, ref, delete=not pool_hit)
         except (LeaseExpired, StaleFence):
             log.warning("lease lost for %s; reconciler owns recovery", job_id)
         except Exception as exc:
@@ -521,7 +551,8 @@ class Worker:
                     pass
                 _close_runtime_turn(self.ledger, adapter, job_id, ref,
                                     self.worker_id, fence, payload.get("turn_id"),
-                                    error=str(exc), adopted=False)
+                                    error=str(exc), adopted=False,
+                                    delete=not pool_hit)
                 return
             try:
                 self.ledger.fail(job_id, self.worker_id, fence, str(exc))
@@ -573,7 +604,7 @@ def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
 
 
 def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
-                        *, turn=None, error=None, adopted):
+                        *, turn=None, error=None, adopted, delete=True):
     """Atomic close: lease/fence check and turn/execution/ledger update.
 
     The turn row is locked and read *inside* the transaction, so a callback
@@ -671,7 +702,7 @@ def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
     except LedgerError:
         log.warning("job %s could not be closed by %s fence %s", job_id, worker, fence)
         return False
-    _release(ledger, adapter, job_id, ref)
+    _release(ledger, adapter, job_id, ref, delete=delete)
     return True
 
 

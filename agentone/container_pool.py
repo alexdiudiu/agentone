@@ -39,6 +39,24 @@ def enabled():
     return config.CONTAINER_POOL_TARGET > 0 and bool(config.CONTAINER_POOL_TOKEN)
 
 
+def agent_command():
+    """Same bootstrap command the container worker runs."""
+    code = (
+        'import os,urllib.request,urllib.error\n'
+        'u=os.environ["AGENTONE_DATA_URL"]+"/api/runtime/bootstrap"\n'
+        't=os.environ["AGENTONE_DATA_TOKEN"]\n'
+        'r=urllib.request.Request(u,headers={"Authorization":"Bearer "+t})\n'
+        'try:\n'
+        '    data=urllib.request.urlopen(r,timeout=30).read()\n'
+        'except urllib.error.HTTPError as e:\n'
+        '    print("BOOT_HTTP",e.code,e.read()[:300],"url",u,"toklen",len(t),flush=True)\n'
+        '    raise\n'
+        'exec(data)\n'
+    )
+    return ("p=python3; command -v $p >/dev/null 2>&1 || p=python; "
+            "exec $p -c '" + code.replace("'", "'\\''") + "'")
+
+
 def authorize(token):
     expected = config.CONTAINER_POOL_TOKEN
     if not expected or not token:
