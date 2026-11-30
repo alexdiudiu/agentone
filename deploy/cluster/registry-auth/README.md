@@ -33,3 +33,11 @@ kubectl -n agentone-registry delete svc agentone-registry-node
 - `podman login --tls-verify=false 127.0.0.1:30500 -u agentone --password-stdin`
 - 推一个 busybox 探针到 `agentone/<owner8>/smoke:probe`，记录 digest，删本地副本后按 digest 拉回。
 - 在镜像目录登记该 digest、扫描、审批，确认 `deployable`。
+
+## 实际执行记录（2026-11-30）
+
+- 容器名为 `registry`（不是 `agentone-registry`）。
+- 启用 TLS 后原 HTTP `/v2/` 探针返回 400，已改为 `tcpSocket:5000`。
+- htpasswd 的 `{SHA}` 格式在该 registry 登录失败；已改用 bcrypt（`$2b$`，节点 `htpasswd -nbB`）。
+- 验收：`podman login` 成功；push busybox 到 `agentone/8aa9d812/smoke:probe`；按 tag 与 registry manifest digest 拉取成功；digest `sha256:5063a6a7…` 已登记目录、扫描并批准。
+- 按仓库账号的自动同步仍待 API 所在命名空间的 Secret/Deployment 权限；当前先用静态 admin。

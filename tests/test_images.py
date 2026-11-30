@@ -21,10 +21,13 @@ class ImageHelperTests(unittest.TestCase):
         self.assertFalse(images.DIGEST.match("sha256:short"))
         self.assertFalse(images.DIGEST.match("sha512:" + "a" * 64))
 
-    def test_htpasswd_digest_is_sha_format(self):
-        line = images.htpasswd_digest("secret")
-        self.assertTrue(line.startswith("{SHA}"))
-        self.assertEqual(len(line), 5 + 28)  # base64(sha1) is 28 chars
+    def test_htpasswd_digest_is_bcrypt_when_backend_exists(self):
+        try:
+            line = images.htpasswd_digest("secret")
+        except images.ImageError:
+            self.skipTest("blowfish backend unavailable")
+        self.assertTrue(line.startswith("$2"))
+        self.assertEqual(len(line), 60)
         self.assertNotIn("secret", line)
 
     def test_signed_token_round_trip_and_expiry(self):
@@ -149,7 +152,7 @@ class ImagePostgresTests(unittest.TestCase):
         self.assertEqual(sum(1 for a in accounts if a["state"] == "ACTIVE"), 1)
         self.assertEqual(accounts[0]["username"], second["username"])
         rendered = self.images.render_htpasswd()
-        self.assertIn(second["username"] + ":{SHA}", rendered)
+        self.assertIn(second["username"] + ":$2", rendered)
         self.assertNotIn(first["username"], rendered)
         self.images.revoke_registry_account("u1", second["id"])
         self.assertEqual(self.images.render_htpasswd(), "")

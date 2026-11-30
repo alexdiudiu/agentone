@@ -131,9 +131,18 @@ def verify_credential_token(token, key, now=None):
 
 
 def htpasswd_digest(password):
-    """Distribution's go-htpasswd accepts the {SHA} (SHA1 base64) format."""
-    raw = hashlib.sha1(str(password).encode()).digest()
-    return "{SHA}" + base64.b64encode(raw).decode()
+    """Bcrypt line accepted by distribution's go-htpasswd.
+
+    The registry rejected {SHA} in this deployment; bcrypt ($2b$) is the
+    supported format. Python's crypt supplies Blowfish on the Linux image.
+    """
+    try:
+        import crypt
+    except ImportError as exc:
+        raise ImageError("bcrypt backend unavailable") from exc
+    if not hasattr(crypt, "METHOD_BLOWFISH"):
+        raise ImageError("blowfish crypt backend unavailable")
+    return crypt.crypt(str(password), crypt.mksalt(crypt.METHOD_BLOWFISH))
 
 
 def _row_repository(r):
