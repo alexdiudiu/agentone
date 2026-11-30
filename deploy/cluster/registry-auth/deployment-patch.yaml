@@ -1,0 +1,42 @@
+spec:
+  template:
+    spec:
+      containers:
+      - name: agentone-registry
+        ports:
+        - containerPort: 5000
+          name: https
+        env:
+        - name: REGISTRY_HTTP_ADDR
+          value: 0.0.0.0:5000
+        - name: REGISTRY_STORAGE_DELETE_ENABLED
+          value: "true"
+        - name: REGISTRY_HTTP_TLS_CERTIFICATE
+          value: /certs/tls.crt
+        - name: REGISTRY_HTTP_TLS_KEY
+          value: /certs/tls.key
+        - name: REGISTRY_AUTH
+          value: htpasswd
+        - name: REGISTRY_AUTH_HTPASSWD_REALM
+          value: AgentOne Registry
+        - name: REGISTRY_AUTH_HTPASSWD_PATH
+          value: /auth/htpasswd
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/registry
+        - name: certs
+          mountPath: /certs
+          readOnly: true
+        - name: auth
+          mountPath: /auth
+          readOnly: true
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: registry-data
+      - name: certs
+        secret:
+          secretName: registry-tls
+      - name: auth
+        secret:
+          secretName: registry-auth
