@@ -42,7 +42,9 @@ if [ -f /etc/agentone-artifacts.list ]; then
   while IFS='|' read -r src dest; do
     [ -z "${src:-}" ] && continue
     case "$src" in \#*) continue ;; esac
-    move_path "$src" "$ROOT/${dest:-materials/misc/$HOST}"
+    dest=${dest:-materials/misc/$HOST}
+    dest=${dest//\{host\}/$HOST}
+    move_path "$src" "$ROOT/$dest"
   done < /etc/agentone-artifacts.list
 fi
 echo "$(date -Is) $HOST: migration pass complete (mode=$MODE)" >> "$LOG"
