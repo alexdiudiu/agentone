@@ -1,6 +1,6 @@
 # v58 Tool Gateway 与文件交换（第一增量）
 
-日期：2026-12-03（第二增量 2026-12-04）。状态：文件交换已在预览候选 89 验证；内部 Tool Dispatcher、版本级执行策略、调用统计与统一审计已在本地实现，尚未部署预览。对外网关实例与流量治理明确不做，见文末“范围收窄”。
+日期：2026-12-03（第二增量 2026-12-04）。状态：文件交换已在预览候选 89 验证；内部 Tool Dispatcher、版本级执行策略、调用统计与统一审计已在**预览候选 93** 部署并完成接口级回归。对外网关实例与流量治理明确不做，见文末“范围收窄”。
 
 ## 已实现
 
@@ -56,9 +56,10 @@
 
 ## 候选
 
-- 预览镜像：`docker.io/agentone/phase1@sha256:100fb45806edfc3dc01a64d8b790f39d2916ba7a1b134633e9b7de041b9fdeff`
-  （`v54-20261203-89`，API/Worker/Reconciler）。
-- 生产仍为 v56 候选 63。
+- 预览镜像：`docker.io/agentone/phase1@sha256:bc831e43c8eb0f8c6c9f9fc37a1d34e9be7e70ffe74565c27cb154db1002ce4e`
+  （`v54-20261204-93`，API/Worker/Reconciler）。
+- 回退预览：候选 89 `sha256:100fb458…`（`v54-20261203-89`）。
+- 生产仍为 v56 候选 63，未部署 v57/v58。
 
 ## 第二增量（2026-12-04，本地实现，未部署）
 
@@ -104,14 +105,34 @@
 
 ### 4. 验证
 
-- 本地标准组：`260 passed, 114 skipped, 13 subtests passed`（新增
-  `tests/test_tool_gateway.py` 10 项策略/审计测试）。
-- PostgreSQL 组新增 `test_tool_usage_summary`，本机未配置独立 `*_test` DSN，
-  未执行；不计为数据库验收通过。
-- 未部署预览、未跑真实模型/浏览器回归、未验证旧一次性路由与审批。
-  下一轮预览发布前必须重跑这两项。
+- **预览候选 93（2026-12-04）**：
+  - `/health` 200；`/api/tools` 返回 2 个内置工具；
+  - `/api/tools/builtin-code/stats?days=7` 与 `builtin-browser` 均 200，
+    返回真实历史：Code 10 次调用（8 成功/2 失败，P50 9.9ms）、
+    Browser 3 次调用（3 成功），含按版本统计与最近 10 次调用；
+  - 修复内置工具 ID 路由：`/api/tools/builtin-code`、`/versions`、
+    `/versions/builtin-code-v1` 均 200（候选 89/93 之前仅匹配十六进制 ID）。
+- **PostgreSQL 组**：在预览 API Pod 内对独立 `agentone_tool_test` 数据库运行
+  `tests.test_tool_center_pg` + `tests.test_tool_gateway`，14 项通过
+  （含新增 `test_tool_usage_summary`）。
+- **Tool Runtime 协议组**：在同一 Linux Pod 内运行
+  `tests.test_tool_runtime`，12 项通过。
+- **本地标准组**：macOS 本机 `248 passed, 114 skipped`，`test_tool_runtime`
+  12 项因本机回环端口预检后的连接异常报错（同一 12 项在 Linux Pod 通过），
+  不是代码失败；其余用例无回归。
+- **未验证**：部署后的真实模型 `code_run`/`browser_open` 常驻链路、旧一次性
+  code/browser 路由与审批、Browser 实际动作。下一轮发布前必须重跑。
 
-### 5. 与路线调整的关系
+### 5. 部署与回退
+
+- 构建：候选 90–92 为路由/正则修正中间镜像，未作为最终发布；
+  最终预览为候选 93 `sha256:bc831e43…`（API/Worker/Reconciler 同一 digest）。
+- 分发：ebn0001/ebn0002/ebn0003/ecm0001 四节点均已导入并校验。
+- 回退：部署前 YAML 备份在
+  `/root/agentone-backups/preview-v58b-20261204-125027/`；回退镜像为候选 89
+  `sha256:100fb458…`。本轮无表结构变更，未做数据库 dump。
+
+### 6. 与路线调整的关系
 
 - 按 [路线调整建议](AgentOne-路线调整与v62规划-20261204.md)，v58 收尾后 v59
   转入发布与状态治理；Workspace Mode 降为 v62 Workspace-lite，自动扩缩降到 v63。

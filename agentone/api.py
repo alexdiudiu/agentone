@@ -1900,26 +1900,30 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"])})
             except CapabilityError as exc:
                 return self._send(400, {"error": str(exc)})
-        match = re.match(r"^/api/tools/([0-9a-f-]+)$", self.path)
+        match = re.match(r"^/api/tools/([A-Za-z0-9_.:-]+)$", self.path)
         if match:
             try:
                 return self._send(200, self.capabilities.get_tool(
                     user["id"], match.group(1)))
             except CapabilityError as exc:
                 return self._send(404, {"error": str(exc)})
-        match = re.match(r"^/api/tools/([0-9a-f-]+)/stats$", self.path)
+        path_part, _, query_part = self.path.partition("?")
+        match = re.match(r"^/api/tools/([A-Za-z0-9_.:-]+)/stats$", path_part)
         if match:
-            days = parse_qs(urlsplit(self.path).query).get("days", ["7"])[0]
-            try:
-                days = int(days)
-            except (TypeError, ValueError):
-                days = 7
+            days = 7
+            for item in query_part.split("&"):
+                key, _, value = item.partition("=")
+                if key == "days":
+                    try:
+                        days = int(value)
+                    except (TypeError, ValueError):
+                        pass
             try:
                 return self._send(200, self.capabilities.tool_usage(
                     user["id"], match.group(1), days))
             except CapabilityError as exc:
                 return self._send(404, {"error": str(exc)})
-        match = re.match(r"^/api/tools/([0-9a-f-]+)/versions$", self.path)
+        match = re.match(r"^/api/tools/([A-Za-z0-9_.:-]+)/versions$", self.path)
         if match:
             try:
                 return self._send(200, {"items":
@@ -1927,7 +1931,8 @@ class Handler(BaseHTTPRequestHandler):
                         user["id"], match.group(1))})
             except CapabilityError as exc:
                 return self._send(404, {"error": str(exc)})
-        match = re.match(r"^/api/tools/([0-9a-f-]+)/versions/([0-9a-f-]+)$",
+        match = re.match(
+            r"^/api/tools/([A-Za-z0-9_.:-]+)/versions/([A-Za-z0-9_.:-]+)$",
                          self.path)
         if match:
             try:
