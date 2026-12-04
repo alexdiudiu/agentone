@@ -4,7 +4,7 @@
 
 - v58–v65 路线调整建议（2026-12-04）：[AgentKit 对标后的路线调整](AgentOne-路线调整与v62规划-20261204.md)（建议 v59 改为发布与状态治理、v60 组件生命周期、v61 模型出口与身份；v62 起 Workspace-lite、弹性、生态）。
 - v59 发布工单与回退：[第一增量](v59-发布工单与回退-20261204.md)（release_tickets、发布/回退 API、修订 ROLLBACK、服务页发布记录；PostgreSQL 4 项通过；候选 94 已部署预览）。
-- v60 沙箱模板对象：[规划稿](v60-沙箱模板对象-规划-20261204.md)（`sandbox_templates` + 不可变版本、Tool Version/Session 引用、模板容量与计费边界；v60a/b 落地，v62 Workspace 复用，v63 按模板分池）。
+- v60 沙箱模板与工具目录：[沙箱模板对象规划](v60-沙箱模板对象-规划-20261204.md)、[外部 MCP 工具投影规划](v60-工具目录统一与MCP投影-规划-20261204.md)（`sandbox_templates` + 不可变版本、Tool Version/Session 引用、模板容量与计费边界；MCP 工具只读投影到统一 Tool 目录、发布固定与 drift 拒绝；v60a/b/c 落地，v62 Workspace 复用，v63 按模板分池）。
 - Codex v48–v54 评审整改记录：[Codex 评审整改](Codex评审整改-v48-v54-20261202.md)（本地整改与候选 63 生产验证）。
 - v57 Tool Runtime 协议评审稿：[Tool Runtime 协议](v57-ToolRuntime协议-20261203.md)（会话、执行、文件、Browser、账本边界）。
 - v58 Tool Gateway 与文件交换：[第一增量与本地第二增量](v58-ToolGateway与文件交换-20261203.md)（预览候选 89 已验文件交换/产物回写；2026-12-04 候选 93 已部署内部 Dispatcher、`tool.invoke` 统一审计、版本级超时/TTL/资源/Browser allowlist、工具中心调用统计，并修复内置工具详情/版本路由；回归结果见实施记录）。
