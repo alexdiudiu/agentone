@@ -1827,6 +1827,20 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1))})
             except ProductError as exc:
                 return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/releases$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.product.list_releases(
+                    user["id"], match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/releases/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                return self._send(200, self.product.get_release(
+                    user["id"], match.group(1)))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
         match = re.match(r"^/api/deployments/([0-9a-f-]+)$", self.path)
         if match:
             d = self.product.get_deployment(user["id"], match.group(1))
@@ -3538,6 +3552,42 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/releases$", self.path)
+        if match:
+            try:
+                body = self._body()
+                result = self.product.release(
+                    user["id"], match.group(1),
+                    str(body.get("publication_id") or ""),
+                    actor_id=user["id"],
+                    reason=str(body.get("reason") or ""))
+                self.product.audit(user["id"], user["username"],
+                                   "deployment.release",
+                                   "release:" + result["release_id"],
+                                   {"deployment": match.group(1),
+                                    "version": result["version_id"],
+                                    "revision": result["revision_id"],
+                                    "generation": result["generation"]})
+                return self._send(201, result)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/rollback$", self.path)
+        if match:
+            try:
+                body = self._body()
+                result = self.product.rollback(
+                    user["id"], match.group(1), actor_id=user["id"],
+                    reason=str(body.get("reason") or ""))
+                self.product.audit(user["id"], user["username"],
+                                   "deployment.rollback",
+                                   "release:" + result["release_id"],
+                                   {"deployment": match.group(1),
+                                    "version": result["version_id"],
+                                    "revision": result["revision_id"],
+                                    "generation": result["generation"]})
+                return self._send(201, result)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
         match = re.match(r"^/api/deployments/([0-9a-f-]+)$", self.path)
         if match:
             try:
@@ -3546,7 +3596,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "switch":
                     binding = {key: body[key] for key in ("model_connection_id", "memory_instance_id")
                                if key in body}
-                    result = self.product.switch_deployment(
+                    result = self.product.release(
                         user["id"], match.group(1),
                         str(body.get("publication_id") or ""),
                         actor_id=user["id"],
@@ -3554,7 +3604,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.product.audit(user["id"], user["username"],
                                        "deployment.revision.switch",
                                        "deployment:" + match.group(1),
-                                       {"version": result["version_id"],
+                                       {"release": result.get("release_id"),
+                                        "version": result["version_id"],
                                         "revision": result["revision_id"],
                                         "generation": result["generation"]})
                     return self._send(200, result)

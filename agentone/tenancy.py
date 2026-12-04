@@ -21,7 +21,8 @@ class TenantDenied(Exception):
 PRODUCT_TABLES = (
     "platform_users",
     "platform_agents", "agent_drafts", "agent_versions", "agent_publications",
-    "agent_deployments", "agent_service_revisions", "agent_sessions",
+    "agent_deployments", "agent_service_revisions", "release_tickets",
+    "agent_sessions",
     "agent_turns", "agent_executions", "agent_steps", "agent_tool_calls",
     "agent_execution_events", "customer_applications", "application_deployments",
     "application_credentials", "application_ui_profiles", "session_files",

@@ -704,11 +704,13 @@ function memoryInstanceField(instances, selected = null) {
 
 async function renderService(id) {
   setCrumb('智能体服务');
-  const [d, revisions, apps, sessions, publications, models, instances, admission] = await Promise.all([
+  const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp] = await Promise.all([
     get('/api/deployments/' + id), get('/api/deployments/' + id + '/revisions'),
     get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
-    get('/api/deployments/' + id + '/admission').catch(() => ({policy: {enabled: false, revision: 0}, metrics: null}))
+    get('/api/deployments/' + id + '/admission').catch(() => ({policy: {enabled: false, revision: 0}, metrics: null})),
+    get('/api/deployments/' + id + '/releases').catch(() => ({items: []}))
   ]);
+  const releases = releasesResp.items || [];
   const agent = await get('/api/agents/' + d.agent_id);
   const allVersions = await get('/api/agents/' + d.agent_id + '/versions').catch(() => ({items: []}));
   const activeVersion = (allVersions.items || []).find(v => v.id === d.active_version_id);
@@ -733,6 +735,7 @@ async function renderService(id) {
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
 X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => esc(a.name)).join('、') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
+     <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.reason || t.error || '-')}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
      <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div></div>
      <div class="card" style="margin-top:16px"><h2>伸缩与准入</h2>
        <p class="small muted">只限制在途轮次和等待队列；不启用自动扩缩。策略默认关闭，关闭时保持原有行为。</p>
@@ -772,8 +775,9 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
   };
   detailTabs([{label: '概览', indexes: [0, 1, 2]},
               {label: '修订与入口', indexes: [3]},
-              {label: '运行实例', indexes: [4]},
-              {label: '伸缩与准入', indexes: [5]}]);
+              {label: '发布记录', indexes: [4]},
+              {label: '运行实例', indexes: [5]},
+              {label: '伸缩与准入', indexes: [6]}]);
   const switchTo = async (pub, gen, modelConnection, memoryInstance) => {
     const reason = prompt('切换说明（可选）', gen ? `回退到 r${gen}` : '切换到新版本');
     if (reason === null) return;
