@@ -2,9 +2,28 @@
 
 集群版历史：[基础部署至 v46 迭代记录](集群版迭代记录-v1-v46.md)（版本口径、验收里程碑及未完成项）。
 
-## 当前发布（2026-11-30）
+- v58–v65 路线调整建议（2026-12-04）：[AgentKit 对标后的路线调整](AgentOne-路线调整与v62规划-20261204.md)（建议 v59 改为发布与状态治理、v60 组件生命周期、v61 模型出口与身份；v62 起 Workspace-lite、弹性、生态）。
+- Codex v48–v54 评审整改记录：[Codex 评审整改](Codex评审整改-v48-v54-20261202.md)（本地整改与候选 63 生产验证）。
+- v57 Tool Runtime 协议评审稿：[Tool Runtime 协议](v57-ToolRuntime协议-20261203.md)（会话、执行、文件、Browser、账本边界）。
+- v58 Tool Gateway 与文件交换：[第一增量与本地第二增量](v58-ToolGateway与文件交换-20261203.md)（预览候选 89 已验文件交换/产物回写；2026-12-04 本地新增内部 Dispatcher、`tool.invoke` 统一审计、版本级超时/TTL/资源/Browser allowlist、工具中心调用统计；未部署预览，旧一次性路由回归待跑）。
+- v57 Tool Session 控制面：[实施记录](v57-ToolSession控制面-20261203.md)（预览候选 86；Code/Browser 常驻运行时、Token 鉴权、文件 Manifest、invocation 幂等、CLOSING/Reconciler 已实现；Ledger job 化留 v58）。
+- v56 工具中心与版本绑定实施：[实施记录](v56-工具中心与版本绑定-20261203.md)（预览与生产候选 63）。
+- v55 服务准入与容量观测实施：[实施记录](v55-服务准入与容量观测-实施记录-20261203.md)（预览与生产候选 63；v55 默认开关关闭）。
+- 接手开发总结与 Codex 评审稿：[Claude 接手总结与 v55 规划](Claude接手总结与v55规划-20261202.md)。
+- v48–v54 本地系统评审：[Codex 开发成果评审与整改门槛](Codex评审-v48-v54-20261202.md)（14 项整改；含本地复现和验证边界，未重验生产）。
+- v55 开工规格：[服务准入与容量观测实施规格](v55-服务准入与容量观测-实施规格-20261202.md)（已实现并部署；设计约束与最终契约见实施记录）。
+- 阶段规划见 [服务弹性与工具运行时规划 v55–v61](v55-v61-服务弹性与工具运行时规划-20261202.md)：v55/v56 已实现并部署候选 63；v57 Tool Runtime/Tool Session 已在预览候选 86 实现 Code/Browser 常驻协议，候选 89 开始 v58 文件交换（Ledger job 化、CephFS 回写留 v58/v59）→ v58 统一 Tool Gateway 与文件交换 → v59 Workspace Mode → v60 分池与自动扩缩。
 
-正式已升级到 `v47-memory-pool-preview-20261130-20`（`sha256:65f1ee5f…`），发布记录、备份与回退见 [v47 正式发布](v47-正式发布-20261130.md)。上一正式版本为 `batch-a-v43-v46-release-20261128`。预览在 2026-11-29 切换为 `v47-memory-pool-preview-20261130-20`（`sha256:65f1ee5f72a46c00862eea27f115ac4c5e8c5027305bfd7214a0ff0522ae89cf`），包含预热池、PostgreSQL 连接复用、两轨 Memory 检索、近似冲突提示、Memory 代际指针、中途 checkpoint、安全点续跑与工具审批；池开关当前关闭。验收与未完成项见 [v47 预热池与两轨检索验收](Claude-v47-memory-pool-验收-2026-11-29.md)，续做计划见[续做交付计划](v43-v46-闭环交付计划.md)。发布范围、已验收结果和未交付限制见[发布记录](v43-v46-正式发布-2026-11-28.md)。下文旧版本描述保留为历史记录。
+## 当前发布（2026-12-03）
+
+- 生产为 v56 候选 63（`sha256:9f859e25…`），预览为 v58 候选 89（`sha256:100fb458…`）：预览新增 Code 常驻 Tool Runtime（短期 Token 鉴权、invocation 幂等、工作区文件 Manifest、取消、CLOSING 生命周期、Reconciler 孤儿回收、Tool Runtime NetworkPolicy；Browser 持久 Chromium 含 Cookie/LocalStorage 复用、截图/PDF/下载 Manifest）与 API 文件代理/人工 resolve；候选 89 起支持会话文件作为 Tool 输入、产物回写 S3/会话、Browser 截图/PDF/下载入会话，并记录托管工具审计；生产仍为 v56 候选 63（服务级原子准入、持久等待队列、并发限制、工具消费者预留、Tool Center 与版本化 Tool Version）及候选 55/51 的租户隔离、Loop 预设、外部 MCP、知识库 v2、镜像仓库等能力。v57 未发布生产。
+- v57/v58 预览验证：协议级（鉴权/去重/持久化/文件/路径/上限/清理）、Browser 持久运行时、父任务 fence、真实模型 `code_run`/`browser_open` 链路，以及会话文件输入/产物回写（CSV→summary.txt、Browser 截图入会话）通过；Codex 复审 5 项 P1（并发幂等、lease/fencing 与恢复、Browser 请求级 allowlist、上传符号链接、审批后重校验）已在候选 85 修复并复测；本地 250 passed、114 skipped，PostgreSQL 15/15 组（每组独立 `*_test` 库）通过。详见 [v57 实施记录](v57-ToolSession控制面-20261203.md)。
+- 生产 45 个旧合成账号已按实名 ID 清理，目标前缀剩余 0；`batch-a-*`、`b2b-web-*` 共 18 个未在授权清单内，保留。预览旧合成账号与 Loop 验收用户已清理，预览仅剩 `admin`。
+- 模型网络已修复：`ebn0001` 上误加的 `POSTROUTING -o vxlan.calico -j MASQUERADE` 会 SNAT Pod 源地址，导致 vLLM 策略丢弃；已备份并删除该规则，`ebn0001` 直连 vLLM 与应用冒烟 3/3 成功。规则持久化待观察。
+- Codex 评审整改（P1/P2）状态与生产状态见 [Codex 评审整改](Codex评审整改-2026-11-30.md)。
+- 下发版计划：v49 知识库 v2 → v50 Skill 包化 → v51 MCP 外部注册表 → v52 准生产治理包。
+
+资源归属与变更边界见 [资源归属与变更边界](资源归属与变更边界-20261202.md)：只操作 `agentone-*`；`gpustack-system`、`k8s-vms` 等不属于本项目。
 
 本目录是四节点 AgentOne 的产品、架构与交付入口。报告日期和“定稿/审核稿/已交付”含义必须区分；不要把阶段编号相同的旧单机 P1/P3 与本目录阶段混为一谈。
 

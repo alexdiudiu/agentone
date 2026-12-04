@@ -17,6 +17,8 @@
 
 ## 部署与数据边界
 
+- 资源归属：默认只操作 `agentone-*` 命名空间；`gpustack-system`、`gpustack-default`、`k8s-vms` 属于其他项目，不读取、不修改、不删除；`kube-system`、`ceph-csi`、`cube-system`、`kubevirt`、`cdi` 是共享依赖，只在明确授权的事故修复中操作。详见 `docs/cluster/资源归属与变更边界-20261202.md`。
+- 节点级网络/存储/运行时（Calico、iptables、containerd、Ceph OSD、系统盘）变更须逐项授权、先备份并记录回退；不把一次性事故修复当作后续常规权限。
 - 平台：`deploy/phase1/README.md`；网络：`deploy/phase3/`；Cube：`deploy/cluster/deploy-cube.sh`；CSI：`deploy/cluster/cephadm/apply-csi.sh`。
 - 不递归 apply `deploy/`，不使用历史 Rook 清单，不运行一次性磁盘准备脚本作为例行升级。
 - 不初始化/擦除 Ceph OSD、系统盘、本地数据盘；保持既定 Ceph 两副本和 min_size。
