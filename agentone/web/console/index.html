@@ -17,7 +17,7 @@
       <button class="btn primary" style="width:100%;justify-content:center" type="submit">登录</button>
       <div id="login-error" class="small" style="color:var(--danger);margin-top:8px"></div>
     </form>
-    <div class="notice" style="margin-top:16px">当前未启用组织/IAM、计费、多区域和工单。控制台只展示真实可用的资源与状态。</div>
+    <div class="notice" style="margin-top:16px">访问范围由当前账户授权决定。发布记录、用量与审计可在登录后查看。</div>
   </div>
 </section>
 
@@ -27,32 +27,31 @@
     <div class="workspace"><strong>默认项目</strong><span>单租户部署</span></div>
     <div class="navgroup">工作台</div>
     <nav>
-      <button class="navitem" data-route="overview"><span class="ico">▦</span><span class="label">概览</span></button>
-      <button class="navitem" data-route="agents"><span class="ico">◈</span><span class="label">智能体</span></button>
-      <button class="navitem" data-route="services"><span class="ico">◫</span><span class="label">智能体服务</span></button>
-      <button class="navitem" data-route="sessions"><span class="ico">◌</span><span class="label">会话与执行</span></button>
+      <button class="navitem" data-route="overview"><span class="label">概览</span></button>
+      <button class="navitem" data-route="agents"><span class="label">智能体</span></button>
+      <button class="navitem" data-route="services"><span class="label">智能体服务</span></button>
+      <button class="navitem" data-route="sessions"><span class="label">会话与执行</span></button>
     </nav>
-    <div class="navgroup">能力</div>
+    <div class="navgroup">组件与资源</div>
     <nav>
-      <button class="navitem" data-route="skills"><span class="ico">✧</span><span class="label">技能</span></button>
-      <button class="navitem" data-route="tools"><span class="ico">⚒</span><span class="label">工具中心</span></button>
-      <button class="navitem" data-route="knowledge"><span class="ico">▩</span><span class="label">知识库</span></button>
-      <button class="navitem" data-route="mcp"><span class="ico">⌗</span><span class="label">MCP</span></button>
-      <button class="navitem" data-route="images"><span class="ico">▣</span><span class="label">镜像仓库</span></button>
-      <button class="navitem" data-route="capabilities"><span class="ico">✦</span><span class="label">知识与工具</span></button>
+      <button class="navitem" data-route="skills"><span class="label">技能</span></button>
+      <button class="navitem" data-route="tools"><span class="label">工具中心</span></button>
+      <button class="navitem" data-route="knowledge"><span class="label">知识库</span></button>
+      <button class="navitem" data-route="mcp"><span class="label">MCP</span></button>
+      <button class="navitem" data-route="images"><span class="label">镜像仓库</span></button>
     </nav>
     <div class="navgroup">治理与接入</div>
     <nav>
-      <button class="navitem" data-route="models" aria-label="模型网关"><span class="ico">◇</span><span class="label">模型网关</span></button>
-      <button class="navitem" data-route="memory" aria-label="记忆"><span class="ico">▧</span><span class="label">记忆</span></button>
-      <button class="navitem" data-route="apps"><span class="ico">▤</span><span class="label">客户接入</span></button>
-      <button class="navitem" data-route="usage"><span class="ico">▥</span><span class="label">用量与审计</span></button>
-      <button class="navitem" data-route="apidocs"><span class="ico">⌁</span><span class="label">API 文档</span></button>
+      <button class="navitem" data-route="models" aria-label="模型网关"><span class="label">模型网关</span></button>
+      <button class="navitem" data-route="memory" aria-label="记忆"><span class="label">记忆</span></button>
+      <button class="navitem" data-route="apps"><span class="label">客户接入</span></button>
+      <button class="navitem" data-route="usage"><span class="label">用量与审计</span></button>
+      <button class="navitem" data-route="apidocs"><span class="label">API 文档</span></button>
     </nav>
     <div class="navgroup" id="admin-group">管理</div>
-    <nav id="admin-nav"><button class="navitem" data-route="admin"><span class="ico">⌘</span><span class="label">管理控制台</span></button></nav>
+    <nav id="admin-nav"><button class="navitem" data-route="admin"><span class="label">管理控制台</span></button></nav>
     <div class="sidefoot">
-      <div class="small" style="color:#98a2b3">AgentOne 智能体平台 · 控制台</div>
+      <div class="small" style="color:var(--muted)">AgentOne 智能体平台 · 控制台</div>
       <div class="user"><div class="avatar" id="user-avatar">A</div><div><b id="who">-</b><span id="role">-</span></div></div>
       <button class="btn small" id="logout">退出登录</button>
     </div>

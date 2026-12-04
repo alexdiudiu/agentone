@@ -79,7 +79,16 @@ function activeRoute() {
           tab: new URLSearchParams(query || '').get('tab') || ''};
 }
 function setCrumb(text) { $('#crumb').textContent = text; }
-function setNav(route) { $$('.navitem').forEach(b => b.classList.toggle('active', b.dataset.route === (route === 'app-experience' ? 'apps' : route))); }
+function setNav(route) {
+  $$('.navitem').forEach(b => {
+    const active = b.dataset.route === (route === 'app-experience' ? 'apps' : route);
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+    b.setAttribute('aria-label', b.querySelector('.label')?.textContent || b.textContent.trim());
+    b.title = b.getAttribute('aria-label');
+  });
+}
 
 function attachTableTools(root = view) {
   root.querySelectorAll('table.table').forEach(table => {
@@ -93,6 +102,7 @@ function attachTableTools(root = view) {
     const input = document.createElement('input');
     input.className = 'input';
     input.placeholder = '筛选当前列表…';
+    input.setAttribute('aria-label', '筛选当前列表');
     const info = document.createElement('span');
     info.className = 'small muted';
     const prev = document.createElement('button');
@@ -111,7 +121,7 @@ function attachTableTools(root = view) {
     const apply = () => {
       const needle = query.toLowerCase();
       const filtered = rows.filter(row => !needle ||
-        row.innerText.toLowerCase().includes(needle));
+        row.textContent.toLowerCase().includes(needle));
       const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
       page = Math.min(page, pages);
       rows.forEach(row => { row.style.display = 'none'; });
@@ -203,18 +213,28 @@ function detailTabs(groups) {
   const panels = document.createElement('div');
   panels.className = 'detail-panels';
   const buttons = [];
-  const show = (index) => {
+  const show = (index, persist = false) => {
     buttons.forEach((button, i) => {
       button.classList.toggle('active', i === index);
       button.setAttribute('aria-selected', i === index ? 'true' : 'false');
       button.tabIndex = i === index ? 0 : -1;
     });
     [...panels.children].forEach((panel, i) => { panel.hidden = i !== index; });
+    if (persist) {
+      const url = new URL(location.href);
+      const [path, query] = url.hash.split('?');
+      const params = new URLSearchParams(query || '');
+      params.set('tab', groups[index].label);
+      url.hash = path + '?' + params.toString();
+      history.replaceState(null, '', url);
+    }
   };
   groups.forEach((group, index) => {
     const panel = document.createElement('section');
     panel.className = 'detail-panel';
     panel.setAttribute('role', 'tabpanel');
+    panel.id = `detail-panel-${index}`;
+    panel.setAttribute('aria-labelledby', `detail-tab-${index}`);
     (group.indexes || []).forEach(i => { if (nodes[i]) panel.append(nodes[i]); });
     panels.append(panel);
     const button = document.createElement('button');
@@ -222,21 +242,34 @@ function detailTabs(groups) {
     button.className = 'tab';
     button.textContent = group.label;
     button.setAttribute('role', 'tab');
+    button.id = `detail-tab-${index}`;
+    button.setAttribute('aria-controls', panel.id);
     button.setAttribute('aria-selected', index === 0 ? 'true' : 'false');
     button.tabIndex = index === 0 ? 0 : -1;
-    button.onclick = () => show(index);
+    button.onclick = () => show(index, true);
+    button.onkeydown = e => {
+      const next = e.key === 'ArrowRight' ? (index + 1) % groups.length
+        : e.key === 'ArrowLeft' ? (index + groups.length - 1) % groups.length
+        : e.key === 'Home' ? 0 : e.key === 'End' ? groups.length - 1 : null;
+      if (next === null) return;
+      e.preventDefault();
+      show(next, true);
+      buttons[next].focus();
+    };
     bar.append(button);
     buttons.push(button);
   });
   head.after(bar);
   bar.after(panels);
-  show(0);
+  const selected = groups.findIndex(group => group.label === activeRoute().tab);
+  show(selected < 0 ? 0 : selected);
 }
 function empty(text) { return `<div class="empty">${esc(text)}</div>`; }
 function statusBadge(s) {
   const ok = ['ACTIVE','ONLINE','SUCCEEDED','RUNNING','APPROVED','PASSED','READY'].includes(s);
   const warn = ['DEBUG','QUEUED','RECOVERING','PENDING'].includes(s);
-  const cls = ok ? 'ok' : warn ? 'warn' : 'gray';
+  const failed = ['FAILED','ERROR','REJECTED'].includes(s);
+  const cls = failed ? 'danger' : ok ? 'ok' : warn ? 'warn' : 'gray';
   return `<span class="badge ${cls}">${esc(s || '-')}</span>`;
 }
 function runtimeLabel(k) { return ({container:'Container', cube:'microVM', vm:'VM'}[k] || k || '-'); }
@@ -707,14 +740,17 @@ async function renderService(id) {
   const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp] = await Promise.all([
     get('/api/deployments/' + id), get('/api/deployments/' + id + '/revisions'),
     get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
-    get('/api/deployments/' + id + '/admission').catch(() => ({policy: {enabled: false, revision: 0}, metrics: null})),
-    get('/api/deployments/' + id + '/releases').catch(() => ({items: []}))
+    get('/api/deployments/' + id + '/admission').catch(() => ({unavailable: true, policy: {}, metrics: null})),
+    get('/api/deployments/' + id + '/releases').catch(() => ({items: [], unavailable: true}))
   ]);
   const releases = releasesResp.items || [];
+  const admissionUnavailable = admission.unavailable || !admission.policy;
+  if (!admission.policy) admission.policy = {};
   const agent = await get('/api/agents/' + d.agent_id);
   const allVersions = await get('/api/agents/' + d.agent_id + '/versions').catch(() => ({items: []}));
   const activeVersion = (allVersions.items || []).find(v => v.id === d.active_version_id);
   const revs = revisions.items || [];
+  const previousRevision = revs.filter(r => r.generation < d.generation).sort((a,b) => b.generation - a.generation)[0];
   const bound = [];
   await Promise.all((apps.items || []).map(async app => {
     const list = await get(`/api/applications/${app.id}/deployments`).catch(() => ({items: []}));
@@ -728,25 +764,26 @@ async function renderService(id) {
     `<div class="stats"><div class="stat"><span>当前修订</span><b>r${d.generation}</b><small>绑定 v${current?.version_seq || '?'}</small></div>
       <div class="stat"><span>调用入口</span><b class="small" style="font-size:13px;word-break:break-all">/v1/endpoints/${id}</b><small>稳定路径</small></div>
       <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
-      <div class="stat"><span>运行实例</span><b>0</b><small>当前无执行 · 空闲不等于故障</small></div></div>
+      <div class="stat"><span>运行实例</span><b>—</b><small>实例状态尚未接入，不能据此判断空闲</small></div></div>
      <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
      <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(activeVersion?.runtime_kind || d.runtime_kind || 'container'))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
-     <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">回退</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
+     <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">${r.id === previousRevision?.id ? '回退上一版' : '发布此版本'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
 X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => esc(a.name)).join('、') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
-     <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.reason || t.error || '-')}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
+     <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
      <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div></div>
      <div class="card" style="margin-top:16px"><h2>伸缩与准入</h2>
+       ${admissionUnavailable ? '<div class="notice warn" role="alert">准入策略读取失败，当前状态未知，暂不可编辑。请刷新重试。</div>' : ''}
        <p class="small muted">只限制在途轮次和等待队列；不启用自动扩缩。策略默认关闭，关闭时保持原有行为。</p>
-       <div class="formgrid">
+       <fieldset class="formgrid" ${admissionUnavailable ? 'disabled' : ''}>
          <div class="field"><label>启用准入</label><select class="select" id="adm-enabled"><option value="false" ${admission.policy.enabled?'':'selected'}>关闭</option><option value="true" ${admission.policy.enabled?'selected':''}>启用</option></select></div>
          <div class="field"><label>服务在途上限</label><input class="input" id="adm-max" type="number" min="1" max="10000" value="${esc(admission.policy.max_inflight ?? 4)}"></div>
          <div class="field"><label>每最终用户在途上限</label><input class="input" id="adm-user" type="number" min="1" max="10000" value="${esc(admission.policy.max_inflight_per_end_user ?? 1)}"></div>
          <div class="field"><label>等待队列上限</label><input class="input" id="adm-queue" type="number" min="0" max="100000" value="${esc(admission.policy.queue_limit ?? 16)}"></div>
          <div class="field"><label>等待超时（秒）</label><input class="input" id="adm-timeout" type="number" min="1" max="86400" value="${esc(admission.policy.queue_timeout_seconds ?? 120)}"></div>
          <div class="field"><label>&nbsp;</label><button class="btn primary" id="adm-save">保存策略（r${esc(admission.policy.revision ?? 0)}）</button></div>
-       </div>
+       </fieldset>
        <div class="small muted" style="margin-top:8px">平台租户上限：${esc(admission.policy.tenant_max_inflight ?? 64)} 在途；策略关闭或未配置时不拦截。平台全局开关关闭时策略不生效。</div>
        ${admission.metrics ? `<div class="divider"></div><div class="stats" style="margin:10px 0">
          <div class="stat"><span>已准入</span><b>${admission.metrics.counts.admitted}</b><small>占服务在途</small></div>
@@ -779,15 +816,29 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
               {label: '运行实例', indexes: [5]},
               {label: '伸缩与准入', indexes: [6]}]);
   const switchTo = async (pub, gen, modelConnection, memoryInstance) => {
-    const reason = prompt('切换说明（可选）', gen ? `回退到 r${gen}` : '切换到新版本');
+    const reason = prompt('切换说明（可选）', gen ? `发布历史修订 r${gen}` : '切换到新版本');
     if (reason === null) return;
     try { await post(`/api/deployments/${id}`, {action: 'switch', publication_id: pub, reason, model_connection_id: modelConnection, memory_instance_id: memoryInstance}); toast('服务修订已写入'); nav('services', id); }
     catch (e) { toast(e.message); }
   };
-  $$('[data-rollback]').forEach(b => { b.disabled = d.state !== 'ACTIVE'; if (b.disabled) b.title = '请先恢复服务'; });
+  $$('[data-rollback]').forEach(b => {
+    const needsRollbackApi = Number(b.dataset.gen) === previousRevision?.generation;
+    b.disabled = d.state !== 'ACTIVE' || (needsRollbackApi && releasesResp.unavailable);
+    if (d.state !== 'ACTIVE') b.title = '请先恢复服务';
+    else if (b.disabled) b.title = '发布工单服务不可用，暂不能执行严格回退';
+  });
   $$('[data-rollback]').forEach(b => b.onclick = () => {
     const revision = revs.find(r => r.generation === Number(b.dataset.gen));
-    if (revision) switchTo(revision.publication_id, revision.generation, revision.model_connection_id ?? null, revision.memory_instance_id ?? null);
+    if (!revision) return;
+    if (revision.id !== previousRevision?.id) {
+      switchTo(revision.publication_id, revision.generation, revision.model_connection_id ?? null, revision.memory_instance_id ?? null);
+      return;
+    }
+    const reason = prompt('回退说明（可选）：恢复上一修订的版本、模型和 Memory 绑定；不恢复组件数据。', `回退到 r${revision.generation}`);
+    if (reason === null) return;
+    post(`/api/deployments/${id}/rollback`, {reason})
+      .then(() => { toast('回退修订已写入'); nav('services', id); })
+      .catch(e => toast(e.message));
   });
   $('#switch').onclick = () => {
     const pubs = (publications.items || []).filter(p => p.state === 'ONLINE');
