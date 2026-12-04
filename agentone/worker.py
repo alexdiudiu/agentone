@@ -1126,6 +1126,10 @@ def _maintain_derived_state(ledger):
     last_storage_audit = 0
     while True:
         try:
+            ProductStore(ledger).recover_stale_releases()
+        except Exception:
+            log.exception("release ticket maintenance failed")
+        try:
             memory_index.expire_facts(ledger)
             memory_index.reconcile_pending(ledger)
         except Exception:

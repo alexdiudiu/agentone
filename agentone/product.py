@@ -124,6 +124,9 @@ CREATE TABLE IF NOT EXISTS release_tickets (
 );
 CREATE INDEX IF NOT EXISTS release_tickets_deployment
   ON release_tickets(deployment_id, created_at DESC);
+ALTER TABLE release_tickets ADD COLUMN IF NOT EXISTS recovery_protocol INT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS release_tickets_running
+  ON release_tickets(tenant_id, created_at) WHERE state='RUNNING';
 CREATE TABLE IF NOT EXISTS customer_applications (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -950,7 +953,8 @@ class ProductStore:
 
     def switch_deployment(self, owner, deployment_id, publication_id,
                           actor_id=None, reason='', revision_action='SWITCH', *,
-                          model_connection_id=_UNSET, memory_instance_id=_UNSET):
+                          model_connection_id=_UNSET, memory_instance_id=_UNSET,
+                          expected_generation=None, _release_ticket_id=None):
         if revision_action not in ('SWITCH', 'ROLLBACK'):
             raise ProductError('invalid revision action')
         with self.ledger._tx() as con:
@@ -968,6 +972,19 @@ class ProductStore:
             if not rows:
                 raise ProductError('online publication not found for this deployment')
             generation, vid, _agent = rows[0]
+            if expected_generation is not None and int(generation) != expected_generation:
+                raise ProductError('deployment changed; refresh before releasing')
+            if _release_ticket_id is not None:
+                ticket = con.run(
+                    """SELECT state FROM release_tickets
+                       WHERE id=:i AND owner_id=:o AND tenant_id=:t
+                         AND deployment_id=:d AND publication_id=:p
+                         AND target_version_id=:v AND recovery_protocol=1
+                       FOR UPDATE""",
+                    i=_release_ticket_id, o=owner, t=config.TENANT_ID,
+                    d=deployment_id, p=publication_id, v=vid)
+                if not ticket or ticket[0][0] != 'RUNNING':
+                    raise ProductError('release ticket is no longer running')
             require_active(con, owner, 'agents', _agent)
             previous = con.run(
                 """SELECT id,model_connection_id,memory_instance_id FROM agent_service_revisions
@@ -996,6 +1013,12 @@ class ProductStore:
                        generation=:g, updated_at=now()
                     WHERE id=:d AND owner_id=:o""",
                 p=publication_id, v=vid, g=next_gen, d=deployment_id, o=owner)
+            if _release_ticket_id is not None:
+                # This commits with the revision and active-version switch.
+                con.run(
+                    """UPDATE release_tickets SET state='SUCCEEDED',revision_id=:r,
+                           finished_at=now(),error=NULL WHERE id=:i""",
+                    i=_release_ticket_id, r=rid)
             return {'version_id': vid, 'revision_id': rid, 'generation': next_gen,
                     'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
 
@@ -1011,7 +1034,7 @@ class ProductStore:
                 'revision_generation': r[15]}
 
     def release(self, owner, deployment_id, publication_id, actor_id=None,
-                reason='', action='RELEASE', **binding):
+                reason='', action='RELEASE', expected_generation=None, **binding):
         """Create a release ticket, then switch the service revision.
 
         The ticket is committed first so a rejected release still leaves an
@@ -1029,6 +1052,9 @@ class ProductStore:
                 d=deployment_id, o=owner, t=config.TENANT_ID)
             if not rows:
                 raise ProductError('deployment not found or not active')
+            generation = int(rows[0][0])
+            if expected_generation is not None and generation != expected_generation:
+                raise ProductError('deployment changed; refresh before releasing')
             target = con.run(
                 """SELECT p.version_id FROM agent_publications p
                      JOIN agent_deployments d ON d.agent_id=p.agent_id
@@ -1046,8 +1072,8 @@ class ProductStore:
                 """INSERT INTO release_tickets(
                        id,tenant_id,owner_id,deployment_id,publication_id,
                        target_version_id,previous_revision_id,action,state,
-                       traffic_percent,reason,actor_user_id)
-                   VALUES(:i,:t,:o,:d,:p,:v,:prev,:a,'RUNNING',100,:r,:actor)""",
+                       traffic_percent,reason,actor_user_id,recovery_protocol)
+                   VALUES(:i,:t,:o,:d,:p,:v,:prev,:a,'RUNNING',100,:r,:actor,1)""",
                 i=ticket_id, t=config.TENANT_ID, o=owner, d=deployment_id,
                 p=publication_id, v=target[0][0],
                 prev=previous[0][0] if previous else None,
@@ -1057,6 +1083,8 @@ class ProductStore:
                 owner, deployment_id, publication_id, actor_id=actor_id,
                 reason=reason,
                 revision_action='ROLLBACK' if action == 'ROLLBACK' else 'SWITCH',
+                expected_generation=generation,
+                _release_ticket_id=ticket_id,
                 **binding)
         except Exception as exc:
             with self.ledger._tx() as con:
@@ -1066,15 +1094,56 @@ class ProductStore:
                         WHERE id=:i AND state='RUNNING'""",
                     e=str(exc)[:500], i=ticket_id)
             raise
-        with self.ledger._tx() as con:
-            con.run(
-                """UPDATE release_tickets SET state='SUCCEEDED',
-                       revision_id=:r,finished_at=now()
-                    WHERE id=:i""",
-                r=result['revision_id'], i=ticket_id)
         result.update({'release_id': ticket_id, 'action': action,
                        'state': 'SUCCEEDED'})
         return result
+
+    def recover_stale_releases(self, timeout_seconds=600, limit=100):
+        """Observe stale tickets; never replay a release or change its revision.
+
+        Protocol 1 commits the switch and success together, so a locked RUNNING
+        row proves no committed switch. Legacy tickets lack that guarantee.
+        """
+        timeout_seconds = max(1, int(timeout_seconds))
+        with self.ledger._tx() as con:
+            candidates = con.run(
+                """SELECT id,owner_id,deployment_id FROM release_tickets
+                   WHERE tenant_id=:t AND state='RUNNING'
+                     AND created_at < now() - :age * interval '1 second'
+                   ORDER BY created_at,id LIMIT :l""",
+                t=config.TENANT_ID, age=timeout_seconds,
+                l=max(1, min(500, int(limit))))
+        counts = {'FAILED': 0, 'UNKNOWN': 0}
+        for ticket_id, owner, deployment_id in candidates:
+            try:
+                with self.ledger._tx() as con:
+                    con.run("SET LOCAL lock_timeout='2s'")
+                    # Match release lock order; a live switch must finish first.
+                    lock_owner(con, owner)
+                    con.run("""SELECT id FROM agent_deployments
+                               WHERE id=:d AND owner_id=:o AND tenant_id=:t FOR UPDATE""",
+                            d=deployment_id, o=owner, t=config.TENANT_ID)
+                    rows = con.run(
+                        """SELECT recovery_protocol,revision_id FROM release_tickets
+                           WHERE id=:i AND tenant_id=:t AND state='RUNNING'
+                             AND created_at < now() - :age * interval '1 second'
+                           FOR UPDATE""",
+                        i=ticket_id, t=config.TENANT_ID, age=timeout_seconds)
+                    if not rows:
+                        continue
+                    protocol, revision_id = rows[0]
+                    state = 'FAILED' if protocol == 1 and revision_id is None else 'UNKNOWN'
+                    error = ('release interrupted before atomic switch; no change applied'
+                             if state == 'FAILED' else
+                             'legacy release outcome unknown; inspect revision history before retrying')
+                    con.run(
+                        """UPDATE release_tickets SET state=:s,error=:e,finished_at=now()
+                           WHERE id=:i AND state='RUNNING'""",
+                        s=state, e=error, i=ticket_id)
+                counts[state] += 1
+            except Exception:
+                log.exception('release recovery deferred for %s', ticket_id)
+        return counts
 
     def rollback(self, owner, deployment_id, actor_id=None, reason=''):
         """Release the revision before the current one as a new revision."""
@@ -1083,7 +1152,8 @@ class ProductStore:
             raise ProductError('deployment not found or not active')
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT r.publication_id,r.generation
+                """SELECT r.publication_id,r.generation,
+                          r.model_connection_id,r.memory_instance_id
                      FROM agent_service_revisions r
                     WHERE r.deployment_id=:d AND r.owner_id=:o
                       AND r.generation < :g
@@ -1094,7 +1164,10 @@ class ProductStore:
         return self.release(owner, deployment_id, rows[0][0],
                             actor_id=actor_id,
                             reason=reason or ('回退到 r%d' % int(rows[0][1])),
-                            action='ROLLBACK')
+                            action='ROLLBACK',
+                            expected_generation=int(deployment['generation']),
+                            model_connection_id=rows[0][2],
+                            memory_instance_id=rows[0][3])
 
     def list_releases(self, owner, deployment_id, limit=100):
         if not self.get_deployment(owner, deployment_id):

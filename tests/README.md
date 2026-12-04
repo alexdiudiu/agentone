@@ -94,3 +94,12 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 
 - `warm_pool_preview_accept.py` 显式在启用容量 1 的预览 API Pod 运行，使用两个合成 owner 验证并发命中/冷回落、guest 私有标记隔离、一次性领取和释放。
 - `warm_pool_recovery_preview_accept.py capture|verify --receipt <path>` 记录空闲实例并验证控制器重启或关闭开关后的账本释放和实际消失；中间运维动作由部署流程执行，脚本不改账本终态或直接删除资源。
+
+## v59 回退与控制台整理
+
+- `test_release_tickets_pg.py` 的本地部分验证历史模型/Memory 引用（含 NULL）传递与过期 generation 拒绝；随 local 组运行。PostgreSQL 部分随 postgres 组运行，增加完整绑定恢复、介入发布和过期回退快照检查。
+- `resource_lifecycle_ui_accept.cjs` 使用全部拦截的本地模拟 API，增加云平台样式、详情 Tab 刷新恢复、严格回退/历史发布、读取失败与窄屏弹窗边界检查。当前截图输出到 `output/playwright/console-cloud-20261204/`，不是现场部署证据。
+
+2026-12-04 用户调整：后续控制台仅聚焦桌面宽屏，`resource_lifecycle_ui_accept.cjs` 不再执行窄屏专项步骤；旧窄屏记录保留为历史证据。
+
+v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后响应丢失、完成写入失败整笔回滚、旧协议 UNKNOWN、迟到执行 fencing 和真实 owner 锁竞争。2026-12-04 独立 `agentone_v59_release_test` 运行本组及修订/Batch A 产品共 36 项全部通过；未对业务库运行测试。
