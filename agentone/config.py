@@ -33,6 +33,10 @@ MAX_OUTPUT_BYTES = _int("AGENTONE_MAX_OUTPUT_BYTES", 65536)
 WORKER_ID = os.environ.get("AGENTONE_WORKER_ID") or socket.gethostname()
 ADMIN_USER = os.environ.get("AGENTONE_ADMIN_USER", "admin")
 ADMIN_TOKEN = os.environ.get("AGENTONE_ADMIN_TOKEN", "")
+# Tenant is the deployment/organization boundary; owner stays the user who
+# owns a resource. Single-tenant deployments use the default tenant and the
+# value is safe to change before a multi-tenant rollout adds membership tables.
+TENANT_ID = os.environ.get("AGENTONE_TENANT_ID", "default")
 # Workload credentials: HMAC key for per-task data API tokens.  Falls back to
 # the admin token so the API and worker share a secret without extra wiring.
 WORKLOAD_KEY = os.environ.get("AGENTONE_WORKLOAD_KEY") or ADMIN_TOKEN
@@ -109,6 +113,7 @@ AGENT_IMAGE = os.environ.get("AGENTONE_AGENT_IMAGE", "agentone/phase1:p3-hardeni
 MODEL_BASE_URL = os.environ.get("AGENTONE_MODEL_BASE_URL", "")
 MODEL_NAME = os.environ.get("AGENTONE_MODEL_NAME", "")
 MODEL_KEY = os.environ.get("AGENTONE_MODEL_KEY", "")
+MODEL_PROVIDER = os.environ.get("AGENTONE_MODEL_PROVIDER", "anthropic")
 # Envelope key for saved model API keys.
 MODEL_KEK = os.environ.get("AGENTONE_MODEL_KEK", "")
 MODEL_LOCAL_ORIGIN = "http://agentone-vllm.agentone-ai.svc.cluster.local:8000"
@@ -124,6 +129,22 @@ DATA_API_URL_MICROVM = os.environ.get(
 # Batch B WP3: only explicitly allowlisted BYO image repositories (the version
 # still stores and executes an immutable sha256 digest).
 IMAGE_TOKEN_KEY = os.environ.get("AGENTONE_IMAGE_TOKEN_KEY", "")
+# Catalog-approved BYO images need a verified node pull path (registry CA
+# trust + pull credential). Until that is enabled, only the static
+# allowlist may be deployed.
+IMAGE_CATALOG_DEPLOY = os.environ.get(
+    "AGENTONE_IMAGE_CATALOG_DEPLOY", "").strip().lower() in ("1", "true", "yes")
+# Node pull path for catalog images: registry host, the dockerconfigjson
+# Secret referenced by runtime Pods (tenant puller), and the CA the nodes
+# trust via containerd hosts.toml.
+REGISTRY_HOST = os.environ.get("AGENTONE_REGISTRY_HOST", "172.16.3.14:30500")
+REGISTRY_PULL_SECRET = os.environ.get("AGENTONE_REGISTRY_PULL_SECRET", "")
+MCP_EXTERNAL_ENABLED = os.environ.get(
+    "AGENTONE_MCP_EXTERNAL_ENABLED", "").strip().lower() in ("1", "true", "yes")
+MCP_EGRESS_ALLOW = tuple(
+    item.strip() for item in os.environ.get(
+        "AGENTONE_MCP_EGRESS_ALLOW", "").split(",") if item.strip())
+MCP_TIMEOUT_SECONDS = max(3, min(60, _int("AGENTONE_MCP_TIMEOUT_SECONDS", 15)))
 APPROVAL_TIMEOUT_SECONDS = max(30, min(600, _int("AGENTONE_APPROVAL_TIMEOUT_SECONDS", 220)))
 APPROVAL_TTL_SECONDS = max(60, min(3600, _int("AGENTONE_APPROVAL_TTL_SECONDS", 600)))
 APPROVAL_WEBHOOK = os.environ.get("AGENTONE_APPROVAL_WEBHOOK", "")
@@ -151,12 +172,21 @@ CODE_TOOL_IMAGE = os.environ.get(
     "AGENTONE_CODE_TOOL_IMAGE", "docker.io/agentone/code-tool:wp3-v1")
 CODE_TOOL_TIMEOUT_SECONDS = _int("AGENTONE_CODE_TOOL_TIMEOUT_SECONDS", 60)
 CODE_TOOL_MAX_BYTES = _int("AGENTONE_CODE_TOOL_MAX_BYTES", 20000)
+CODE_TOOL_MAX_FILE_BYTES = _int(
+    "AGENTONE_CODE_TOOL_MAX_FILE_BYTES", 8 * 1024 * 1024)
+# Short-lived runtime credential; 0 disables expiry (not recommended).
+TOOL_TOKEN_TTL_SECONDS = _int("AGENTONE_TOOL_TOKEN_TTL_SECONDS", 6 * 3600)
+CODE_TOOL_MAX_FILES = _int("AGENTONE_CODE_TOOL_MAX_FILES", 32)
 
 # Batch B WP3: fixed Chromium image and a server-side target allowlist.  The
 # image is pre-imported (imagePullPolicy=Never via the runtime adapter); only
 # http/https on 80/443 with an allowlisted host is accepted.
 BROWSER_TOOL_IMAGE = os.environ.get(
     "AGENTONE_BROWSER_TOOL_IMAGE", "docker.io/agentone/browser-tool:wp3-v2")
+# Resident Browser Tool Runtime image (Playwright package + preinstalled
+# Chromium bundle).  The one-shot image is kept for fallback.
+BROWSER_RUNTIME_IMAGE = os.environ.get(
+    "AGENTONE_BROWSER_RUNTIME_IMAGE", "docker.io/agentone/browser-tool:wp3-v3")
 BROWSER_TOOL_TIMEOUT_SECONDS = _int("AGENTONE_BROWSER_TOOL_TIMEOUT_SECONDS", 45)
 BROWSER_MAX_DOWNLOAD_BYTES = _int("AGENTONE_BROWSER_MAX_DOWNLOAD_BYTES", 5 * 1024 * 1024)
 BROWSER_MAX_TEXT_BYTES = _int("AGENTONE_BROWSER_MAX_TEXT_BYTES", 8000)
@@ -174,3 +204,13 @@ BROWSER_NO_PROXY = tuple(
 CUBE_WARM_POOL_TARGET = max(0, min(2, _int("AGENTONE_CUBE_WARM_POOL_TARGET", 0)))
 CUBE_WARM_POOL_TTL = max(30, min(180, _int("AGENTONE_CUBE_WARM_POOL_TTL", 120)))
 CUBE_POOL_TEMPLATE_FINGERPRINT = os.environ.get("AGENTONE_CUBE_POOL_TEMPLATE_FINGERPRINT", "")
+
+# v55: service admission is opt-in. When disabled, the legacy create/enqueue
+# path is unchanged. Tenant and tool-consumer limits are platform capacity
+# guards, not per-service policy.
+SERVICE_ADMISSION = os.environ.get(
+    "AGENTONE_SERVICE_ADMISSION", "").lower() in ("1", "true", "yes", "on")
+ADMISSION_TENANT_MAX_INFLIGHT = max(1, _int("AGENTONE_ADMISSION_TENANT_MAX_INFLIGHT", 64))
+ADMISSION_POLL_SECONDS = max(1, min(30, _int("AGENTONE_ADMISSION_POLL_SECONDS", 2)))
+TOOL_CONSUMER_ENABLED = os.environ.get(
+    "AGENTONE_TOOL_CONSUMER", "true").lower() in ("1", "true", "yes", "on")

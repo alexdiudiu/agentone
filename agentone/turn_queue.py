@@ -26,9 +26,6 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
     version = product.get_version(owner, session["version_id"])
     if not version:
         raise ProductError("session version missing")
-    if not product.check_quota(owner, "turns_per_session",
-                               session_id=session["id"]):
-        raise ProductError("turn quota exceeded")
     byo_image = version.get("mode") == "byo_image"
     payload = {
         "kind": "byo_image_turn" if byo_image else "agent_turn",

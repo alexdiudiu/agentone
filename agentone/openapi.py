@@ -1,0 +1,71 @@
+"""Hand-maintained OpenAPI 3 description of the public control-plane API."""
+
+
+def _op(summary, method="get", tag="core", body=True, scope=None):
+    operation = {"summary": summary, "tags": [tag],
+                 "security": [{"BearerAuth": []}]}
+    if body and method in ("post", "put", "patch"):
+        operation["requestBody"] = {
+            "content": {"application/json": {"schema": {"type": "object"}}}}
+    if scope:
+        operation["description"] = scope
+    return operation
+
+
+def spec():
+    paths = {}
+
+    def add(path, method, summary, tag="core", scope=None, body=True):
+        paths.setdefault(path, {})[method] = _op(
+            summary, method, tag, body, scope)
+
+    add("/api/agents", "get", "列出智能体", "agents", body=False)
+    add("/api/agents", "post", "创建智能体", "agents")
+    add("/api/agents/{id}/draft", "get", "读取草稿", "agents", body=False)
+    add("/api/agents/{id}/draft", "post", "保存草稿（模式/指令/能力绑定）", "agents")
+    add("/api/agents/{id}/versions", "post", "创建不可变版本", "agents")
+    add("/api/agents/{id}/publications", "post", "发布版本", "agents")
+    add("/api/agents/{id}/deployments", "post", "创建智能体服务", "services")
+    add("/api/deployments/{id}/sessions", "post", "创建会话", "sessions")
+    add("/api/sessions/{id}/turns", "post", "提交一轮", "sessions")
+    add("/api/turns/{id}", "get", "查询轮次状态/回复", "sessions", body=False)
+    add("/api/turns/{id}/cancel", "post", "取消轮次", "sessions")
+    add("/api/turns/{id}/resume", "post", "从安全点续跑", "sessions")
+    add("/api/approvals", "get", "列出工具审批", "approvals", body=False)
+    add("/api/approvals/{id}/decide", "post", "批准或拒绝", "approvals")
+    add("/api/knowledge/bases", "get", "列出知识库", "knowledge", body=False)
+    add("/api/knowledge/bases", "post", "创建知识库", "knowledge")
+    add("/api/knowledge/bases/{id}/documents", "post",
+        "上传文档（base64，PDF/DOCX/MD/HTML/TXT）", "knowledge")
+    add("/api/knowledge/{id}/chunks", "get", "分块预览", "knowledge", body=False)
+    add("/api/knowledge/search", "post", "检索调试", "knowledge")
+    add("/api/skills/package", "post", "创建技能包", "skills")
+    add("/api/skills/{id}/versions/package", "post", "发布技能新版本", "skills")
+    add("/api/skills/{id}/versions/{vid}/export", "get", "导出技能 ZIP",
+        "skills", body=False)
+    add("/api/images/repositories", "get", "列出镜像仓库", "images", body=False)
+    add("/api/images/repositories", "post", "创建镜像仓库", "images")
+    add("/api/images/deployable", "get", "可部署镜像版本", "images", body=False)
+    add("/api/mcp/servers", "get", "列出外部 MCP 服务", "mcp", body=False)
+    add("/api/mcp/servers", "post", "注册外部 MCP 服务", "mcp")
+    add("/api/mcp/servers/{id}/refresh", "post", "刷新工具目录", "mcp")
+    add("/api/quotas", "get", "读取配额", "governance", body=False)
+    add("/api/quotas", "post", "修改配额", "governance")
+    add("/api/notifications", "get", "列出通知渠道", "governance", body=False)
+    add("/api/notifications", "post", "创建通知渠道", "governance")
+    add("/api/ops/overview", "get", "运行观测", "governance", body=False)
+    add("/api/usage", "get", "用量统计", "governance", body=False)
+    add("/api/agent-templates", "get", "内置智能体模板", "templates",
+        body=False)
+    add("/api/agents/from-template", "post", "从模板创建智能体", "templates")
+
+    return {
+        "openapi": "3.0.3",
+        "info": {"title": "AgentOne API", "version": "v53",
+                 "description": "控制面 API；所有请求使用 Bearer 用户令牌。"},
+        "servers": [{"url": "/"}],
+        "components": {
+            "securitySchemes": {"BearerAuth": {"type": "http",
+                                              "scheme": "bearer"}}},
+        "paths": paths,
+    }

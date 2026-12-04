@@ -124,7 +124,8 @@ def _load_version(ledger, owner, version_id):
         rows = con.run(
             """SELECT v.id,v.document_id,d.title,v.seq,v.content,
                       v.content_sha256,v.state,d.application_id,d.end_user_id,
-                      d.state,v.embedding_connection_id
+                      d.state,v.embedding_connection_id,v.chunk_size,
+                      v.chunk_overlap
                  FROM knowledge_versions v
                  JOIN knowledge_documents d ON d.id=v.document_id
                 WHERE v.id=:v AND d.owner_id=:o""",
@@ -135,7 +136,8 @@ def _load_version(ledger, owner, version_id):
         return {"id": r[0], "document_id": r[1], "title": r[2], "seq": r[3],
                 "content": r[4], "sha256": r[5], "state": r[6],
                 "application_id": r[7], "end_user_id": r[8],
-                "doc_state": r[9], "embedding_connection_id": r[10]}
+                "doc_state": r[9], "embedding_connection_id": r[10],
+                "chunk_size": r[11], "chunk_overlap": r[12]}
 
 
 def _delete_vectors(ids, collection):
@@ -179,7 +181,13 @@ def ingest(ledger, owner, version_id, guard=None):
     collection = _collection(connection_id)
     try:
         embed, embedding_model, dimensions = _embedding_space(ledger, owner, connection_id)
-        all_chunks = chunk_text(version["content"], limit=1000000)
+        size = int(version.get("chunk_size") or CHUNK_CHARS)
+        overlap = version.get("chunk_overlap")
+        overlap = CHUNK_OVERLAP if overlap is None else int(overlap)
+        size = max(200, min(4000, size))
+        overlap = max(0, min(500, overlap, size // 2))
+        all_chunks = chunk_text(version["content"], size=size,
+                                overlap=overlap, limit=1000000)
         chunks = all_chunks[:MAX_CHUNKS]
         if not chunks:
             raise ValueError("document has no indexable text")

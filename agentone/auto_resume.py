@@ -62,10 +62,16 @@ def run_once(ledger, product=None, store=None, limit=10):
             if not agent:
                 continue
             resumed = product.resume_turn(row["owner_id"], row["turn_id"])
+            if resumed.get("admission_state") == "WAITING":
+                results.append({"turn": row["turn_id"],
+                                "resumed": resumed["id"], "job": None,
+                                "admission_state": "WAITING"})
+                continue
             job = enqueue_turn(ledger, product, agent, session, resumed["id"],
                                actor="system:auto-resume")
             results.append({"turn": row["turn_id"], "resumed": resumed["id"],
-                            "job": job})
+                            "job": job,
+                            "admission_state": resumed.get("admission_state")})
             log.info("auto-resumed turn %s as %s", row["turn_id"], resumed["id"])
         except Exception:
             # A concurrent replica or a stale candidate must not stop the pass.

@@ -17,7 +17,7 @@ from provider.task_ledger import (
 from . import config, knowledge_index, memory_engine, memory_index, workload_token
 from .lease import LeaseLost
 from .product import ProductStore
-from . import auto_resume, container_pool, workspace_staging, warm_pool
+from . import admission_worker, auto_resume, container_pool, workspace_staging, warm_pool
 from .storage import S3
 from .runtime import get_runtime, vpc_mac
 from .store import PlatformStore
@@ -189,6 +189,9 @@ class Worker:
             self.ledger.confirm_effect(job_id, "run", self.worker_id, fence,
                                        result)
             self.ledger.complete(job_id, self.worker_id, fence, result)
+            if payload.get("tool_version_id"):
+                self.product.finish_tool_invocations_for_job(
+                    job_id, "SUCCEEDED")
             _stage(self.product, job_id, "finished", {"state": "SUCCEEDED"})
         except LeaseLost:
             log.warning("control job %s lost its lease; stopping", job_id)
@@ -202,6 +205,9 @@ class Worker:
                 self.ledger.fail(job_id, self.worker_id, fence, str(exc)[:500])
             except LedgerError:
                 pass
+            if payload.get("tool_version_id"):
+                self.product.finish_tool_invocations_for_job(
+                    job_id, "FAILED", error=str(exc)[:300])
             _stage(self.product, job_id, "finished",
                    {"state": "FAILED", "error": str(exc)[:300]})
         finally:
@@ -245,11 +251,38 @@ class Worker:
                 payload.get("version_id"), guard=guard)
         return self._run_control(job, payload, work)
 
-    def loop(self):
-        log.info("worker %s started", self.worker_id)
+    def _tool_loop(self):
         while True:
             try:
-                job = self.ledger.claim(self.worker_id, config.LEASE_SECONDS)
+                job = self.ledger.claim(
+                    self.worker_id, config.LEASE_SECONDS,
+                    kinds=("code_tool", "browser_tool"))
+            except Exception:
+                log.exception("tool claim failed")
+                time.sleep(2)
+                continue
+            if not job:
+                time.sleep(config.CLAIM_IDLE_SECONDS)
+                continue
+            try:
+                self.handle(job)
+            except Exception:
+                log.exception("tool job %s failed unexpectedly", job.get("id"))
+
+    def loop(self):
+        log.info("worker %s started", self.worker_id)
+        if getattr(self, "product", None) is not None:
+            threading.Thread(target=admission_worker.loop, args=(self.ledger,),
+                             name="admission-promoter", daemon=True).start()
+        if config.TOOL_CONSUMER_ENABLED and getattr(self, "product", None) is not None:
+            threading.Thread(target=self._tool_loop, name="tool-consumer",
+                             daemon=True).start()
+        while True:
+            try:
+                job = self.ledger.claim(
+                    self.worker_id, config.LEASE_SECONDS,
+                    exclude_kinds=(("code_tool", "browser_tool")
+                                   if config.TOOL_CONSUMER_ENABLED else None))
             except Exception:
                 log.exception("claim failed")
                 time.sleep(2)
@@ -277,7 +310,8 @@ class Worker:
             ttl=config.WORKLOAD_TOKEN_TTL, prefixes=[prefix],
             resources=("objects", "files", "tools"),
             application_id=payload.get("application_id"),
-            end_user_id=payload.get("end_user_id"))
+            end_user_id=payload.get("end_user_id"),
+            fence=job.get("fence_token"))
         url = (config.DATA_API_URL_MICROVM
                if payload.get("runtime_kind") == "cube" else config.DATA_API_URL)
         return {"data_token": token, "data_prefix": prefix, "data_url": url}
@@ -525,6 +559,9 @@ class Worker:
                 self.product.update_execution(job_id, state="SUCCEEDED")
             self.ledger.confirm_effect(job_id, "run", self.worker_id, fence, result)
             self.ledger.complete(job_id, self.worker_id, fence, result)
+            if payload.get("tool_version_id"):
+                self.product.finish_tool_invocations_for_job(
+                    job_id, "SUCCEEDED")
             _stage(self.product, job_id, "finished", {"state": "SUCCEEDED"})
             _release(self.ledger, adapter, job_id, ref, delete=not pool_hit)
         except (LeaseExpired, StaleFence):
@@ -549,16 +586,19 @@ class Worker:
                         log.error("agent turn runtime logs: %s", adapter.logs(ref)[-2000:])
                 except Exception:
                     pass
-                _close_runtime_turn(self.ledger, adapter, job_id, ref,
-                                    self.worker_id, fence, payload.get("turn_id"),
-                                    error=str(exc), adopted=False,
-                                    delete=not pool_hit)
+                _close_runtime_turn(self.ledger, self.product, adapter,
+                                    job_id, ref, self.worker_id, fence,
+                                    payload.get("turn_id"), error=str(exc),
+                                    adopted=False, delete=not pool_hit)
                 return
             try:
                 self.ledger.fail(job_id, self.worker_id, fence, str(exc))
             except LedgerError:
                 # The reconciler or a newer owner is responsible for cleanup.
                 return
+            if payload.get("tool_version_id"):
+                self.product.finish_tool_invocations_for_job(
+                    job_id, "FAILED", error=str(exc)[:300])
             _stage(self.product, job_id, "finished",
                    {"state": "FAILED", "error": str(exc)[:300]})
             _release(self.ledger, adapter, job_id, ref)
@@ -599,12 +639,14 @@ def _close_adopted(ledger, product, adapter, job_id, ref, worker, fence, turn):
 
 def _close_adopted_atomic(ledger, product, adapter, job_id, ref, worker,
                           fence, turn_id, turn=None, error=None):
-    return _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
-                               turn=turn, error=error, adopted=True)
+    return _close_runtime_turn(ledger, product, adapter, job_id, ref, worker,
+                               fence, turn_id, turn=turn, error=error,
+                               adopted=True)
 
 
-def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
-                        *, turn=None, error=None, adopted, delete=True):
+def _close_runtime_turn(ledger, product, adapter, job_id, ref, worker, fence,
+                        turn_id, *, turn=None, error=None, adopted,
+                        delete=True):
     """Atomic close: lease/fence check and turn/execution/ledger update.
 
     The turn row is locked and read *inside* the transaction, so a callback
@@ -617,11 +659,15 @@ def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
         with ledger._tx() as con:
             ledger._require_owner(con, job_id, worker, fence)
             rows = con.run(
-                """SELECT state,assistant_message,result,error
-                     FROM agent_turns WHERE id=:t AND job_id=:j FOR UPDATE""",
+                """SELECT t.state,t.assistant_message,t.result,t.error,
+                          t.owner_id,s.agent_id,t.session_id
+                     FROM agent_turns t
+                     JOIN agent_sessions s ON s.id=t.session_id
+                    WHERE t.id=:t AND t.job_id=:j FOR UPDATE OF t""",
                 t=turn_id, j=job_id)
             if rows:
-                current, message, payload, stored_error = rows[0]
+                (current, message, payload, stored_error, owner_id, agent_id,
+                 session_id) = rows[0]
             elif fallback.get("state") in TERMINAL_TURN_STATES:
                 # Unit tests may not persist product rows; production always
                 # takes the locked branch above.
@@ -629,6 +675,9 @@ def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
                 message = fallback.get("assistant_message") or ""
                 payload = fallback.get("result") or {}
                 stored_error = fallback.get("error")
+                owner_id = fallback.get("owner_id")
+                agent_id = fallback.get("agent_id")
+                session_id = fallback.get("session_id")
             else:
                 raise LedgerError("turn %s not found" % turn_id)
 
@@ -702,6 +751,14 @@ def _close_runtime_turn(ledger, adapter, job_id, ref, worker, fence, turn_id,
     except LedgerError:
         log.warning("job %s could not be closed by %s fence %s", job_id, worker, fence)
         return False
+    if current == "FAILED" and owner_id:
+        try:
+            product.notify_event(owner_id, "turn_failed", {
+                "turn_id": turn_id, "agent_id": agent_id,
+                "session_id": session_id,
+                "error": str(message or stored_error or error or "")[:300]})
+        except Exception:
+            log.warning("turn failure notification failed for %s", turn_id, exc_info=True)
     _release(ledger, adapter, job_id, ref, delete=delete)
     return True
 
@@ -1079,6 +1136,15 @@ def _maintain_derived_state(ledger):
                     ledger, target, after=cursor)
             except Exception:
                 log.exception("Memory vector audit failed for %s", target)
+        try:
+            from .capabilities import CapabilityStore
+            caps = CapabilityStore(ledger)
+            caps.expire_tool_sessions()
+            caps.recover_stale_tool_invocations()
+            from . import tool_runtime
+            tool_runtime.reconcile(ledger)
+        except Exception:
+            log.exception("tool session maintenance failed")
         try:
             workspace_staging.cleanup(ledger, S3())
             if time.time() - last_storage_audit > 600:

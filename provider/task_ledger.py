@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 import json
 import queue
 import threading
@@ -48,6 +49,8 @@ POOL_MAX_IDLE = 8
 POOL_MAX_TOTAL = 16
 POOL_IDLE_SECONDS = 120.0
 POOL_WAIT_SECONDS = 5.0
+TENANT_ID = os.environ.get("AGENTONE_TENANT_ID", "default")
+APP_ROLE = os.environ.get("AGENTONE_DB_APP_ROLE", "agentone_app")
 
 QUEUED = "QUEUED"
 CLAIMED = "CLAIMED"
@@ -279,7 +282,7 @@ class Ledger:
             self._drop(con)
 
     @contextlib.contextmanager
-    def _tx(self):
+    def _tx(self, privileged=False):
         con = self._checkout()
         try:
             try:
@@ -293,6 +296,9 @@ class Ledger:
                 self._drop(con)
                 con = self._connect()
                 con.run("BEGIN")
+            con.run("SELECT set_config('app.tenant_id', :t, true)", t=TENANT_ID)
+            if not privileged and APP_ROLE:
+                con.run('SET LOCAL ROLE "%s"' % APP_ROLE)
             yield con
             con.run("COMMIT")
         except BaseException:
@@ -321,13 +327,22 @@ class Ledger:
         )
 
     def init_schema(self, reset=False):
-        with self._tx() as con:
+        with self._tx(privileged=True) as con:
             con.run("SELECT pg_advisory_xact_lock(hashtext('agentone-ledger-schema'))")
             if reset:
                 con.run(RESET)
             for statement in SCHEMA.strip().split(";\n"):
                 if statement.strip():
                     con.run(statement)
+            # Deferred import keeps provider usable without the agentone
+            # package while still recording the tenant boundary.
+            try:
+                from agentone import tenancy
+                tenancy.ensure_columns(con, tenancy.LEDGER_TABLES)
+                tenancy.enable_rls(con)
+                tenancy.ensure_app_role(con)
+            except ImportError:
+                pass
 
     # ------------------------------------------------------------------- queue
     def enqueue(self, kind, payload=None, idempotency_key=None, tenant="default",
@@ -362,8 +377,30 @@ class Ledger:
                 )
             return job_id
 
-    def claim(self, worker, lease_seconds=60, *, job_id=None, connection=None):
-        """Atomically claim one QUEUED job; increments the fence token."""
+    def claim(self, worker, lease_seconds=60, *, job_id=None, connection=None,
+              kinds=None, exclude_kinds=None):
+        """Atomically claim one QUEUED job; increments the fence token.
+
+        ``kinds``/``exclude_kinds`` let a dedicated tool consumer reserve
+        capacity without starving parent turns (and vice versa).
+        """
+        params = {'w': worker, 'lease': lease_seconds, 'specific': job_id}
+        filters = []
+        if kinds:
+            placeholders = []
+            for index, kind in enumerate(kinds):
+                key = 'kind_%d' % index
+                placeholders.append(':' + key)
+                params[key] = kind
+            filters.append('AND kind IN (' + ','.join(placeholders) + ')')
+        if exclude_kinds:
+            placeholders = []
+            for index, kind in enumerate(exclude_kinds):
+                key = 'exclude_%d' % index
+                placeholders.append(':' + key)
+                params[key] = kind
+            filters.append('AND kind NOT IN (' + ','.join(placeholders) + ')')
+        kind_filter = ' '.join(filters)
         with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             rows = con.run(
                 """WITH candidate AS (
@@ -371,6 +408,7 @@ class Ledger:
                       WHERE state='QUEUED'
                         AND (CAST(:specific AS TEXT) IS NULL OR id=:specific)
                         AND (not_before IS NULL OR not_before <= now())
+                        """ + kind_filter + """
                       ORDER BY created_at
                       FOR UPDATE SKIP LOCKED
                       LIMIT 1
@@ -385,7 +423,7 @@ class Ledger:
                      FROM candidate c
                     WHERE j.id=c.id
                 RETURNING j.id,j.kind,j.state,j.owner,j.fence_token,j.attempts,j.payload,j.tenant""",
-                w=worker, lease=lease_seconds, specific=job_id,
+                **params,
             )
             if not rows:
                 return None

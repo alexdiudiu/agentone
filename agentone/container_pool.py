@@ -71,7 +71,7 @@ class ContainerPool:
         self.ledger = ledger
 
     def init(self):
-        with self.ledger._tx() as con:
+        with self.ledger._tx(privileged=True) as con:
             con.run("SELECT pg_advisory_xact_lock(hashtext('agentone-container-pool-schema'))")
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():

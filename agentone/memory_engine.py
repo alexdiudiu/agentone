@@ -479,19 +479,23 @@ def build_engine(ledger, scope=None, guard=None, llm=None):
     from mem0.configs.base import MemoryConfig
     from mem0.utils.factory import LlmFactory
 
+    provider = (getattr(config, 'MODEL_PROVIDER', 'anthropic') or 'anthropic').lower()
     llm_config = {
         "model": config.MODEL_NAME,
         "api_key": config.MODEL_KEY,
-        "anthropic_base_url": config.MODEL_BASE_URL,
         "max_tokens": 1500,
         "temperature": 0.1,
     }
+    if provider == 'openai':
+        llm_config["openai_base_url"] = config.MODEL_BASE_URL
+    else:
+        llm_config["anthropic_base_url"] = config.MODEL_BASE_URL
     cfg = MemoryConfig(version="v1.1")
     mem = object.__new__(Memory)
     mem.config = cfg
     mem.embedding_model = BridgeEmbedder()
     mem.vector_store = PgFactStore(ledger, scope=scope, guard=guard)
-    mem.llm = llm if llm is not None else LlmFactory.create("anthropic", llm_config)
+    mem.llm = llm if llm is not None else LlmFactory.create(provider, llm_config)
     mem.db = PgHistory(ledger, guard=guard)
     mem.collection_name = config.MEMORY_COLLECTION
     mem.api_version = "v1.1"

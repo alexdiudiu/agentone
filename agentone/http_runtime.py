@@ -39,6 +39,10 @@ class HttpContainerRuntime(ContainerRuntime):
                 automount_service_account_token=False,
                 enable_service_links=False,
                 active_deadline_seconds=config.TASK_TIMEOUT_SECONDS + 120,
+                image_pull_secrets=(
+                    [kc.V1LocalObjectReference(name=config.REGISTRY_PULL_SECRET)]
+                    if config.REGISTRY_PULL_SECRET
+                    and image.startswith(config.REGISTRY_HOST + '/') else None),
                 tolerations=[
                     kc.V1Toleration(key='node-role.kubernetes.io/control-plane',
                                     operator='Exists', effect='NoSchedule'),
@@ -48,7 +52,12 @@ class HttpContainerRuntime(ContainerRuntime):
                 containers=[kc.V1Container(
                     name='agent',
                     image=image,
-                    image_pull_policy='Never',
+                    # Catalog images come from the platform registry (pull with
+                    # the tenant puller); legacy allowlist images are
+                    # pre-imported and must never be pulled.
+                    image_pull_policy=('IfNotPresent'
+                                       if image.startswith(config.REGISTRY_HOST + '/')
+                                       else 'Never'),
                     ports=[kc.V1ContainerPort(container_port=8080)],
                     env=[kc.V1EnvVar(name=k, value=v)
                          for k, v in {**_proxy_env(),

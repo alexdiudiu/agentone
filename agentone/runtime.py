@@ -175,6 +175,12 @@ class ContainerRuntime:
                 restart_policy="Never",
                 automount_service_account_token=False,
                 enable_service_links=False,
+                image_pull_secrets=(
+                    [self._client.V1LocalObjectReference(
+                        name=config.REGISTRY_PULL_SECRET)]
+                    if config.REGISTRY_PULL_SECRET
+                    and str(spec.get("image") or self.image).startswith(
+                        config.REGISTRY_HOST + "/") else None),
                 affinity=self._client.V1Affinity(
                     pod_anti_affinity=self._client.V1PodAntiAffinity(
                         preferred_during_scheduling_ignored_during_execution=[

@@ -79,11 +79,19 @@ class VpcLedger:
         self.ledger = ledger
 
     def init(self):
-        with self.ledger._tx() as con:
+        with self.ledger._tx(privileged=True) as con:
             con.run("SELECT pg_advisory_xact_lock(7421)")
             for statement in SCHEMA.strip().split(";\n"):
                 if statement.strip():
                     con.run(statement)
+            # Tables created after Ledger.init_schema need the same app-role
+            # grants; otherwise non-privileged transactions (which SET LOCAL
+            # ROLE) fail with "permission denied for table vpcs".
+            try:
+                from . import tenancy
+                tenancy.ensure_app_role(con)
+            except ImportError:
+                pass
 
     def allocate(self, tenant, name=None, idempotency_key=None):
         with self.ledger._tx() as con:

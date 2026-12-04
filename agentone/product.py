@@ -19,6 +19,13 @@ from .lifecycle import (LifecycleError as ProductError, lock_owner,
 
 log = logging.getLogger("agentone.product")
 
+
+class AdmissionRejected(ProductError):
+    def __init__(self, message, code="ADMISSION_REJECTED", retry_after=5):
+        super().__init__(message)
+        self.code = code
+        self.retry_after = retry_after
+
 TERMINAL = ('SUCCEEDED', 'FAILED', 'CANCELLED')
 
 _UNSET = object()
@@ -165,6 +172,31 @@ ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_seq INT NOT NULL DEF
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_safe BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_of TEXT;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_checkpoint JSONB;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_state TEXT NOT NULL DEFAULT 'NONE';
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_queued_at TIMESTAMPTZ;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_deadline TIMESTAMPTZ;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_admitted_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS agent_turns_admission_waiting
+  ON agent_turns(admission_queued_at) WHERE admission_state='WAITING';
+CREATE TABLE IF NOT EXISTS service_scaling_policies (
+  deployment_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  owner_id TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  max_inflight INT NOT NULL DEFAULT 4,
+  max_inflight_per_end_user INT NOT NULL DEFAULT 1,
+  queue_limit INT NOT NULL DEFAULT 16,
+  queue_timeout_seconds INT NOT NULL DEFAULT 120,
+  revision INT NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT service_scaling_positive CHECK (
+    max_inflight BETWEEN 1 AND 10000 AND
+    max_inflight_per_end_user BETWEEN 1 AND 10000 AND
+    queue_limit BETWEEN 0 AND 100000 AND
+    queue_timeout_seconds BETWEEN 1 AND 86400 AND
+    max_inflight_per_end_user <= max_inflight)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS agent_turns_resume_once
   ON agent_turns(resume_of) WHERE resume_of IS NOT NULL;
 CREATE TABLE IF NOT EXISTS tool_approvals (
@@ -393,11 +425,53 @@ CREATE INDEX IF NOT EXISTS application_deployments_app
 -- One execution row per ledger job: retries/requeues reuse it instead of
 -- accumulating duplicate usage rows.
 CREATE UNIQUE INDEX IF NOT EXISTS agent_executions_job ON agent_executions(job_id);
+CREATE TABLE IF NOT EXISTS owner_quotas (
+  owner_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  limit_value BIGINT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (owner_id, key)
+);
+CREATE TABLE IF NOT EXISTS tenants (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tenant_members (
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES platform_users(id),
+  role TEXT NOT NULL DEFAULT 'user',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS notification_channels (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  events TEXT[] NOT NULL DEFAULT '{approval}',
+  secret_ciphertext TEXT,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notification_channels_owner
+  ON notification_channels(owner_id, state);
 """
 
 MODE_CONFIGURED = 'configured'
 MODE_BYO = 'byo'
 MAX_FILE_VERSIONS = 100
+DEFAULT_QUOTAS = {
+    'agents': (20, 1, 500),
+    'versions_per_agent': (20, 1, 200),
+    'sessions_per_agent': (50, 1, 500),
+    'turns_per_session': (100, 1, 10000),
+    'files_per_session': (64, 1, 1000),
+    'session_bytes': (8388608, 1048576, 1073741824),
+    'application_turns_per_minute': (60, 1, 6000),
+}
+NOTIFICATION_EVENTS = ('approval', 'turn_failed')
 
 
 def _id():
@@ -422,7 +496,7 @@ class ProductStore:
         return bool(rows)
 
     def init(self):
-        with self.ledger._tx() as con:
+        with self.ledger._tx(privileged=True) as con:
             # CREATE TABLE IF NOT EXISTS is not race-free in PostgreSQL when
             # several api/worker/reconciler pods start together.  Serialize
             # schema bootstrap across processes.
@@ -430,6 +504,11 @@ class ProductStore:
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
+            from . import tenancy
+            tenancy.ensure_columns(con, tenancy.PRODUCT_TABLES)
+            tenancy.enable_rls(con)
+            tenancy.ensure_app_role(con)
+            tenancy.bootstrap_tenant(con)
             if not con.run("""
                 SELECT 1 FROM pg_constraint
                  WHERE conrelid='memory_instances'::regclass
@@ -806,7 +885,8 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,agent_id,owner_id,name,publication_id,active_version_id,
                           generation,state,created_at,updated_at FROM agent_deployments
-                    WHERE id=:i AND owner_id=:o""", i=deployment_id, o=owner)
+                    WHERE id=:i AND owner_id=:o AND tenant_id=:t""",
+                i=deployment_id, o=owner, t=config.TENANT_ID)
             if not rows:
                 return None
             r = rows[0]
@@ -979,7 +1059,8 @@ class ProductStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,owner_id,name,state FROM customer_applications
-                    WHERE id=:i AND owner_id=:o""", i=application_id, o=owner)
+                    WHERE id=:i AND owner_id=:o AND tenant_id=:t""",
+                i=application_id, o=owner, t=config.TENANT_ID)
             if not rows:
                 return None
             r = rows[0]
@@ -1205,8 +1286,9 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,agent_id,owner_id,deployment_id,version_id,title,state,
                           revision,created_at,closed_at,application_id,end_user_id
-                     FROM agent_sessions WHERE id=:i AND owner_id=:o""",
-                i=session_id, o=owner)
+                     FROM agent_sessions WHERE id=:i AND owner_id=:o
+                       AND tenant_id=:t""",
+                i=session_id, o=owner, t=config.TENANT_ID)
             if not rows:
                 return None
             r = rows[0]
@@ -1305,6 +1387,11 @@ class ProductStore:
                 """UPDATE agent_sessions SET state='CLOSED',closed_at=now()
                     WHERE id=:i AND owner_id=:o AND state='ACTIVE' RETURNING id""",
                 i=session_id, o=owner)
+            if rows and con.run("SELECT to_regclass('tool_sessions')")[0][0]:
+                con.run("""UPDATE tool_sessions SET state='CLOSED'
+                            WHERE owner_id=:o AND agent_session_id=:s
+                              AND state IN ('ACTIVE','IDLE')""",
+                        o=owner, s=session_id)
             return bool(rows)
 
     def active_turns(self, owner, session_id):
@@ -1315,6 +1402,298 @@ class ProductStore:
                       AND state IN ('QUEUED','RUNNING','RECOVERING') ORDER BY seq""",
                 s=session_id, o=owner)
             return [{'id': r[0], 'seq': r[1], 'job_id': r[2]} for r in rows]
+
+    # ------------------------------------------------------------- admission
+    @staticmethod
+    def _admission_policy(con, deployment_id, for_update=False):
+        suffix = " FOR UPDATE" if for_update else ""
+        rows = con.run(
+            """SELECT deployment_id,tenant_id,owner_id,enabled,max_inflight,
+                      max_inflight_per_end_user,queue_limit,queue_timeout_seconds,
+                      revision
+                 FROM service_scaling_policies
+                WHERE deployment_id=:d""" + suffix, d=deployment_id)
+        if not rows:
+            return None
+        r = rows[0]
+        return {'deployment_id': r[0], 'tenant_id': r[1], 'owner_id': r[2],
+                'enabled': bool(r[3]), 'max_inflight': int(r[4]),
+                'max_inflight_per_end_user': int(r[5]),
+                'queue_limit': int(r[6]), 'queue_timeout_seconds': int(r[7]),
+                'revision': int(r[8])}
+
+    def get_admission_policy(self, owner, deployment_id):
+        with self.ledger._tx() as con:
+            deployment = con.run(
+                "SELECT owner_id,state FROM agent_deployments "
+                "WHERE id=:d AND owner_id=:o", d=deployment_id, o=owner)
+            if not deployment:
+                raise ProductError('deployment not found')
+            policy = self._admission_policy(con, deployment_id)
+        if policy is None:
+            policy = {'deployment_id': deployment_id,
+                      'tenant_id': config.TENANT_ID, 'owner_id': owner,
+                      'enabled': False, 'max_inflight': 4,
+                      'max_inflight_per_end_user': 1, 'queue_limit': 16,
+                      'queue_timeout_seconds': 120, 'revision': 0}
+        policy['tenant_max_inflight'] = config.ADMISSION_TENANT_MAX_INFLIGHT
+        return policy
+
+    def admission_metrics(self, owner, deployment_id, window_seconds=3600):
+        window = max(60, min(int(window_seconds), 86400))
+        with self.ledger._tx() as con:
+            deployment = con.run(
+                "SELECT 1 FROM agent_deployments WHERE id=:d AND owner_id=:o",
+                d=deployment_id, o=owner)
+            if not deployment:
+                raise ProductError('deployment not found')
+            counts = {}
+            for key, state in (('admitted', 'ADMITTED'), ('waiting', 'WAITING')):
+                counts[key] = int(con.run(
+                    """SELECT count(*) FROM agent_turns t
+                         JOIN agent_sessions s ON s.id=t.session_id
+                        WHERE s.deployment_id=:d AND t.state IN
+                              ('QUEUED','RUNNING','RECOVERING')
+                          AND t.admission_state=:st""",
+                    d=deployment_id, st=state)[0][0])
+            counts['executing'] = int(con.run(
+                """SELECT count(*) FROM ledger_jobs
+                    WHERE payload->>'deployment_id'=:d AND state='RUNNING'""",
+                d=deployment_id)[0][0])
+            counts['release_pending'] = int(con.run(
+                """SELECT count(*) FROM ledger_jobs
+                    WHERE payload->>'deployment_id'=:d
+                      AND release_state IN ('PENDING','FAILED')""",
+                d=deployment_id)[0][0])
+            wait = con.run(
+                """SELECT count(*), percentile_cont(0.5) WITHIN GROUP (
+                             ORDER BY extract(epoch FROM (admission_admitted_at-admission_queued_at))),
+                          percentile_cont(0.95) WITHIN GROUP (
+                             ORDER BY extract(epoch FROM (admission_admitted_at-admission_queued_at)))
+                     FROM agent_turns t
+                     JOIN agent_sessions s ON s.id=t.session_id
+                    WHERE s.deployment_id=:d AND t.admission_queued_at IS NOT NULL
+                      AND t.admission_admitted_at IS NOT NULL
+                      AND t.admission_admitted_at > now()-make_interval(secs => :w)""",
+                d=deployment_id, w=window)[0]
+            startup = con.run(
+                """WITH pairs AS (
+                     SELECT e.job_id,
+                            min(e.created_at) FILTER (WHERE e.stage='runtime_create_started') AS started,
+                            min(e.created_at) FILTER (WHERE e.stage='runtime_created') AS created
+                       FROM agent_execution_events e
+                       JOIN ledger_jobs j ON j.id=e.job_id
+                      WHERE j.payload->>'deployment_id'=:d
+                        AND e.created_at > now()-make_interval(secs => :w)
+                      GROUP BY e.job_id)
+                   SELECT count(*), percentile_cont(0.5) WITHIN GROUP (
+                              ORDER BY extract(epoch FROM (created-started))),
+                          percentile_cont(0.95) WITHIN GROUP (
+                              ORDER BY extract(epoch FROM (created-started)))
+                     FROM pairs WHERE started IS NOT NULL AND created IS NOT NULL""",
+                d=deployment_id, w=window)[0]
+            pool = con.run(
+                """SELECT count(*), count(*) FILTER (WHERE (e.detail->>'pool_hit')::boolean)
+                     FROM agent_execution_events e
+                     JOIN ledger_jobs j ON j.id=e.job_id
+                    WHERE j.payload->>'deployment_id'=:d
+                      AND e.stage='runtime_created'
+                      AND e.created_at > now()-make_interval(secs => :w)""",
+                d=deployment_id, w=window)[0]
+            open_sessions = int(con.run(
+                """SELECT count(*) FROM agent_sessions
+                    WHERE deployment_id=:d AND state='ACTIVE'""",
+                d=deployment_id)[0][0])
+            active_sessions = int(con.run(
+                """SELECT count(DISTINCT t.session_id) FROM agent_turns t
+                     JOIN agent_sessions s ON s.id=t.session_id
+                    WHERE s.deployment_id=:d
+                      AND t.created_at > now()-make_interval(secs => 900)""",
+                d=deployment_id)[0][0])
+        return {
+            'deployment_id': deployment_id,
+            'window_seconds': window,
+            'counts': counts,
+            'admission_wait': {
+                'window_seconds': window, 'samples': int(wait[0] or 0),
+                'p50_ms': (int(float(wait[1]) * 1000)
+                           if wait[1] is not None else None),
+                'p95_ms': (int(float(wait[2]) * 1000)
+                           if wait[2] is not None else None)},
+            'runtime_startup': {
+                'window_seconds': window, 'samples': int(startup[0] or 0),
+                'p50_ms': (int(float(startup[1]) * 1000)
+                           if startup[1] is not None else None),
+                'p95_ms': (int(float(startup[2]) * 1000)
+                           if startup[2] is not None else None),
+                'definition': 'runtime_created - runtime_create_started'},
+            'pool_hit': {
+                'window_seconds': window, 'samples': int(pool[0] or 0),
+                'hits': int(pool[1] or 0),
+                'rate': (float(pool[1]) / float(pool[0])
+                         if pool[0] else None)},
+            'sessions': {'open': open_sessions,
+                         'active_window_seconds': 900,
+                         'active': active_sessions},
+        }
+
+    def set_admission_policy(self, owner, deployment_id, expected_revision, **values):
+        allowed = ('enabled', 'max_inflight', 'max_inflight_per_end_user',
+                   'queue_limit', 'queue_timeout_seconds')
+        clean = {k: values[k] for k in allowed if values.get(k) is not None}
+        if 'enabled' in clean:
+            if type(clean['enabled']) is not bool:
+                raise ProductError('enabled must be boolean')
+        for key, low, high in (('max_inflight', 1, 10000),
+                               ('max_inflight_per_end_user', 1, 10000),
+                               ('queue_limit', 0, 100000),
+                               ('queue_timeout_seconds', 1, 86400)):
+            if key in clean:
+                if type(clean[key]) is not int or not low <= clean[key] <= high:
+                    raise ProductError('%s out of range' % key)
+        with self.ledger._tx() as con:
+            deployment = con.run(
+                "SELECT owner_id FROM agent_deployments "
+                "WHERE id=:d AND owner_id=:o FOR UPDATE",
+                d=deployment_id, o=owner)
+            if not deployment:
+                raise ProductError('deployment not found')
+            current = self._admission_policy(con, deployment_id, for_update=True)
+            revision = current['revision'] if current else 0
+            if int(expected_revision) != revision:
+                raise ProductError('admission policy revision conflict')
+            merged = dict(current or {
+                'enabled': False, 'max_inflight': 4,
+                'max_inflight_per_end_user': 1, 'queue_limit': 16,
+                'queue_timeout_seconds': 120})
+            merged.update(clean)
+            if merged['max_inflight_per_end_user'] > merged['max_inflight']:
+                raise ProductError('per-end-user limit exceeds service limit')
+            if current is None:
+                con.run("""INSERT INTO service_scaling_policies(
+                               deployment_id,tenant_id,owner_id,enabled,
+                               max_inflight,max_inflight_per_end_user,
+                               queue_limit,queue_timeout_seconds,revision,
+                               updated_by)
+                           VALUES(:d,:t,:o,:e,:m,:u,:q,:qt,1,:by)""",
+                        d=deployment_id, t=config.TENANT_ID, o=owner,
+                        e=merged['enabled'], m=merged['max_inflight'],
+                        u=merged['max_inflight_per_end_user'],
+                        q=merged['queue_limit'], qt=merged['queue_timeout_seconds'],
+                        by=owner)
+            else:
+                con.run("""UPDATE service_scaling_policies SET
+                               enabled=:e,max_inflight=:m,
+                               max_inflight_per_end_user=:u,
+                               queue_limit=:q,queue_timeout_seconds=:qt,
+                               revision=revision+1,updated_by=:by,
+                               updated_at=now()
+                            WHERE deployment_id=:d""",
+                        e=merged['enabled'], m=merged['max_inflight'],
+                        u=merged['max_inflight_per_end_user'],
+                        q=merged['queue_limit'], qt=merged['queue_timeout_seconds'],
+                        by=owner, d=deployment_id)
+        return self.get_admission_policy(owner, deployment_id)
+
+    def _admission_decision(self, con, owner, deployment_id,
+                            application_id, end_user_id):
+        if not config.SERVICE_ADMISSION:
+            return 'NONE', None
+        policy = self._admission_policy(con, deployment_id)
+        if not policy or not policy['enabled']:
+            return 'NONE', None
+        con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
+                k='admission:' + str(deployment_id))
+        con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
+                k='admission-tenant:' + str(config.TENANT_ID))
+        admitted = con.run(
+            """SELECT count(*) FROM agent_turns t
+                 JOIN agent_sessions s ON s.id=t.session_id
+                WHERE s.deployment_id=:d AND t.state IN
+                      ('QUEUED','RUNNING','RECOVERING')
+                  AND t.admission_state='ADMITTED'""", d=deployment_id)[0][0]
+        tenant = con.run(
+            """SELECT count(*) FROM agent_turns
+                WHERE state IN ('QUEUED','RUNNING','RECOVERING')
+                  AND admission_state='ADMITTED'
+                  AND tenant_id=:t""", t=config.TENANT_ID)[0][0]
+        if application_id and end_user_id:
+            scope = con.run(
+                """SELECT count(*) FROM agent_turns
+                    WHERE owner_id=:o AND application_id=:a AND end_user_id=:u
+                      AND state IN ('QUEUED','RUNNING','RECOVERING')
+                      AND admission_state='ADMITTED'""",
+                o=owner, a=application_id, u=end_user_id)[0][0]
+        else:
+            scope = con.run(
+                """SELECT count(*) FROM agent_turns
+                    WHERE owner_id=:o AND application_id IS NULL
+                      AND end_user_id IS NULL
+                      AND state IN ('QUEUED','RUNNING','RECOVERING')
+                      AND admission_state='ADMITTED'""", o=owner)[0][0]
+        fits = (int(admitted) < policy['max_inflight']
+                and int(tenant) < config.ADMISSION_TENANT_MAX_INFLIGHT
+                and int(scope) < policy['max_inflight_per_end_user'])
+        if fits:
+            return 'ADMITTED', None
+        queued = con.run(
+            """SELECT count(*) FROM agent_turns t
+                 JOIN agent_sessions s ON s.id=t.session_id
+                WHERE s.deployment_id=:d AND t.state='QUEUED'
+                  AND t.admission_state='WAITING'""", d=deployment_id)[0][0]
+        if int(queued) >= policy['queue_limit']:
+            raise AdmissionRejected(
+                'admission queue is full', 'ADMISSION_QUEUE_FULL',
+                retry_after=policy['queue_timeout_seconds'])
+        return 'WAITING', policy['queue_timeout_seconds']
+
+    def promote_waiting(self, limit=10, force=False):
+        """Promote waiting turns that now fit; ``force`` drains on flag-off."""
+        promoted = []
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT t.id,t.session_id,t.owner_id,t.application_id,
+                          t.end_user_id,s.deployment_id,s.agent_id,s.version_id
+                     FROM agent_turns t JOIN agent_sessions s ON s.id=t.session_id
+                    WHERE t.state='QUEUED' AND t.admission_state='WAITING'
+                    ORDER BY t.admission_queued_at NULLS FIRST
+                    FOR UPDATE OF t SKIP LOCKED LIMIT :n""",
+                n=max(1, min(int(limit), 100)))
+            for row in rows:
+                if not force:
+                    state, _timeout = self._admission_decision(
+                        con, row[2], row[5], row[3], row[4])
+                    if state != 'ADMITTED':
+                        continue
+                con.run("""UPDATE agent_turns
+                              SET admission_state='ADMITTED',
+                                  admission_deadline=NULL,
+                                  admission_admitted_at=now()
+                            WHERE id=:i AND admission_state='WAITING'""",
+                        i=row[0])
+                promoted.append({'turn_id': row[0], 'session_id': row[1],
+                                 'owner_id': row[2], 'deployment_id': row[5],
+                                 'agent_id': row[6], 'version_id': row[7]})
+        return promoted
+
+    def expire_waiting(self, limit=100):
+        expired = []
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id FROM agent_turns
+                    WHERE state='QUEUED' AND admission_state='WAITING'
+                      AND admission_deadline IS NOT NULL
+                      AND admission_deadline < now()
+                    ORDER BY admission_deadline FOR UPDATE SKIP LOCKED
+                    LIMIT :n""", n=max(1, min(int(limit), 500)))
+            for (turn_id,) in rows:
+                if self.finish_turn_in_transaction(
+                        con, turn_id, 'FAILED',
+                        error='ADMISSION_QUEUE_TIMEOUT'):
+                    con.run("""UPDATE agent_turns SET admission_state='EXPIRED'
+                                WHERE id=:i""", i=turn_id)
+                    expired.append(turn_id)
+        return expired
 
     # ---------------------------------------------------------------- turns
     def create_turn(self, owner, session_id, input_text, resume_of=None,
@@ -1344,19 +1723,34 @@ class ProductStore:
             if active:
                 raise ProductError('session already has an active turn')
             rows = con.run("SELECT COALESCE(MAX(seq),0)+1 FROM agent_turns WHERE session_id=:s", s=session_id)
+            if not self.check_quota(owner, 'turns_per_session',
+                                    session_id=session_id, connection=con):
+                raise ProductError('turn quota exceeded')
             seq = rows[0][0]
             tid = _id()
+            admission_state, wait_seconds = self._admission_decision(
+                con, owner, parent[0][1], app, eu)
             con.run(
                 """INSERT INTO agent_turns(id,session_id,owner_id,application_id,
-                       end_user_id,seq,input_text,state,resume_of,resume_checkpoint)
+                       end_user_id,seq,input_text,state,resume_of,resume_checkpoint,
+                       admission_state,admission_queued_at,admission_deadline,
+                       admission_admitted_at)
                    VALUES(:i,:s,:o,:app,:eu,:n,:x,'QUEUED',:ro,
-                          (:rc)::jsonb)""",
+                          (:rc)::jsonb,:ad,
+                          CASE WHEN :ad='WAITING' THEN now() END,
+                          CASE WHEN :ad='WAITING' THEN
+                               now()+make_interval(secs => :wait) END,
+                          CASE WHEN :ad='ADMITTED' THEN now() END)""",
                 i=tid, s=session_id, o=owner, app=app, eu=eu, n=seq,
                 x=input_text, ro=resume_of,
                 rc=(json.dumps(resume_checkpoint, ensure_ascii=False)
-                    if resume_checkpoint is not None else None))
+                    if resume_checkpoint is not None else None),
+                ad=admission_state, wait=int(wait_seconds or 0))
             return {'id': tid, 'seq': seq, 'state': 'QUEUED',
-                    'resume_of': resume_of}
+                    'resume_of': resume_of,
+                    'admission_state': admission_state,
+                    'admission_deadline': (time.time() + wait_seconds
+                                           if wait_seconds else None)}
 
     def resume_turn(self, owner, turn_id):
         """Create a new turn that continues a failed turn's safe checkpoint.
@@ -1412,6 +1806,39 @@ class ProductStore:
         with self.ledger._tx() as con:
             con.run("UPDATE agent_turns SET job_id=:j WHERE id=:i", j=job_id, i=turn_id)
 
+    def _converge_approval_stop(self, con, owner, parent_job, decision):
+        """Persist the stop obligation in the approval transaction.
+
+        The waiting request is not the source of truth: a rejected or expired
+        approval must fail the turn and cancel the job even if that request
+        disconnects or its later best-effort calls fail.
+        """
+        # Keep the ledger lock order used by cancel_endpoint_turn: job first,
+        # then the product turn. This avoids a job/turn lock inversion.
+        job = con.run(
+            "SELECT id FROM ledger_jobs WHERE id=:j FOR UPDATE",
+            j=parent_job)
+        if not job:
+            return False
+        rows = con.run(
+            """SELECT id,state FROM agent_turns
+                WHERE job_id=:j AND owner_id=:o FOR UPDATE""",
+            j=parent_job, o=owner)
+        if not rows or rows[0][1] in TERMINAL:
+            return False
+        self.ledger.cancel_job(parent_job, tenant=owner, connection=con)
+        self.finish_turn_in_transaction(
+            con, rows[0][0], "FAILED",
+            error="tool approval " + str(decision).lower())
+        con.run("""UPDATE agent_executions SET state='FAILED',updated_at=now()
+                    WHERE job_id=:j AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
+                j=parent_job)
+        return True
+
+    def fail_turn_for_approval(self, owner, turn_id, parent_job, decision):
+        with self.ledger._tx() as con:
+            return self._converge_approval_stop(con, owner, parent_job, decision)
+
     def create_tool_approval(self, owner, parent_job, kind, payload):
         """Idempotent per (turn, kind, payload) so a retried tool call reuses it."""
         raw = json.dumps(payload or {}, sort_keys=True, ensure_ascii=False)
@@ -1448,7 +1875,7 @@ class ProductStore:
                 i=approval_id, o=owner, ttl=config.APPROVAL_TTL_SECONDS)
             if not rows:
                 raise ProductError("approval not found")
-            current, kind, _, stale = rows[0]
+            current, kind, parent_job, stale = rows[0]
             if current != "PENDING":
                 raise ProductError("approval already decided")
             if stale:
@@ -1466,6 +1893,9 @@ class ProductStore:
                     s=state, a=actor, i=approval_id, o=owner)
                 if not changed:
                     raise ProductError("approval already decided")
+            if state == "REJECTED" or expired:
+                self._converge_approval_stop(
+                    con, owner, parent_job, "EXPIRED" if expired else state)
         if expired:
             raise ProductError("approval expired")
         return {"id": approval_id, "state": state, "kind": kind}
@@ -1478,12 +1908,13 @@ class ProductStore:
             with self.ledger._tx() as con:
                 rows = con.run(
                     """SELECT state,
-                              created_at < now()-make_interval(secs => :ttl)
+                              created_at < now()-make_interval(secs => :ttl),
+                              parent_job_id
                          FROM tool_approvals WHERE id=:i AND owner_id=:o""",
                     i=approval_id, o=owner, ttl=stale_seconds)
                 if not rows:
                     raise ProductError("approval not found")
-                state, stale = rows[0]
+                state, stale, parent_job = rows[0]
                 if state in ("APPROVED", "REJECTED", "EXPIRED"):
                     return state
                 if stale:
@@ -1493,6 +1924,8 @@ class ProductStore:
                             WHERE id=:i AND owner_id=:o AND state='PENDING'
                             RETURNING state""", i=approval_id, o=owner)
                     if changed:
+                        self._converge_approval_stop(
+                            con, owner, parent_job, "EXPIRED")
                         return "EXPIRED"
                     # A concurrent decision won the transition; report it.
                     current = con.run(
@@ -1507,8 +1940,10 @@ class ProductStore:
                 """UPDATE tool_approvals SET state='EXPIRED',
                        decided_at=now()
                     WHERE id=:i AND owner_id=:o AND state='PENDING'
-                    RETURNING state""", i=approval_id, o=owner)
+                    RETURNING state,parent_job_id""", i=approval_id, o=owner)
             if changed:
+                self._converge_approval_stop(
+                    con, owner, changed[0][1], "EXPIRED")
                 return "EXPIRED"
             current = con.run(
                 "SELECT state FROM tool_approvals WHERE id=:i AND owner_id=:o",
@@ -1519,20 +1954,13 @@ class ProductStore:
 
     def notify_approval(self, owner, approval_id, kind, parent_job):
         """Best-effort webhook for pending approvals; never sends tool content."""
-        url = config.APPROVAL_WEBHOOK
-        if not url:
-            return False
         body = {"approval_id": approval_id, "kind": kind,
                 "turn_job": parent_job, "owner": owner}
-        try:
-            request = urllib.request.Request(
-                url, data=json.dumps(body).encode(), method="POST",
-                headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=5) as response:
-                return 200 <= response.status < 300
-        except Exception:
-            log.warning("approval webhook failed for %s", approval_id)
-            return False
+        delivered = self.notify_event(owner, 'approval', body) > 0
+        url = config.APPROVAL_WEBHOOK
+        if url:
+            delivered = self._notification_post(url, '', body) or delivered
+        return delivered
 
     def list_tool_approvals(self, owner, state="PENDING", limit=50):
         with self.ledger._tx() as con:
@@ -1604,7 +2032,8 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,seq,input_text,state,assistant_message,result,checkpoint,
                           error,created_at,completed_at,checkpoint_seq,
-                          checkpoint_safe,resume_of
+                          checkpoint_safe,resume_of,admission_state,
+                          admission_deadline
                      FROM agent_turns
                     WHERE session_id=:s AND owner_id=:o ORDER BY seq""",
                 s=session_id, o=owner)
@@ -1612,7 +2041,8 @@ class ProductStore:
                      'assistant_message': r[4], 'result': r[5], 'checkpoint': r[6],
                      'error': r[7], 'created_at': r[8], 'completed_at': r[9],
                      'checkpoint_seq': r[10], 'checkpoint_safe': r[11],
-                     'resume_of': r[12]}
+                     'resume_of': r[12], 'admission_state': r[13],
+                     'admission_deadline': r[14]}
                     for r in rows]
 
     def get_turn(self, turn_id):
@@ -1620,8 +2050,9 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,session_id,owner_id,seq,input_text,state,job_id,
                           assistant_message,result,checkpoint,error,
-                          application_id,end_user_id,resume_of
-                     FROM agent_turns WHERE id=:i""", i=turn_id)
+                          application_id,end_user_id,resume_of,admission_state
+                     FROM agent_turns WHERE id=:i AND tenant_id=:t""",
+                i=turn_id, t=config.TENANT_ID)
             if not rows:
                 return None
             r = rows[0]
@@ -1630,15 +2061,31 @@ class ProductStore:
                     'assistant_message': r[7], 'result': r[8],
                     'checkpoint': r[9], 'error': r[10],
                     'application_id': r[11], 'end_user_id': r[12],
-                    'resume_of': r[13]}
+                    'resume_of': r[13], 'admission_state': r[14]}
 
     def finish_turn(self, turn_id, state, assistant_message=None, result=None,
                     checkpoint=None, error=None):
         """Close a turn once.  Late worker/reconciler writes cannot overwrite a
         terminal state (for example a user cancellation)."""
         with self.ledger._tx() as con:
-            return self.finish_turn_in_transaction(
+            closed = self.finish_turn_in_transaction(
                 con, turn_id, state, assistant_message, result, checkpoint, error)
+        if closed and state == "FAILED":
+            try:
+                with self.ledger._tx() as con:
+                    rows = con.run(
+                        """SELECT t.owner_id,s.agent_id,t.session_id
+                             FROM agent_turns t
+                             JOIN agent_sessions s ON s.id=t.session_id
+                            WHERE t.id=:i""", i=turn_id)
+                if rows:
+                    self.notify_event(rows[0][0], 'turn_failed', {
+                        'turn_id': turn_id, 'agent_id': rows[0][1],
+                        'session_id': rows[0][2],
+                        'error': str(error or '')[:300]})
+            except Exception:
+                log.warning("turn failure notification failed for %s", turn_id, exc_info=True)
+        return closed
 
     @staticmethod
     def finish_turn_in_transaction(con, turn_id, state, assistant_message=None,
@@ -1991,17 +2438,29 @@ class ProductStore:
                 i=cid, o=owner, n=name, b=base_url, m=model, s=secret_ref)
             return cid
 
+    def finish_tool_invocations_for_job(self, job_id, state, error=None):
+        if state not in ('SUCCEEDED', 'FAILED', 'CANCELLED', 'UNKNOWN',
+                         'PARTIAL'):
+            return
+        with self.ledger._tx() as con:
+            con.run("""UPDATE tool_invocations SET state=:st,error=:e,
+                           finished_at=now()
+                        WHERE job_id=:j AND state IN ('STARTED','PENDING')
+                          AND managed_by='job'""",
+                    st=state, e=str(error or '')[:500] or None, j=job_id)
+
     def record_usage(self, owner, kind, quantity=1, unit='count', agent_id=None,
                      session_id=None, execution_id=None, detail=None,
                      application_id=None, end_user_id=None):
         with self.ledger._tx() as con:
             con.run(
-                """INSERT INTO usage_events(id,owner_id,application_id,end_user_id,
-                       agent_id,session_id,execution_id,kind,quantity,unit,detail)
-                   VALUES(:i,:o,:app,:eu,:a,:s,:e,:k,:q,:u,(:d)::jsonb)""",
-                i=_id(), o=owner, app=application_id, eu=end_user_id, a=agent_id,
-                s=session_id, e=execution_id, k=kind, q=quantity, u=unit,
-                d=json.dumps(detail or {}))
+                """INSERT INTO usage_events(id,owner_id,tenant_id,application_id,
+                       end_user_id,agent_id,session_id,execution_id,kind,quantity,
+                       unit,detail)
+                   VALUES(:i,:o,:t,:app,:eu,:a,:s,:e,:k,:q,:u,(:d)::jsonb)""",
+                i=_id(), o=owner, t=config.TENANT_ID, app=application_id,
+                eu=end_user_id, a=agent_id, s=session_id, e=execution_id,
+                k=kind, q=quantity, u=unit, d=json.dumps(detail or {}))
 
     def record_model_usage(self, session, execution_id, source, connection_id, started,
                            result=None):
@@ -2056,11 +2515,12 @@ class ProductStore:
               application_id=None, end_user_id=None, connection=None):
         with (nullcontext(connection) if connection is not None else self.ledger._tx()) as con:
             con.run(
-                """INSERT INTO audit_events(id,owner_id,application_id,end_user_id,
-                       actor,action,resource,detail)
-                   VALUES(:i,:o,:app,:eu,:a,:ac,:r,(:d)::jsonb)""",
-                i=_id(), o=owner, app=application_id, eu=end_user_id, a=actor,
-                ac=action, r=resource, d=json.dumps(detail or {}))
+                """INSERT INTO audit_events(id,owner_id,tenant_id,application_id,
+                       end_user_id,actor,action,resource,detail)
+                   VALUES(:i,:o,:t,:app,:eu,:a,:ac,:r,(:d)::jsonb)""",
+                i=_id(), o=owner, t=config.TENANT_ID, app=application_id,
+                eu=end_user_id, a=actor, ac=action, r=resource,
+                d=json.dumps(detail or {}))
 
     def recent_audit(self, owner=None, limit=100):
         with self.ledger._tx() as con:
@@ -2318,11 +2778,223 @@ class ProductStore:
                     for r in rows]
 
     # -------------------------------------------------------------- quotas
+    def get_quotas(self, owner):
+        with self.ledger._tx() as con:
+            overrides = {r[0]: int(r[1]) for r in con.run(
+                "SELECT key,limit_value FROM owner_quotas WHERE owner_id=:o",
+                o=owner)}
+            used = {
+                "agents": int(con.run(
+                    "SELECT count(*) FROM platform_agents WHERE user_id=:o "
+                    "AND deleted_at IS NULL", o=owner)[0][0]),
+                "sessions": int(con.run(
+                    "SELECT count(*) FROM agent_sessions WHERE owner_id=:o",
+                    o=owner)[0][0]),
+                "versions": int(con.run(
+                    "SELECT count(*) FROM agent_versions WHERE owner_id=:o "
+                    "AND debug=FALSE", o=owner)[0][0]),
+            }
+        items = []
+        for key, (default, low, high) in DEFAULT_QUOTAS.items():
+            items.append({'key': key, 'default': default,
+                          'limit': overrides.get(key, default),
+                          'override': key in overrides,
+                          'min': low, 'max': high})
+        return {'items': items, 'usage': used}
+
+    def set_quotas(self, owner, updates):
+        if not isinstance(updates, dict) or not updates:
+            raise ProductError('quota updates required')
+        with self.ledger._tx() as con:
+            from .lifecycle import lock_owner
+            lock_owner(con, owner)
+            for key, value in updates.items():
+                if key not in DEFAULT_QUOTAS:
+                    raise ProductError('unknown quota key: %s' % key)
+                default, low, high = DEFAULT_QUOTAS[key]
+                value = int(value)
+                if not low <= value <= high:
+                    raise ProductError('quota %s must be %d-%d'
+                                       % (key, low, high))
+                if value == default:
+                    con.run("DELETE FROM owner_quotas WHERE owner_id=:o "
+                            "AND key=:k", o=owner, k=key)
+                else:
+                    con.run("""INSERT INTO owner_quotas(owner_id,key,limit_value)
+                                  VALUES(:o,:k,:v)
+                               ON CONFLICT (owner_id,key) DO UPDATE
+                                 SET limit_value=EXCLUDED.limit_value,
+                                     updated_at=now()""",
+                            o=owner, k=key, v=value)
+        return self.get_quotas(owner)
+
+    def ops_overview(self, owner, limit=20):
+        with self.ledger._tx() as con:
+            jobs = {r[0]: int(r[1]) for r in con.run(
+                "SELECT state,count(*) FROM ledger_jobs WHERE tenant=:o "
+                "GROUP BY state", o=owner)}
+            turns = {r[0]: int(r[1]) for r in con.run(
+                "SELECT state,count(*) FROM agent_turns WHERE owner_id=:o "
+                "GROUP BY state", o=owner)}
+            failed = [{'id': r[0], 'kind': r[1], 'attempts': int(r[2]),
+                       'error': (r[3] or '')[:300], 'updated_at': r[4]}
+                      for r in con.run(
+                          """SELECT id,kind,attempts,last_error,updated_at
+                               FROM ledger_jobs WHERE tenant=:o AND state='FAILED'
+                              ORDER BY updated_at DESC LIMIT :l""",
+                          o=owner, l=min(int(limit), 100))]
+            release_pending = int(con.run(
+                """SELECT count(*) FROM ledger_jobs WHERE tenant=:o
+                    AND release_state NOT IN ('NONE','RELEASED')""",
+                o=owner)[0][0])
+            runtime_entries = int(con.run(
+                """SELECT count(*) FROM ledger_jobs WHERE tenant=:o
+                    AND runtime_ref IS NOT NULL
+                    AND runtime_state NOT IN ('none','released')""",
+                o=owner)[0][0])
+        pool = []
+        try:
+            with self.ledger._tx() as con:
+                if con.run("SELECT to_regclass('public.container_pool_entries')")[0][0]:
+                    pool = [{'state': r[0], 'count': int(r[1])} for r in con.run(
+                        "SELECT state,count(*) FROM container_pool_entries "
+                        "GROUP BY state")]
+        except Exception:
+            pool = []
+        active = sum(turns.get(key, 0) for key in
+                     ('QUEUED', 'RUNNING', 'RECOVERING'))
+        return {'jobs': jobs, 'turns': turns, 'active_turns': active,
+                'release_pending': release_pending,
+                'runtime_entries': runtime_entries, 'pool': pool,
+                'failed': failed}
+
+    # ------------------------------------------------------- notifications
+    @staticmethod
+    def _notification_url(url):
+        from . import mcp_external
+        try:
+            return mcp_external.validate_url(url)
+        except mcp_external.MCPExternalError as exc:
+            raise ProductError(str(exc)) from None
+
+    def create_notification(self, owner, url, events=None, secret=''):
+        url = self._notification_url(url)
+        selected = [event for event in NOTIFICATION_EVENTS
+                    if event in (events or ('approval',))]
+        if not selected:
+            raise ProductError('at least one notification event is required')
+        ciphertext = None
+        if secret:
+            from . import model_gateway
+            ciphertext = model_gateway._encrypt(str(secret)[:200])
+        with self.ledger._tx() as con:
+            channel_id = _id()
+            con.run("""INSERT INTO notification_channels(
+                           id,owner_id,tenant_id,url,events,secret_ciphertext)
+                       VALUES(:i,:o,:t,:u,:e,:s)""",
+                    i=channel_id, o=owner, t=config.TENANT_ID, u=url,
+                    e=selected, s=ciphertext)
+        return self.get_notification(owner, channel_id)
+
+    def get_notification(self, owner, channel_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,url,events,secret_ciphertext,state,created_at
+                     FROM notification_channels
+                    WHERE id=:i AND owner_id=:o AND state!='DELETED'""",
+                i=channel_id, o=owner)
+        if not rows:
+            raise ProductError('notification channel not found')
+        r = rows[0]
+        return {'id': r[0], 'url': r[1], 'events': list(r[2] or []),
+                'has_secret': bool(r[3]), 'state': r[4], 'created_at': r[5]}
+
+    def list_notifications(self, owner):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,url,events,secret_ciphertext,state,created_at
+                     FROM notification_channels
+                    WHERE owner_id=:o AND state!='DELETED'
+                    ORDER BY created_at DESC""", o=owner)
+        return [{'id': r[0], 'url': r[1], 'events': list(r[2] or []),
+                 'has_secret': bool(r[3]), 'state': r[4],
+                 'created_at': r[5]} for r in rows]
+
+    def delete_notification(self, owner, channel_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """UPDATE notification_channels SET state='DELETED',
+                       updated_at=now()
+                    WHERE id=:i AND owner_id=:o AND state='ACTIVE'
+                    RETURNING id""", i=channel_id, o=owner)
+            if not rows:
+                raise ProductError('notification channel not found')
+        return {'id': channel_id, 'state': 'DELETED'}
+
+    def _notification_post(self, url, secret, body):
+        import hmac
+        import hashlib as _hashlib
+        from . import mcp_external
+        raw = json.dumps(body, separators=(",", ":")).encode()
+        headers = {}
+        if secret:
+            headers["X-AgentOne-Signature"] = "sha256=" + hmac.new(
+                secret.encode(), raw, _hashlib.sha256).hexdigest()
+        try:
+            # The same request-time SSRF policy as external MCP; no redirects
+            # and no credential forwarding.
+            status, _headers, _raw = mcp_external.post_bytes(
+                url, headers, raw, timeout=5)
+            return 200 <= status < 300
+        except Exception:
+            log.warning("notification webhook failed for %s", url)
+            return False
+
+    def notify_event(self, owner, event, payload):
+        """Best-effort fan-out to the owner's active channels."""
+        sent = 0
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,url,secret_ciphertext FROM notification_channels
+                    WHERE owner_id=:o AND state='ACTIVE' AND CAST(:e AS text) = ANY(events)""",
+                o=owner, e=event)
+        for channel_id, url, ciphertext in rows:
+            secret = ''
+            if ciphertext:
+                try:
+                    from . import model_gateway
+                    secret = model_gateway._decrypt(ciphertext) or ''
+                except Exception:
+                    secret = ''
+            body = dict(payload or {})
+            body.update({'event': event, 'owner': owner,
+                         'channel_id': channel_id})
+            if self._notification_post(url, secret, body):
+                sent += 1
+        return sent
+
+    def test_notification(self, owner, channel_id):
+        channel = self.get_notification(owner, channel_id)
+        with self.ledger._tx() as con:
+            rows = con.run(
+                "SELECT secret_ciphertext FROM notification_channels "
+                "WHERE id=:i AND owner_id=:o", i=channel_id, o=owner)
+        secret = ''
+        if rows and rows[0][0]:
+            try:
+                from . import model_gateway
+                secret = model_gateway._decrypt(rows[0][0]) or ''
+            except Exception:
+                secret = ''
+        ok = self._notification_post(
+            channel['url'], secret,
+            {'event': 'test', 'owner': owner, 'channel_id': channel_id})
+        if not ok:
+            raise ProductError('notification test failed')
+        return {'id': channel_id, 'delivered': True}
+
     def check_quota(self, owner, key, increment=1, connection=None, **ctx):
-        limits = {'agents': 20, 'versions_per_agent': 20, 'sessions_per_agent': 50,
-                  'turns_per_session': 100, 'files_per_session': 64,
-                  'session_bytes': 8388608,
-                  'application_turns_per_minute': 60}
+        limits = {name: spec[0] for name, spec in DEFAULT_QUOTAS.items()}
         with (nullcontext(connection) if connection is not None else self.ledger._tx()) as con:
             if key == 'agents':
                 rows = con.run("SELECT count(*) FROM platform_agents WHERE user_id=:o AND deleted_at IS NULL", o=owner)
@@ -2349,4 +3021,8 @@ class ProductStore:
                     a=ctx.get('application_id'))
             else:
                 return True
-            return int(rows[0][0]) + increment <= limits[key]
+            override = con.run(
+                """SELECT limit_value FROM owner_quotas
+                    WHERE owner_id=:o AND key=:k""", o=owner, k=key)
+            limit = int(override[0][0]) if override else limits[key]
+            return int(rows[0][0]) + increment <= limit

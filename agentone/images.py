@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS registry_accounts (
 );
 ALTER TABLE registry_accounts
   ADD COLUMN IF NOT EXISTS actions TEXT[] NOT NULL DEFAULT '{pull,push}';
+ALTER TABLE registry_accounts
+  ALTER COLUMN repository_id DROP NOT NULL;
+ALTER TABLE registry_accounts
+  ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'repository';
 CREATE INDEX IF NOT EXISTS registry_accounts_owner
   ON registry_accounts(owner_id, state);
 CREATE TABLE IF NOT EXISTS image_captures (
@@ -145,7 +149,12 @@ def htpasswd_digest(password):
         raise ImageError("bcrypt backend unavailable") from exc
     if not hasattr(crypt, "METHOD_BLOWFISH"):
         raise ImageError("blowfish crypt backend unavailable")
-    return crypt.crypt(str(password), crypt.mksalt(crypt.METHOD_BLOWFISH))
+    line = crypt.crypt(str(password), crypt.mksalt(crypt.METHOD_BLOWFISH))
+    # Some libc implementations silently fall back to DES (13 chars). Treat
+    # that as an unavailable backend instead of storing a weak hash.
+    if not isinstance(line, str) or not line.startswith("$2") or len(line) != 60:
+        raise ImageError("bcrypt backend returned an invalid hash")
+    return line
 
 
 def _row_repository(r):
@@ -153,6 +162,16 @@ def _row_repository(r):
             "runtime_kinds": list(r[4] or []), "quota_bytes": int(r[5]),
             "capture_enabled": bool(r[6]), "state": r[7],
             "created_at": r[8]}
+
+
+def _row_repository_summary(r):
+    repo = _row_repository(r[:9])
+    repo.update({"used_bytes": int(r[9] or 0),
+                 "version_count": int(r[10] or 0),
+                 "approved_count": int(r[11] or 0),
+                 "pending_count": int(r[12] or 0),
+                 "last_version_at": r[13]})
+    return repo
 
 
 def _row_version(r):
@@ -169,6 +188,20 @@ REPO_COLUMNS = """id,owner_id,name,namespace,runtime_kinds,quota_bytes,
 VERSION_COLUMNS = """id,repository_id,owner_id,digest,runtime_kind,size_bytes,
                      media_type,source,source_ref,scan_state,scan_summary,sbom,
                      approval_state,decided_by,decided_at,created_at"""
+VERSION_COLUMNS_ALIAS = """v.id,v.repository_id,v.owner_id,v.digest,
+       v.runtime_kind,v.size_bytes,v.media_type,v.source,v.source_ref,
+       v.scan_state,v.scan_summary,v.sbom,v.approval_state,v.decided_by,
+       v.decided_at,v.created_at"""
+REPO_SUMMARY_SQL = """SELECT r.id,r.owner_id,r.name,r.namespace,r.runtime_kinds,
+       r.quota_bytes,r.capture_enabled,r.state,r.created_at,
+       COALESCE(SUM(v.size_bytes) FILTER (WHERE v.approval_state<>'REJECTED'),0),
+       COUNT(v.id),
+       COUNT(v.id) FILTER (WHERE v.approval_state='APPROVED'),
+       COUNT(v.id) FILTER (WHERE v.approval_state='PENDING'),
+       MAX(v.created_at)
+  FROM image_repositories r
+  LEFT JOIN image_versions v ON v.repository_id=r.id
+ WHERE r.owner_id=:o AND r.tenant_id=:t"""
 
 
 class ImageStore:
@@ -176,11 +209,15 @@ class ImageStore:
         self.ledger = ledger
 
     def init(self):
-        with self.ledger._tx() as con:
+        with self.ledger._tx(privileged=True) as con:
             con.run("SELECT pg_advisory_xact_lock(hashtext('agentone-image-schema'))")
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
+            from . import tenancy
+            tenancy.ensure_columns(con, tenancy.IMAGE_TABLES)
+            tenancy.enable_rls(con)
+            tenancy.ensure_app_role(con)
 
     # ------------------------------------------------------------- repositories
     def create_repository(self, owner, name, runtime_kinds=("container",),
@@ -205,11 +242,11 @@ class ImageStore:
             repo_id = str(uuid.uuid4())
             con.run(
                 """INSERT INTO image_repositories(
-                       id,owner_id,name,namespace,runtime_kinds,quota_bytes,
-                       capture_enabled)
-                   VALUES(:i,:o,:n,:ns,:k,:q,:c)""",
-                i=repo_id, o=owner, n=name, ns=namespace, k=kinds,
-                q=quota, c=bool(capture_enabled))
+                       id,owner_id,tenant_id,name,namespace,runtime_kinds,
+                       quota_bytes,capture_enabled)
+                   VALUES(:i,:o,:t,:n,:ns,:k,:q,:c)""",
+                i=repo_id, o=owner, t=config.TENANT_ID, n=name, ns=namespace,
+                k=kinds, q=quota, c=bool(capture_enabled))
             rows = con.run("SELECT " + REPO_COLUMNS +
                            " FROM image_repositories WHERE id=:i", i=repo_id)
         return _row_repository(rows[0])
@@ -217,10 +254,27 @@ class ImageStore:
     def list_repositories(self, owner):
         with self.ledger._tx() as con:
             rows = con.run(
-                "SELECT " + REPO_COLUMNS +
-                " FROM image_repositories WHERE owner_id=:o ORDER BY created_at DESC",
-                o=owner)
-        return [_row_repository(r) for r in rows]
+                REPO_SUMMARY_SQL + " GROUP BY r.id ORDER BY r.created_at DESC",
+                o=owner, t=config.TENANT_ID)
+        return [_row_repository_summary(r) for r in rows]
+
+    def repository_detail(self, owner, repo_id):
+        with self.ledger._tx() as con:
+            self._repository(con, owner, repo_id, active=False)
+            rows = con.run(REPO_SUMMARY_SQL + " AND r.id=:i GROUP BY r.id",
+                           o=owner, t=config.TENANT_ID, i=repo_id)
+            accounts = con.run(
+                """SELECT count(*) FROM registry_accounts
+                    WHERE repository_id=:r AND tenant_id=:t AND state='ACTIVE'""",
+                r=repo_id, t=config.TENANT_ID)[0][0]
+            used, _ = self._repository_usage(
+                con, owner, repo_id, active_only=False)
+        if not rows:
+            raise ImageError("repository not found")
+        detail = _row_repository_summary(rows[0])
+        detail["active_accounts"] = int(accounts)
+        detail["in_use"] = used
+        return detail
 
     def _repository(self, con, owner, repo_id, active=True):
         rows = con.run(
@@ -279,12 +333,13 @@ class ImageStore:
             version_id = str(uuid.uuid4())
             con.run(
                 """INSERT INTO image_versions(
-                       id,repository_id,owner_id,digest,runtime_kind,size_bytes,
-                       media_type,source,source_ref)
-                   VALUES(:i,:r,:o,:d,:k,:s,:m,:src,:ref)
+                       id,repository_id,owner_id,tenant_id,digest,runtime_kind,
+                       size_bytes,media_type,source,source_ref)
+                   VALUES(:i,:r,:o,:t,:d,:k,:s,:m,:src,:ref)
                    ON CONFLICT (repository_id,digest) DO NOTHING""",
-                i=version_id, r=repo_id, o=owner, d=digest, k=runtime_kind,
-                s=size, m=str(media_type or "")[:200], src=source,
+                i=version_id, r=repo_id, o=owner, t=config.TENANT_ID,
+                d=digest, k=runtime_kind, s=size,
+                m=str(media_type or "")[:200], src=source,
                 ref=str(source_ref or "")[:500] or None)
             rows = con.run("SELECT " + VERSION_COLUMNS +
                            " FROM image_versions WHERE repository_id=:r AND digest=:d",
@@ -296,8 +351,93 @@ class ImageStore:
             self._repository(con, owner, repo_id, active=False)
             rows = con.run(
                 "SELECT " + VERSION_COLUMNS + " FROM image_versions "
-                "WHERE repository_id=:r ORDER BY created_at DESC", r=repo_id)
-        return [_row_version(r) for r in rows]
+                "WHERE repository_id=:r AND tenant_id=:t "
+                "ORDER BY created_at DESC", r=repo_id, t=config.TENANT_ID)
+            versions = [_row_version(r) for r in rows]
+            usage = self._usage_rows(con, owner, [v["digest"] for v in versions])
+        for version in versions:
+            version["used_by"] = usage.get(version["digest"], [])
+            version["in_use"] = bool(version["used_by"])
+        return versions
+
+    def usage_for_digest(self, owner, digest):
+        with self.ledger._tx() as con:
+            return self._usage_rows(con, owner, [digest]).get(digest, [])
+
+    def version_detail(self, owner, version_id):
+        with self.ledger._tx() as con:
+            rows = con.run("SELECT " + VERSION_COLUMNS +
+                           " FROM image_versions WHERE id=:i AND owner_id=:o",
+                           i=version_id, o=owner)
+            if not rows:
+                raise ImageError("image version not found")
+            version = _row_version(rows[0])
+            repo = con.run(
+                "SELECT " + REPO_COLUMNS +
+                " FROM image_repositories WHERE id=:i AND owner_id=:o",
+                i=version["repository_id"], o=owner)
+            usage = self._usage_rows(con, owner, [version["digest"]])
+        version["repository"] = _row_repository(repo[0]) if repo else None
+        version["used_by"] = usage.get(version["digest"], [])
+        version["in_use"] = bool(version["used_by"])
+        return version
+
+    def _usage_rows(self, con, owner, digests):
+        """Which drafts, versions and services reference these digests."""
+        digests = [d for d in dict.fromkeys(digests or []) if d]
+        if not digests:
+            return {}
+        raw = json.dumps(digests)
+        rows = con.run(
+            """SELECT d.image_digest,'draft',d.agent_id,a.name,d.updated_at
+                 FROM agent_drafts d JOIN platform_agents a ON a.id=d.agent_id
+                WHERE d.owner_id=:o AND d.tenant_id=:t
+                  AND d.image_digest IN (SELECT jsonb_array_elements_text((:d)::jsonb))
+               UNION ALL
+               SELECT v.image_digest,'version',v.id,a.name,v.created_at
+                 FROM agent_versions v JOIN platform_agents a ON a.id=v.agent_id
+                WHERE v.owner_id=:o AND v.tenant_id=:t
+                  AND v.image_digest IN (SELECT jsonb_array_elements_text((:d)::jsonb))
+               UNION ALL
+               SELECT v.image_digest,'deployment',p.id,p.name,p.updated_at
+                 FROM agent_deployments p
+                 JOIN agent_versions v ON v.id=p.active_version_id
+                WHERE p.owner_id=:o AND p.tenant_id=:t AND p.state<>'DELETED'
+                  AND v.image_digest IN (SELECT jsonb_array_elements_text((:d)::jsonb))""",
+            o=owner, t=config.TENANT_ID, d=raw)
+        usage = {}
+        for digest, kind, record_id, name, at in rows:
+            usage.setdefault(digest, []).append(
+                {"kind": kind, "id": record_id, "name": name, "at": at})
+        return usage
+
+    def _repository_usage(self, con, owner, repo_id, active_only=True):
+        sql = ("SELECT digest FROM image_versions "
+               "WHERE repository_id=:r AND tenant_id=:t")
+        if active_only:
+            sql += " AND approval_state<>'REJECTED'"
+        rows = con.run(sql, r=repo_id, t=config.TENANT_ID)
+        usage = self._usage_rows(con, owner, [row[0] for row in rows])
+        return bool(usage), usage
+
+    def set_repository_state(self, owner, repo_id, action):
+        if action not in ("offline", "restore", "delete"):
+            raise ImageError("action must be offline, restore or delete")
+        target = {"offline": "OFFLINE", "restore": "ACTIVE",
+                  "delete": "DELETED"}[action]
+        with self.ledger._tx() as con:
+            repo = self._repository(con, owner, repo_id, active=False)
+            if action == "delete":
+                if repo["state"] != "OFFLINE":
+                    raise ImageError("repository must be offline before delete")
+                used, _ = self._repository_usage(con, owner, repo_id)
+                if used:
+                    raise ImageError("repository is still referenced by an agent")
+            con.run(
+                "UPDATE image_repositories SET state=:s "
+                "WHERE id=:i AND owner_id=:o AND tenant_id=:t",
+                s=target, i=repo_id, o=owner, t=config.TENANT_ID)
+        return self._repo_by_id(owner, repo_id)
 
     def _version(self, con, owner, version_id):
         rows = con.run("SELECT " + VERSION_COLUMNS +
@@ -339,6 +479,46 @@ class ImageStore:
                     s=state, a=actor, i=version_id)
         return {"id": version_id, "approval_state": state}
 
+    def deployable_digest(self, owner, digest):
+        """Catalog gate for BYO image: an approved digest owned by the caller."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT """ + VERSION_COLUMNS_ALIAS + """,r.name,r.namespace
+                     FROM image_versions v
+                     JOIN image_repositories r ON r.id=v.repository_id
+                    WHERE v.owner_id=:o AND v.tenant_id=:t AND v.digest=:d
+                      AND r.state='ACTIVE' AND v.scan_state='PASSED'
+                      AND v.approval_state='APPROVED'
+                      AND v.runtime_kind = ANY(r.runtime_kinds)""",
+                o=owner, t=config.TENANT_ID, d=str(digest or "").strip().lower())
+        if not rows:
+            raise ImageError("image is not an approved catalog digest")
+        version = _row_version(rows[0])
+        version["repository_name"] = rows[0][16]
+        version["namespace"] = rows[0][17]
+        return version
+
+    def list_deployable(self, owner):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT """ + VERSION_COLUMNS_ALIAS + """,
+                          r.name,r.namespace
+                     FROM image_versions v
+                     JOIN image_repositories r ON r.id=v.repository_id
+                    WHERE v.owner_id=:o AND v.tenant_id=:t
+                      AND r.state='ACTIVE' AND v.scan_state='PASSED'
+                      AND v.approval_state='APPROVED'
+                      AND v.runtime_kind = ANY(r.runtime_kinds)
+                    ORDER BY v.created_at DESC""",
+                o=owner, t=config.TENANT_ID)
+        items = []
+        for row in rows:
+            version = _row_version(row)
+            version["repository_name"] = row[16]
+            version["namespace"] = row[17]
+            items.append(version)
+        return items
+
     def deployable(self, owner, version_id):
         """Deployment gate: active repo, passed scan, approved digest."""
         with self.ledger._tx() as con:
@@ -373,11 +553,31 @@ class ImageStore:
                     o=owner, r=repo_id)
             account_id = str(uuid.uuid4())
             con.run("""INSERT INTO registry_accounts(
-                           id,owner_id,repository_id,username,htpasswd,actions)
-                       VALUES(:i,:o,:r,:u,:h,:a)""",
-                    i=account_id, o=owner, r=repo_id, u=username, h=line,
-                    a=actions)
+                           id,owner_id,tenant_id,repository_id,username,htpasswd,
+                           actions)
+                       VALUES(:i,:o,:t,:r,:u,:h,:a)""",
+                    i=account_id, o=owner, t=config.TENANT_ID, r=repo_id,
+                    u=username, h=line, a=actions)
         return {"id": account_id, "username": username, "password": password}
+
+    def issue_tenant_puller(self, owner):
+        """One active tenant-wide pull account used by cluster nodes."""
+        password = secrets.token_urlsafe(24)
+        username = "t-%s-%s" % (str(config.TENANT_ID)[:8], secrets.token_hex(4))
+        line = htpasswd_digest(password)
+        with self.ledger._tx() as con:
+            con.run("""UPDATE registry_accounts SET state='REVOKED',revoked_at=now()
+                        WHERE scope='tenant' AND tenant_id=:t AND state='ACTIVE'""",
+                    t=config.TENANT_ID)
+            account_id = str(uuid.uuid4())
+            con.run("""INSERT INTO registry_accounts(
+                           id,owner_id,tenant_id,repository_id,username,htpasswd,
+                           actions,scope)
+                       VALUES(:i,:o,:t,NULL,:u,:h,'{pull}','tenant')""",
+                    i=account_id, o=owner, t=config.TENANT_ID,
+                    u=username, h=line)
+        return {"id": account_id, "username": username,
+                "password": password, "scope": "tenant", "actions": ["pull"]}
 
     def revoke_registry_account(self, owner, account_id):
         with self.ledger._tx() as con:
@@ -393,29 +593,49 @@ class ImageStore:
         with self.ledger._tx() as con:
             if repo_id:
                 self._repository(con, owner, repo_id, active=False)
-                rows = con.run("""SELECT id,repository_id,username,state,created_at
+                rows = con.run("""SELECT id,repository_id,username,state,
+                                           actions,created_at,revoked_at
                                     FROM registry_accounts
                                    WHERE owner_id=:o AND repository_id=:r
+                                     AND scope='repository'
                                    ORDER BY created_at DESC""", o=owner, r=repo_id)
             else:
-                rows = con.run("""SELECT id,repository_id,username,state,created_at
+                rows = con.run("""SELECT id,repository_id,username,state,
+                                           actions,created_at,revoked_at
                                     FROM registry_accounts WHERE owner_id=:o
+                                     AND scope='repository'
                                    ORDER BY created_at DESC""", o=owner)
         return [{"id": r[0], "repository_id": r[1], "username": r[2],
-                 "state": r[3], "created_at": r[4]} for r in rows]
+                 "state": r[3], "actions": list(r[4] or []),
+                 "created_at": r[5], "revoked_at": r[6]} for r in rows]
+
+    def list_credentials(self, owner, repo_id):
+        with self.ledger._tx() as con:
+            self._repository(con, owner, repo_id, active=False)
+            rows = con.run(
+                """SELECT id,repository_id,actions,state,expires_at,created_at
+                     FROM image_credentials
+                    WHERE owner_id=:o AND repository_id=:r AND tenant_id=:t
+                    ORDER BY created_at DESC""",
+                o=owner, r=repo_id, t=config.TENANT_ID)
+        return [{"id": r[0], "repository_id": r[1], "actions": list(r[2] or []),
+                 "state": r[3], "expires_at": r[4], "created_at": r[5]}
+                for r in rows]
 
     def verify_registry_account(self, username, password):
         """Basic-auth verification for the registry token endpoint."""
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT a.id,a.repository_id,a.htpasswd,a.actions,r.namespace
+                """SELECT a.id,a.repository_id,a.htpasswd,a.actions,
+                          a.scope,a.tenant_id,r.namespace
                      FROM registry_accounts a
-                     JOIN image_repositories r ON r.id=a.repository_id
+                     LEFT JOIN image_repositories r ON r.id=a.repository_id
                     WHERE a.username=:u AND a.state='ACTIVE'""",
                 u=str(username or ""))
         if not rows:
             raise ImageError("invalid registry credentials")
-        account_id, repository_id, stored, actions, namespace = rows[0]
+        (account_id, repository_id, stored, actions, scope, tenant_id,
+         namespace) = rows[0]
         try:
             import crypt
             valid = crypt.crypt(str(password or ""), stored) == stored
@@ -424,15 +644,21 @@ class ImageStore:
         if not valid:
             raise ImageError("invalid registry credentials")
         return {"id": account_id, "repository_id": repository_id,
-                "actions": list(actions or []), "namespace": namespace}
+                "actions": list(actions or []), "namespace": namespace,
+                "scope": scope or "repository",
+                "tenant_id": tenant_id or "default"}
 
     def repository_by_namespace(self, namespace):
         with self.ledger._tx() as con:
             rows = con.run(
-                "SELECT " + REPO_COLUMNS +
+                "SELECT " + REPO_COLUMNS + ",tenant_id"
                 " FROM image_repositories WHERE namespace=:n",
                 n=str(namespace or ""))
-        return _row_repository(rows[0]) if rows else None
+        if not rows:
+            return None
+        repo = _row_repository(rows[0][:9])
+        repo["tenant_id"] = rows[0][9]
+        return repo
 
     def render_htpasswd(self):
         with self.ledger._tx() as con:
@@ -452,10 +678,11 @@ class ImageStore:
                 raise ImageError("capture is disabled for this repository")
             capture_id = str(uuid.uuid4())
             con.run("""INSERT INTO image_captures(
-                           id,repository_id,owner_id,source_kind,source_ref,requested_by)
-                       VALUES(:i,:r,:o,:k,:s,:u)""",
-                    i=capture_id, r=repo_id, o=owner, k=source_kind,
-                    s=str(source_ref)[:500], u=owner)
+                           id,repository_id,owner_id,tenant_id,source_kind,
+                           source_ref,requested_by)
+                       VALUES(:i,:r,:o,:t,:k,:s,:u)""",
+                    i=capture_id, r=repo_id, o=owner, t=config.TENANT_ID,
+                    k=source_kind, s=str(source_ref)[:500], u=owner)
         return {"id": capture_id, "state": "REQUESTED"}
 
     def list_captures(self, owner, repo_id):
@@ -482,9 +709,11 @@ class ImageStore:
             self._repository(con, owner, repo_id)
             cred_id = str(uuid.uuid4())
             con.run("""INSERT INTO image_credentials(
-                           id,repository_id,owner_id,actions,expires_at)
-                       VALUES(:i,:r,:o,:a,to_timestamp(:e))""",
-                    i=cred_id, r=repo_id, o=owner, a=actions, e=expires)
+                           id,repository_id,owner_id,tenant_id,actions,
+                           expires_at)
+                       VALUES(:i,:r,:o,:t,:a,to_timestamp(:e))""",
+                    i=cred_id, r=repo_id, o=owner, t=config.TENANT_ID,
+                    a=actions, e=expires)
         claims = {"cid": cred_id, "repo": repo_id, "owner": owner,
                   "act": actions, "exp": expires,
                   "nonce": secrets.token_hex(8)}

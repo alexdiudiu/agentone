@@ -23,9 +23,12 @@ def _config():
     base = (os.environ.get('AGENTONE_MODEL_BASE_URL') or '').rstrip('/')
     name = os.environ.get('AGENTONE_MODEL_NAME') or ''
     key = os.environ.get('AGENTONE_MODEL_KEY') or ''
-    if not base or not name or not key:
+    provider = (os.environ.get('AGENTONE_MODEL_PROVIDER') or 'anthropic').lower()
+    if provider not in ('anthropic', 'openai'):
+        raise ModelError('unsupported model provider')
+    if not base or not name or (provider != 'openai' and not key):
         raise ModelError('model connection is not configured')
-    return base, name, key
+    return base, name, key, provider
 
 
 def _connection(connection=None):
@@ -37,8 +40,7 @@ def _connection(connection=None):
         if not base or not name or (provider != 'openai' and not key):
             raise ModelError('model connection is incomplete')
         return base, name, key, provider
-    base, name, key = _config()
-    return base, name, key, 'anthropic'
+    return _config()
 
 
 def _bounded(value, limit):
@@ -58,6 +60,27 @@ def _opener(registered=False):
     proxies = {'http': proxy, 'https': proxy} if proxy else {}
     handlers = [_NoRedirect()] if registered else []
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), *handlers)
+
+
+def _parse_tool_arguments(raw):
+    """Parse streamed JSON arguments; local models can truncate the tail."""
+    text = str(raw or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    candidates = [text]
+    for count in (1, 2, 3):
+        candidates.append(text + "}" * count)
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise ModelError('model tool arguments invalid')
 
 
 def _parse_anthropic(data, name):
@@ -103,12 +126,8 @@ def _parse_openai(data, name):
         blocks.append({'type': 'text', 'text': text[:32000]})
     for call in message.get('tool_calls') or []:
         function = (call or {}).get('function') or {}
-        try:
-            arguments = json.loads(function.get('arguments') or '{}')
-        except ValueError:
-            raise ModelError('model tool arguments invalid') from None
-        if not isinstance(arguments, dict):
-            raise ModelError('model tool arguments invalid')
+        arguments = _parse_tool_arguments(
+            function.get('arguments') or '{}')
         blocks.append({'type': 'tool_use', 'id': str(call.get('id') or ''),
                        'name': str(function.get('name') or ''),
                        'input': arguments})

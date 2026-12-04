@@ -1,5 +1,6 @@
 """Registry v2 token auth: per-repository scoped RS256 JWTs."""
 import base64
+import hashlib
 import json
 import secrets
 import time
@@ -32,7 +33,11 @@ def authorize_scopes(store, username, password, scopes):
     for raw in scopes or []:
         scope = parse_scope(raw)
         repo = store.repository_by_namespace(scope["name"])
-        if not repo or repo["id"] != account["repository_id"]:
+        if account.get("scope") == "tenant":
+            # Cluster puller: any repository inside the same tenant.
+            if not repo or repo.get("tenant_id") != account.get("tenant_id"):
+                raise ImageError("registry scope denied for this account")
+        elif not repo or repo["id"] != account["repository_id"]:
             raise ImageError("registry scope denied for this account")
         allowed = [a for a in scope["actions"] if a in account["actions"]]
         if len(allowed) != len(scope["actions"]):
@@ -42,16 +47,30 @@ def authorize_scopes(store, username, password, scopes):
     return account, access
 
 
+def key_id(public_key):
+    """libtrust key ID: grouped base32 of SHA256(SPKI DER)[:30].
+
+    Distribution 2.8 matches the JWT ``kid`` against this value, not an
+    arbitrary name; an unrecognised kid fails as "untrusted key".
+    """
+    from cryptography.hazmat.primitives import serialization
+    der = public_key.public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo)
+    encoded = base64.b32encode(hashlib.sha256(der).digest()[:30]).decode().rstrip("=")
+    return ":".join(encoded[i:i + 4] for i in range(0, len(encoded), 4))
+
+
 def _sign(claims, key_path):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
-    header = {"alg": "RS256", "typ": "JWT", "kid": "agentone-registry"}
+    with open(key_path, "rb") as source:
+        key = serialization.load_pem_private_key(source.read(), password=None)
+    header = {"alg": "RS256", "typ": "JWT", "kid": key_id(key.public_key())}
     signing_input = (_b64(json.dumps(header, separators=(",", ":")).encode())
                      + "." +
                      _b64(json.dumps(claims, sort_keys=True,
                                      separators=(",", ":")).encode()))
-    with open(key_path, "rb") as source:
-        key = serialization.load_pem_private_key(source.read(), password=None)
     signature = key.sign(signing_input.encode(), padding.PKCS1v15(),
                          hashes.SHA256())
     return signing_input + "." + _b64(signature)
