@@ -13,7 +13,7 @@ data:
   AGENTONE_DATA_API_URL: http://agentone-preview-api.agentone-system.svc.cluster.local:80
   AGENTONE_WORKLOAD_TOKEN_TTL: "900"
   AGENTONE_CUBE_EGRESS_ALLOW: 172.16.3.11/32
-  AGENTONE_AGENT_IMAGE: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
+  AGENTONE_AGENT_IMAGE: docker.io/agentone/phase1@sha256:558634f4fbefb2787b8c793d7fbb0c5defa82140d006c777364cffc5308d56fe
   AGENTONE_DATA_API_URL_MICROVM: http://172.16.3.11:30091
   AGENTONE_CONTAINER_IMAGE: docker.m.daocloud.io/library/busybox:1.37.0
   AGENTONE_BYO_IMAGE_ALLOW: docker.io/agentone/byo-image-agent:wp3-v2
@@ -61,7 +61,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: api
-        image: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
+        image: docker.io/agentone/phase1@sha256:558634f4fbefb2787b8c793d7fbb0c5defa82140d006c777364cffc5308d56fe
         imagePullPolicy: IfNotPresent
         ports: [{containerPort: 8080}]
         envFrom:
@@ -112,7 +112,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: worker
-        image: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
+        image: docker.io/agentone/phase1@sha256:558634f4fbefb2787b8c793d7fbb0c5defa82140d006c777364cffc5308d56fe
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "agentone.worker", "worker"]
         envFrom:
@@ -149,7 +149,7 @@ spec:
         effect: NoSchedule
       containers:
       - name: reconciler
-        image: docker.io/agentone/phase1@sha256:118023f3d017897b2310c377e4213ea219bee46692084323d153959dd3233cfc
+        image: docker.io/agentone/phase1@sha256:558634f4fbefb2787b8c793d7fbb0c5defa82140d006c777364cffc5308d56fe
         imagePullPolicy: IfNotPresent
         command: ["python", "-m", "agentone.worker", "reconciler"]
         envFrom:

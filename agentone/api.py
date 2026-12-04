@@ -27,6 +27,7 @@ from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_activ
 from . import container_pool, registry_token
 from .images import ImageStore, ImageError
 from .product import ProductStore, ProductError, AdmissionRejected
+from .governance import GovernanceStore
 from .runtime import get_runtime
 from .storage import S3
 from .store import PlatformStore
@@ -1014,6 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
         version = self.product.get_version(session["owner_id"], session["version_id"])
         if not version:
             raise ProductError("version missing")
+        if (version.get('capabilities') or {}).get('_candidate_isolated') and not session.get('model_connection_id'):
+            raise ProductError('candidate requires an explicit test model connection')
         return job, turn, session, version
 
     def _tool_version_for(self, version, kind):
@@ -1827,6 +1830,18 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1))})
             except ProductError as exc:
                 return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/candidate$", self.path)
+        if match:
+            try:
+                return self._send(200, {'candidate':GovernanceStore(self.product).candidate(user['id'],match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {'error':str(exc)})
+        match = re.match(r"^/api/turns/([0-9a-f-]+)/evidence$", self.path)
+        if match:
+            try:
+                return self._send(200,GovernanceStore(self.product).evidence(user['id'],match.group(1)))
+            except ProductError as exc:
+                return self._send(404, {'error':str(exc)})
         match = re.match(r"^/api/deployments/([0-9a-f-]+)/releases$", self.path)
         if match:
             try:
@@ -3552,6 +3567,37 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
+        match = re.match(r"^/api/releases/([0-9a-f-]+)/cancel$",self.path)
+        if match:
+            try:
+                result=self.product.cancel_release(user['id'],match.group(1))
+                self.product.audit(user['id'],user['username'],'release.cancel','release:'+match.group(1))
+                return self._send(200,result)
+            except ProductError as exc:
+                return self._send(409,{'error':str(exc)})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/(candidate(?:/debug|/promote)?|validate)$", self.path)
+        if match:
+            try:
+                body=self._body()
+                governance=GovernanceStore(self.product)
+                dep,action=match.groups()
+                if action=='candidate':
+                    result=governance.save_candidate(user['id'],dep,str(body.get('source_version_id') or ''),
+                        body.get('model_connection_id'),body.get('expected_revision'))
+                elif action=='candidate/debug':
+                    result=governance.debug_candidate(user['id'],dep)
+                elif action=='candidate/promote':
+                    if type(body.get('expected_revision')) is not int or type(body.get('expected_generation')) is not int:
+                        raise ProductError('expected candidate revision and service generation required')
+                    result=governance.promote(user['id'],dep,body['expected_revision'],body['expected_generation'])
+                else:
+                    binding={k:body[k] for k in ('model_connection_id','memory_instance_id') if k in body}
+                    result=governance.preflight(user['id'],dep,body.get('publication_id'),
+                                               version_id=body.get('version_id'),**binding)
+                self.product.audit(user['id'],user['username'],'service.'+action,'deployment:'+dep)
+                return self._send(200,result)
+            except ProductError as exc:
+                return self._send(409,{'error':str(exc)})
         match = re.match(r"^/api/deployments/([0-9a-f-]+)/releases$", self.path)
         if match:
             try:
@@ -3560,7 +3606,7 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1),
                     str(body.get("publication_id") or ""),
                     actor_id=user["id"],
-                    reason=str(body.get("reason") or ""))
+                    reason=str(body.get("reason") or ""),expected_generation=body.get("expected_generation"))
                 self.product.audit(user["id"], user["username"],
                                    "deployment.release",
                                    "release:" + result["release_id"],
@@ -3577,7 +3623,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 result = self.product.rollback(
                     user["id"], match.group(1), actor_id=user["id"],
-                    reason=str(body.get("reason") or ""))
+                    reason=str(body.get("reason") or ""),expected_generation=body.get("expected_generation"))
                 self.product.audit(user["id"], user["username"],
                                    "deployment.rollback",
                                    "release:" + result["release_id"],
@@ -3600,7 +3646,7 @@ class Handler(BaseHTTPRequestHandler):
                         user["id"], match.group(1),
                         str(body.get("publication_id") or ""),
                         actor_id=user["id"],
-                        reason=str(body.get("reason") or ""), **binding)
+                        reason=str(body.get("reason") or ""), expected_generation=body.get("expected_generation"), **binding)
                     self.product.audit(user["id"], user["username"],
                                        "deployment.revision.switch",
                                        "deployment:" + match.group(1),

@@ -1,0 +1,18 @@
+{
+  "tag": "v59-release-20261204-02",
+  "image": "docker.io/agentone/phase1@sha256:558634f4fbefb2787b8c793d7fbb0c5defa82140d006c777364cffc5308d56fe",
+  "base_image": "docker.io/agentone/phase1@sha256:fc536c4f0a0e1ca2970c74721948ee7e9f18103fd162a2e662ffdfbc655715e3",
+  "base_git_commit": "e2e483b",
+  "source_sha256": {
+    "agentone/api.py": "8e10e76732099f32fc9657874087860d49c436deeb1196fa911eced1c2ded7e0",
+    "agentone/product.py": "987a18ab3751764259946a19b7b4048342cb193be2427294d1be77c928343ca9",
+    "agentone/governance.py": "a981d746481210f8c5a4d2140bd95c36ec4516434e37f5a23231b85789b03f26",
+    "agentone/store.py": "5ecbdc5bfa91702a94b11f2ff6f4fde466ed162de7e1483008f9e394ad47d09b",
+    "agentone/tenancy.py": "bf3f023e23a1ea9d7becaa20ff1e1554ca718abf7776621b2305e497c828315e",
+    "agentone/worker.py": "47f9f4a5f645ba353331ce687f780be192889d8cfbdc1dd2c050a4a97789fced",
+    "agentone/openapi.py": "55bc5f7f5470baf94ccd9f5256dfee6cefc0160765920dfc8b0f5a053a4a4a8a",
+    "agentone/web/console/index.html": "fbd7683a7c549c4d9dd72cbe79eed2f8137abfcb31c62cb59369d5ff44d8a451",
+    "agentone/web/console/app.js": "ee8b21941c2c59d68f28a32ca9002a3d0c09e6ec073360f772dd6f90938d030a",
+    "agentone/web/console/styles.css": "336c70e7c4f210d30af93771223c152c8b149c0a85d8ae2b311e161f657b59aa"
+  }
+}

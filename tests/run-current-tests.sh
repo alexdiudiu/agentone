@@ -27,7 +27,7 @@ case "$mode" in
       tests/test_approval_failure.py tests/test_turn_notifications.py
       tests/test_knowledge_parse.py tests/test_model_provider.py
       tests/test_agent_templates_openapi.py tests/test_review_security.py
-      tests/test_release_tickets_pg.py
+      tests/test_release_tickets_pg.py tests/test_v59_governance_pg.py
     )
     ;;
   postgres)
@@ -41,7 +41,7 @@ case "$mode" in
       tests/test_vpc_lifecycle.py tests/test_batch_a_product.py tests/test_batch_c_capabilities.py
       tests/test_v42_concurrency.py tests/test_memory_retrieval.py tests/test_images.py tests/test_registry_token.py tests/test_container_pool.py
       tests/test_tenant_members.py tests/test_review_pg.py tests/test_admission_pg.py tests/test_tool_center_pg.py
-      tests/test_release_tickets_pg.py
+      tests/test_release_tickets_pg.py tests/test_v59_governance_pg.py
       tests/test_batch_service_revisions.py
     )
     ;;

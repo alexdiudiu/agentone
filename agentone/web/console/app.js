@@ -737,12 +737,14 @@ function memoryInstanceField(instances, selected = null) {
 
 async function renderService(id) {
   setCrumb('智能体服务');
-  const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp] = await Promise.all([
+  const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp] = await Promise.all([
     get('/api/deployments/' + id), get('/api/deployments/' + id + '/revisions'),
     get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
     get('/api/deployments/' + id + '/admission').catch(() => ({unavailable: true, policy: {}, metrics: null})),
-    get('/api/deployments/' + id + '/releases').catch(() => ({items: [], unavailable: true}))
+    get('/api/deployments/' + id + '/releases').catch(() => ({items: [], unavailable: true})),
+    get('/api/deployments/' + id + '/candidate').catch(() => ({candidate:null,unavailable:true}))
   ]);
+  const candidate = candidateResp.candidate || null;
   const releases = releasesResp.items || [];
   const admissionUnavailable = admission.unavailable || !admission.policy;
   if (!admission.policy) admission.policy = {};
@@ -771,7 +773,7 @@ async function renderService(id) {
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
 X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => esc(a.name)).join('、') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
-     <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
+     <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}${t.state==='RUNNING'?` <button class="btn small" data-cancel-release="${esc(t.id)}">取消发布</button>`:''}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
      <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div></div>
      <div class="card" style="margin-top:16px"><h2>伸缩与准入</h2>
        ${admissionUnavailable ? '<div class="notice warn" role="alert">准入策略读取失败，当前状态未知，暂不可编辑。请刷新重试。</div>' : ''}
@@ -791,6 +793,10 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
          <div class="stat"><span>执行中</span><b>${admission.metrics.counts.executing}</b><small>运行任务</small></div>
          <div class="stat"><span>释放中</span><b>${admission.metrics.counts.release_pending}</b><small>资源待回收</small></div>
        </div><div class="small muted">等待 p50/p95：${admission.metrics.admission_wait.p50_ms == null ? '无样本' : admission.metrics.admission_wait.p50_ms + ' / ' + admission.metrics.admission_wait.p95_ms + ' ms'}（样本 ${admission.metrics.admission_wait.samples}，窗口 ${admission.metrics.admission_wait.window_seconds}s）；启动 p50/p95：${admission.metrics.runtime_startup.p50_ms == null ? '无样本' : admission.metrics.runtime_startup.p50_ms + ' / ' + admission.metrics.runtime_startup.p95_ms + ' ms'}（样本 ${admission.metrics.runtime_startup.samples}）；池命中：${admission.metrics.pool_hit.rate == null ? '无样本' : Math.round(admission.metrics.pool_hit.rate*100) + '%'}（样本 ${admission.metrics.pool_hit.samples}）；活跃会话 15 分钟：${admission.metrics.sessions.active} / 打开 ${admission.metrics.sessions.open}</div>` : ''}
+     </div>
+     <div class="card"><h2>候选版本与线上版本</h2><div class="notice">候选在独立环境调试，不复用线上会话、文件、长期记忆、MCP 或客户应用授权。测试模型不会随发布进入线上；生产模型与 Memory 沿用当前绑定。</div>
+       <dl class="kv" style="margin-top:14px"><dt>线上版本</dt><dd>v${current?.version_seq || '?'} · r${d.generation}（只读）</dd><dt>候选</dt><dd>${candidate ? esc('来源 '+candidate.source_version_id+' · c'+candidate.revision) : '尚未设置'}</dd></dl>
+       ${candidateResp.unavailable ? '<div class="notice warn">候选服务读取失败，请刷新重试。</div>' : `<fieldset class="formgrid" ${d.state!=='ACTIVE'?'disabled':''}><div class="field"><label>候选来源版本</label><select class="select" id="candidate-version">${(allVersions.items || []).filter(v=>!v.debug).map(v=>`<option value="${esc(v.id)}" ${v.id===candidate?.source_version_id?'selected':''}>v${v.seq} · ${esc(v.mode)}</option>`).join('')}</select></div><div class="field"><label>独立测试模型连接</label><select class="select" id="candidate-model"><option value="">请选择独立测试连接</option>${(models.items || []).filter(m=>m.state==='ACTIVE' && m.id!==current?.model_connection_id).map(m=>`<option value="${esc(m.id)}" ${m.id===candidate?.model_connection_id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="row"><button class="btn" id="candidate-save">保存候选</button><button class="btn" id="candidate-debug" ${!candidate?'disabled':''}>隔离调试</button><button class="btn primary" id="candidate-promote" ${!candidate?'disabled':''}>校验并发布候选</button></div></fieldset>`}
      </div>`;
   $('#new-session').disabled = d.state !== 'ACTIVE';
   $('#switch').disabled = d.state !== 'ACTIVE';
@@ -814,13 +820,26 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
               {label: '修订与入口', indexes: [3]},
               {label: '发布记录', indexes: [4]},
               {label: '运行实例', indexes: [5]},
-              {label: '伸缩与准入', indexes: [6]}]);
-  const switchTo = async (pub, gen, modelConnection, memoryInstance) => {
-    const reason = prompt('切换说明（可选）', gen ? `发布历史修订 r${gen}` : '切换到新版本');
-    if (reason === null) return;
-    try { await post(`/api/deployments/${id}`, {action: 'switch', publication_id: pub, reason, model_connection_id: modelConnection, memory_instance_id: memoryInstance}); toast('服务修订已写入'); nav('services', id); }
-    catch (e) { toast(e.message); }
+              {label: '伸缩与准入', indexes: [6]},
+              {label: '候选版本', indexes: [7]}]);
+  const reviewRelease = async (body, commit) => {
+    try {
+      const report = await post(`/api/deployments/${id}/validate`, body);
+      modal('发布校验与配置差异', `<div class="notice ${report.allowed?'ok':'warn'}">${report.allowed?'校验通过；确认后全量切换，新会话使用新版本。':'发布被阻断，请处理后重试。'}</div><div class="list">${(report.checks||[]).map(c=>`<div class="listrow"><div>${esc(c.message)}</div>${statusBadge(c.state)}</div>`).join('')}</div><h3 style="margin-top:16px">配置差异</h3>${report.diff?.length?`<table class="table release-diff"><thead><tr><th>字段</th><th>当前</th><th>目标</th></tr></thead><tbody>${report.diff.map(x=>`<tr><td>${esc(x.field)}</td><td class="mono">${esc(JSON.stringify(x.before))}</td><td class="mono">${esc(JSON.stringify(x.after))}</td></tr>`).join('')}</tbody></table>`:empty('配置没有差异。')}`, report.allowed?'<button class="btn primary" id="confirm-release">确认发布</button>':'');
+      const button=$('#confirm-release');
+      if(button) button.onclick=async()=>{button.disabled=true;try{await commit(report.generation);closeModal();toast('服务修订已写入');nav('services',id);}catch(e){button.disabled=false;toast(e.message);}};
+    } catch(e) {toast(e.message);}
   };
+  const switchTo = async (pub, gen, modelConnection, memoryInstance) => {
+    const reason = prompt('发布说明（可选）', gen ? `发布历史修订 r${gen}` : '发布新版本');
+    if (reason === null) return;
+    const body={publication_id:pub,model_connection_id:modelConnection,memory_instance_id:memoryInstance};
+    await reviewRelease(body,generation=>post(`/api/deployments/${id}`,{...body,action:'switch',reason,expected_generation:generation}));
+  };
+  $$('[data-cancel-release]').forEach(b=>b.onclick=async()=>{try{await post(`/api/releases/${b.dataset.cancelRelease}/cancel`,{});toast('未切换的发布已取消');await renderService(id);}catch(e){toast(e.message);}});
+  if($('#candidate-save')) $('#candidate-save').onclick=async()=>{try{await post(`/api/deployments/${id}/candidate`,{source_version_id:$('#candidate-version').value,model_connection_id:$('#candidate-model').value,expected_revision:candidate?.revision||0});toast('候选已保存，线上未改变');await renderService(id);}catch(e){toast(e.message);}};
+  if($('#candidate-debug')) $('#candidate-debug').onclick=async()=>{try{const result=await post(`/api/deployments/${id}/candidate/debug`,{});nav('sessions',result.session_id);}catch(e){toast(e.message);}};
+  if($('#candidate-promote')) $('#candidate-promote').onclick=()=>reviewRelease({version_id:candidate.source_version_id},generation=>post(`/api/deployments/${id}/candidate/promote`,{expected_revision:candidate.revision,expected_generation:generation}));
   $$('[data-rollback]').forEach(b => {
     const needsRollbackApi = Number(b.dataset.gen) === previousRevision?.generation;
     b.disabled = d.state !== 'ACTIVE' || (needsRollbackApi && releasesResp.unavailable);
@@ -836,7 +855,7 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
     }
     const reason = prompt('回退说明（可选）：恢复上一修订的版本、模型和 Memory 绑定；不恢复组件数据。', `回退到 r${revision.generation}`);
     if (reason === null) return;
-    post(`/api/deployments/${id}/rollback`, {reason})
+    post(`/api/deployments/${id}/rollback`, {reason,expected_generation:d.generation})
       .then(() => { toast('回退修订已写入'); nav('services', id); })
       .catch(e => toast(e.message));
   });
@@ -883,7 +902,7 @@ async function renderSession(id) {
   const fs = files.items || [];
   view.innerHTML = pageHead('会话 ' + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : '开发者会话'}`,
     `<button class="btn" id="back-sessions">返回列表</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
-    `<div class="grid g2"><div class="card"><h2>轮次</h2>${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>待审批工具调用</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${t.error ? esc(t.error) : (t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}${['FAILED','CANCELLED'].includes(t.state) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
+    `<div class="grid g2"><div class="card"><h2>轮次</h2>${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>待审批工具调用</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}${['FAILED','CANCELLED'].includes(t.state) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>
@@ -925,6 +944,7 @@ async function renderSession(id) {
   $$('[data-evidence]').forEach(b => b.onclick = async () => {
     try {
       const t = await get('/api/turns/' + b.dataset.evidence);
+      const evidence = await get(`/api/turns/${t.id}/evidence`);
       const e = t.execution || {};
       const r = t.result && typeof t.result === 'object' ? t.result : {};
       let summary = '';
@@ -951,7 +971,7 @@ async function renderSession(id) {
       } else if (!trace) {
         timeline = '<p class="small muted">暂时无法读取步骤时间线。</p>';
       }
-      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${timeline}${raw}`);
+      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>失败解释</dt><dd>${esc(evidence.failure?.summary || '—')}${evidence.failure?.termination?' · '+esc(evidence.failure.termination):''}</dd><dt>服务修订</dt><dd>${esc(evidence.service_revision_id || '—')}</dd><dt>会话</dt><dd>${esc(evidence.session_id)}</dd><dt>资源释放</dt><dd>${esc(evidence.resource?.release_state || '—')}</dd><dt>会话当前产物</dt><dd>${(evidence.artifacts||[]).map(a=>esc(a.name)).join('、') || '无'}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${timeline}${raw}`);
     } catch (e) { toast(e.message); }
   });
   $$('[data-preview]').forEach(b => b.onclick = async () => {

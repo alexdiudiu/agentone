@@ -239,6 +239,15 @@ class ReleaseTicketTests(unittest.TestCase):
                 self.product.release(self.owner, deployment['id'], publication['id'])
         return self.product.list_releases(self.owner, deployment['id'])[0]
 
+    def test_cancel_pending_release_fences_switch_and_rejects_completed_ticket(self):
+        _first,pub,dep=self._service()
+        ticket=self._interrupted_release(dep,pub)
+        self.assertEqual(self.product.cancel_release(self.owner,ticket['id'])['state'],'CANCELLED')
+        with self.assertRaises(ProductError):
+            self.product.switch_deployment(self.owner,dep['id'],pub['id'],_release_ticket_id=ticket['id'])
+        done=self.product.release(self.owner,dep['id'],pub['id'])
+        with self.assertRaises(ProductError):self.product.cancel_release(self.owner,done['release_id'])
+
     def _age_ticket(self, ticket):
         with self.db._tx() as con:
             con.run("UPDATE release_tickets SET created_at=now()-interval '20 minutes' WHERE id=:i",

@@ -59,9 +59,21 @@ def spec():
         body=False)
     add("/api/agents/from-template", "post", "从模板创建智能体", "templates")
 
+    for path,method,summary in [
+        ('/api/deployments/{id}/candidate','get','读取候选线'),
+        ('/api/deployments/{id}/candidate','post','更新候选（需 expected_revision 和独立测试模型连接）'),
+        ('/api/deployments/{id}/candidate/debug','post','创建隔离候选调试会话'),
+        ('/api/deployments/{id}/candidate/promote','post','发布候选（需 expected_revision/expected_generation）'),
+        ('/api/deployments/{id}/validate','post','发布前依赖授权额度校验与差异'),
+        ('/api/deployments/{id}/releases','get','发布工单列表'),
+        ('/api/deployments/{id}/releases','post','发布新修订'),
+        ('/api/deployments/{id}/rollback','post','完整回退上一修订'),
+        ('/api/releases/{id}/cancel','post','取消未切换的新协议发布'),
+        ('/api/turns/{id}/evidence','get','执行关联证据与失败归因')]:
+        add(path,method,summary,'governance',body=method!='get')
     return {
         "openapi": "3.0.3",
-        "info": {"title": "AgentOne API", "version": "v53",
+        "info": {"title": "AgentOne API", "version": "v59",
                  "description": "控制面 API；所有请求使用 Bearer 用户令牌。"},
         "servers": [{"url": "/"}],
         "components": {

@@ -127,6 +127,16 @@ CREATE INDEX IF NOT EXISTS release_tickets_deployment
 ALTER TABLE release_tickets ADD COLUMN IF NOT EXISTS recovery_protocol INT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS release_tickets_running
   ON release_tickets(tenant_id, created_at) WHERE state='RUNNING';
+CREATE TABLE IF NOT EXISTS service_candidates (
+  deployment_id TEXT PRIMARY KEY REFERENCES agent_deployments(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  owner_id TEXT NOT NULL,
+  source_version_id TEXT NOT NULL REFERENCES agent_versions(id),
+  shadow_agent_id TEXT NOT NULL REFERENCES platform_agents(id),
+  model_connection_id TEXT,
+  revision INT NOT NULL DEFAULT 1,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS customer_applications (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -785,10 +795,17 @@ class ProductStore:
                        active_version_id,state,endpoint_token_hash)
                        VALUES(:i,:a,:o,'debug',:p,:v,'DEBUG',:h)""",
                     i=did, a=agent_id, o=owner, p=pid, v=version['id'], h=_sha(token))
+            rid = _id()
+            self._require_model_connection(con, owner, draft['model_connection_id'])
+            con.run("""INSERT INTO agent_service_revisions(
+                       id,deployment_id,owner_id,generation,publication_id,version_id,
+                       action,actor_user_id,model_connection_id)
+                       VALUES(:i,:d,:o,1,:p,:v,'DEBUG',:o,:m)""",
+                    i=rid,d=did,o=owner,p=pid,v=version['id'],m=draft['model_connection_id'])
             sid = _id()
-            con.run("""INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,version_id,title)
-                       VALUES(:i,:a,:o,:d,:v,'调试会话')""",
-                    i=sid, a=agent_id, o=owner, d=did, v=version['id'])
+            con.run("""INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,version_id,title,service_revision_id)
+                       VALUES(:i,:a,:o,:d,:v,'调试会话',:r)""",
+                    i=sid, a=agent_id, o=owner, d=did, v=version['id'],r=rid)
             return {'session_id': sid, 'deployment_id': did,
                     'version_id': version['id'], 'seq': version['seq']}
 
@@ -845,12 +862,49 @@ class ProductStore:
 
     @staticmethod
     def _require_memory_instance(con, owner, instance_id):
-        if instance_id is not None and (
-            not isinstance(instance_id, str) or not con.run(
-                "SELECT 1 FROM memory_instances WHERE id=:i AND owner_id=:o",
-                i=instance_id, o=owner)
-        ):
+        if instance_id is None:
+            return
+        if not isinstance(instance_id, str) or not instance_id:
             raise ProductError('memory instance not found')
+        rows=con.run("SELECT engine,model_connection_id FROM memory_instances WHERE id=:i AND owner_id=:o",
+                     i=instance_id,o=owner)
+        if not rows:
+            raise ProductError('memory instance not found')
+        if rows[0][0]=='mem0':
+            if not rows[0][1]:
+                raise ProductError('Mem0 model connection missing')
+            ProductStore._require_model_connection(con,owner,rows[0][1])
+
+    @staticmethod
+    def _validate_release_dependencies(con, owner, version_id):
+        rows = con.run("SELECT capabilities,mode,image_ref,image_digest,runtime_kind FROM agent_versions WHERE id=:v AND owner_id=:o",
+                       v=version_id, o=owner)
+        if not rows:
+            raise ProductError('version not found')
+        caps = rows[0][0] or {}
+        if rows[0][1] == 'byo_image':
+            ref,digest,kind=rows[0][2:]
+            repository=str(ref or '').split('@',1)[0]
+            if repository not in config.BYO_IMAGE_ALLOW:
+                approved = con.run('''SELECT 1 FROM image_versions v JOIN image_repositories r ON r.id=v.repository_id
+                                      WHERE v.digest=:d AND v.owner_id=:o AND r.owner_id=:o AND r.state='ACTIVE'
+                                        AND v.scan_state='PASSED' AND v.approval_state='APPROVED'
+                                        AND v.runtime_kind=:k AND :ref=:host || '/' || r.namespace || '@' || v.digest''',
+                                   d=digest,o=owner,k=kind,ref=ref,host=config.REGISTRY_HOST.rstrip('/')) if config.IMAGE_CATALOG_DEPLOY else []
+                if not approved:
+                    raise ProductError('image dependency unavailable or unauthorized')
+        validate_bindings(con, owner, caps)
+        for vid in caps.get('tool_version_ids') or []:
+            if not con.run("""SELECT 1 FROM tool_versions v JOIN tools t ON t.id=v.tool_id
+                           WHERE v.id=:i AND v.state='ACTIVE' AND t.state='ACTIVE'
+                             AND (t.owner_id=:o OR t.scope='builtin')""", i=vid, o=owner):
+                raise ProductError('tool dependency unavailable or unauthorized')
+        for binding in caps.get('mcp_external') or []:
+            server = con.run("SELECT tools FROM mcp_servers WHERE id=:i AND owner_id=:o AND state='ACTIVE'",
+                             i=binding.get('server_id'), o=owner)
+            if not server or not set(binding.get('tools') or []).issubset(
+                    {item.get('name') for item in server[0][0] or []}):
+                raise ProductError('MCP dependency unavailable or unauthorized')
 
     def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None, memory_instance_id=None):
         with self.ledger._tx() as con:
@@ -864,6 +918,7 @@ class ProductStore:
                 raise ProductError('online publication not found')
             self._require_model_connection(con, owner, model_connection_id)
             self._require_memory_instance(con, owner, memory_instance_id)
+            self._validate_release_dependencies(con, owner, rows[0][0])
             token = secrets.token_urlsafe(24)
             did = _id()
             con.run(
@@ -954,7 +1009,7 @@ class ProductStore:
     def switch_deployment(self, owner, deployment_id, publication_id,
                           actor_id=None, reason='', revision_action='SWITCH', *,
                           model_connection_id=_UNSET, memory_instance_id=_UNSET,
-                          expected_generation=None, _release_ticket_id=None):
+                          expected_generation=None, _release_ticket_id=None, _candidate_revision=None):
         if revision_action not in ('SWITCH', 'ROLLBACK'):
             raise ProductError('invalid revision action')
         with self.ledger._tx() as con:
@@ -985,6 +1040,10 @@ class ProductStore:
                     d=deployment_id, p=publication_id, v=vid)
                 if not ticket or ticket[0][0] != 'RUNNING':
                     raise ProductError('release ticket is no longer running')
+            if _candidate_revision is not None:
+                candidate = con.run('SELECT revision,source_version_id FROM service_candidates WHERE deployment_id=:d AND owner_id=:o FOR UPDATE',d=deployment_id,o=owner)
+                if not candidate or candidate[0][0] != _candidate_revision or candidate[0][1] != vid:
+                    raise ProductError('candidate changed; refresh before releasing')
             require_active(con, owner, 'agents', _agent)
             previous = con.run(
                 """SELECT id,model_connection_id,memory_instance_id FROM agent_service_revisions
@@ -997,6 +1056,10 @@ class ProductStore:
                 memory_instance_id = previous[0][2] if previous else None
             self._require_model_connection(con, owner, model_connection_id)
             self._require_memory_instance(con, owner, memory_instance_id)
+            self._validate_release_dependencies(con, owner, vid)
+            if not self.check_quota(owner, 'versions_per_agent', increment=0,
+                                    connection=con, agent_id=_agent):
+                raise ProductError('version quota exceeded')
             next_gen = int(generation) + 1
             rid = _id()
             con.run(
@@ -1098,6 +1161,17 @@ class ProductStore:
                        'state': 'SUCCEEDED'})
         return result
 
+    def cancel_release(self, owner, release_id):
+        ticket=self.get_release(owner,release_id)
+        with self.ledger._tx() as con:
+            lock_owner(con,owner)
+            con.run('SELECT id FROM agent_deployments WHERE id=:d AND owner_id=:o FOR UPDATE',d=ticket['deployment_id'],o=owner)
+            rows=con.run('SELECT state,recovery_protocol FROM release_tickets WHERE id=:i AND owner_id=:o FOR UPDATE',i=release_id,o=owner)
+            if not rows or rows[0][0]!='RUNNING' or rows[0][1]!=1:
+                raise ProductError('only an unapplied protocol-1 RUNNING release can be cancelled; use rollback after success')
+            con.run("UPDATE release_tickets SET state='CANCELLED',error='cancelled before switch',finished_at=now() WHERE id=:i",i=release_id)
+        return {'id':release_id,'state':'CANCELLED'}
+
     def recover_stale_releases(self, timeout_seconds=600, limit=100):
         """Observe stale tickets; never replay a release or change its revision.
 
@@ -1145,11 +1219,13 @@ class ProductStore:
                 log.exception('release recovery deferred for %s', ticket_id)
         return counts
 
-    def rollback(self, owner, deployment_id, actor_id=None, reason=''):
+    def rollback(self, owner, deployment_id, actor_id=None, reason='', expected_generation=None):
         """Release the revision before the current one as a new revision."""
         deployment = self.get_deployment(owner, deployment_id)
         if not deployment or deployment.get('state') != 'ACTIVE':
             raise ProductError('deployment not found or not active')
+        if expected_generation is not None and int(deployment['generation']) != expected_generation:
+            raise ProductError('deployment changed; refresh before releasing')
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT r.publication_id,r.generation,

@@ -103,3 +103,11 @@ P3 drill/hardening 脚本使用已配置的 SSH 密钥和已核验的 known_host
 2026-12-04 用户调整：后续控制台仅聚焦桌面宽屏，`resource_lifecycle_ui_accept.cjs` 不再执行窄屏专项步骤；旧窄屏记录保留为历史证据。
 
 v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后响应丢失、完成写入失败整笔回滚、旧协议 UNKNOWN、迟到执行 fencing 和真实 owner 锁竞争。2026-12-04 独立 `agentone_v59_release_test` 运行本组及修订/Batch A 产品共 36 项全部通过；未对业务库运行测试。
+
+## v59 完整发布验收（2026-12-04）
+
+- `test_v59_governance_pg.py` 验证候选独立身份/模型/文件作用域、并发修订、生产模型不被测试连接替换、依赖/配额阻断、Mem0 嵌套模型依赖与 owner 证据隔离。
+- `v59_accept.py` 必须显式提供环境和节点/Pod 私有夹具路径，真实创建合成用户与资源、调用模型、发布/回退并核对版本；`--verify-routing` 补验实际回复与受控 BYO 失败，`--cleanup` 只关闭/逻辑删除夹具中的资源、清除模型密钥及失效合成令牌。不得作为普通单测自动运行。
+- `v59_browser_accept.cjs preview|production` 使用节点私有合成用户夹具，验证真实候选、差异确认、发布记录及成功/失败执行证据；仅桌面宽屏。清理前运行，令牌只进内存，不输出。
+- 完整 PostgreSQL 清单逐文件独立数据库验证为 18 组/266 passed，无跳过；同一 DSN 串跑时旧 fixture 存在跨组清理冲突，不能把该方式报为通过。最终 Mem0 修正另在独立库运行 45 项定向检查，并直接用已部署预览镜像内 /app 源码复跑通过。
+- 当前本地分组 252 passed / 147 skipped，跳过不计为数据库通过。完整边界见 [正式发布记录](../docs/cluster/v59-正式发布-20261204.md)。

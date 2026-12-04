@@ -11,7 +11,7 @@ const id = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
   try {
     const page = await browser.newPage({viewport:{width:1440,height:1000}});
     const errors = [], writes = [], releases = [];
-    let failAdmission = false, failReleases = false;
+    let failAdmission = false, failReleases = false, candidate = null;
     page.on('pageerror', e => errors.push(e.message));
     if(process.env.DEBUG_UI) page.on('console', m=>console.log(m.text()));
     const agent={id:id(1),name:'客户服务助手',runtime_kind:'cube',state:'ACTIVE'};
@@ -29,6 +29,10 @@ const id = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
       if(p.startsWith('/next/'))return route.fulfill({contentType:p.endsWith('.js')?'text/javascript':'text/css',body:fs.readFileSync(path.join(root,'agentone/web/console',path.basename(p)),'utf8')});
       if(route.request().method()!=='GET') {
         writes.push(p);
+        if(p===`/api/deployments/${service.id}/validate`)return fulfill({allowed:true,generation:3,checks:[{state:'PASSED',message:'校验通过'}],diff:[{field:'version_id',before:'v1',after:'v2'}]});
+        if(p===`/api/deployments/${service.id}/candidate`){const body=route.request().postDataJSON();candidate={...body,revision:1};return fulfill(candidate);}
+        if(p===`/api/deployments/${service.id}/candidate/promote`){releases.push({path:p,body:route.request().postDataJSON()});return fulfill({});}
+
         if(p===`/api/deployments/${service.id}/rollback` || p===`/api/deployments/${service.id}`) {
           releases.push({path:p,body:route.request().postDataJSON()}); return fulfill({});
         }
@@ -41,6 +45,8 @@ const id = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
       }
       if(p===`/api/deployments/${service.id}/admission`)return failAdmission ? fulfill({error:'fixture unavailable'},503) : fulfill({policy:{enabled:false,revision:0},metrics:null});
       if(p===`/api/deployments/${service.id}/releases` && failReleases)return fulfill({error:'fixture unavailable'},503);
+      if(p===`/api/deployments/${service.id}/candidate`)return fulfill({candidate});
+      if(p==='/api/model-connections')return fulfill({items:[{id:id(20),name:'独立测试模型',state:'ACTIVE'}]});
       if(p==='/api/me')return fulfill({username:'本地验收',role:'developer'});
       if(p==='/api/model-status')return fulfill({configured:false});
       if(p==='/api/mcp/service')return fulfill({name:'固定运行工具',state:'ACTIVE',tools:['runtime_info']});
@@ -84,10 +90,24 @@ const id = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
     await page.getByRole('tab',{name:'修订与入口',exact:true}).click();
     assert.match(decodeURIComponent(page.url()), /tab=修订与入口/);
     page.once('dialog', d=>d.accept('publish history'));
-    await Promise.all([page.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/'+service.id)),page.getByRole('button',{name:'发布此版本',exact:true}).click()]);
+    await page.getByRole('button',{name:'发布此版本',exact:true}).click();
+    await page.locator('#confirm-release').waitFor();
+    await Promise.all([page.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/'+service.id)),page.locator('#confirm-release').click()]);
     assert.equal(releases[1].body.action,'switch');
     assert.equal(releases[1].body.model_connection_id,'old-model');
     assert.equal(releases[1].body.memory_instance_id,null);
+    await open('services/'+service.id);
+    await page.getByRole('tab',{name:'候选版本',exact:true}).click();
+    await page.locator('#candidate-model').selectOption(id(20));
+    await page.locator('#candidate-save').click();
+    await page.locator('#candidate-promote:not([disabled])').waitFor();
+    await page.screenshot({path:path.join(out,'candidate-desktop.png'),fullPage:true});
+    await page.locator('#candidate-promote').click();
+    await page.locator('#confirm-release').waitFor();
+    await page.screenshot({path:path.join(out,'release-preflight-desktop.png'),fullPage:true});
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/candidate/promote')),page.locator('#confirm-release').click()]);
+    assert.equal(releases[2].body.expected_revision,1);
+    assert.equal(releases[2].body.expected_generation,3);
     failAdmission=true;failReleases=true;
     await open('services/'+service.id);
     await page.getByRole('tab',{name:'伸缩与准入',exact:true}).click();
