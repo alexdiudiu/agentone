@@ -71,6 +71,7 @@ class BatchAProductTests(unittest.TestCase):
                 con.run("DELETE FROM usage_events WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM audit_events WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM platform_agents WHERE user_id=:o", o=owner)
+                con.run("DELETE FROM tenant_members WHERE user_id=:o", o=owner)
                 con.run("DELETE FROM platform_users WHERE id=:o", o=owner)
 
     # ------------------------------------------------------------- helpers

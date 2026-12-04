@@ -75,6 +75,15 @@ def test_completion_stages_binary_separately_and_reads_the_committed_reference()
     h.files.read.assert_not_called()
 
 
+def test_workspace_mirror_writes_binary_bytes_without_decoding():
+    h = object.__new__(Handler)
+    h.files = Mock()
+    h.files.write.return_value = "OK"
+    h._workspace_path = Mock(return_value="workspace/path")
+    h._write_workspace("owner", "agent", "session", "report.bin", b"\x00\xff")
+    h.files.write.assert_called_once_with("owner", "workspace/path", b"\x00\xff")
+
+
 def test_invalid_completion_batch_never_writes_the_first_file():
     h = object.__new__(Handler)
     h.s3 = Mock()

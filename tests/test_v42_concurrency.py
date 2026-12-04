@@ -38,6 +38,9 @@ class FakeProduct:
     def update_execution(self, *args, **kwargs):
         self.writes += 1
 
+    def notify_event(self, *args, **kwargs):
+        return 0
+
 
 @unittest.skipUnless(DSN, "LEDGER_DSN not set; skipping concurrency tests")
 class V42ConcurrencyTests(unittest.TestCase):
@@ -56,6 +59,9 @@ class V42ConcurrencyTests(unittest.TestCase):
         with self.db._tx() as con:
             for table in ("tool_approvals", "runtime_pool_entries", "workspace_storage_audits", "workspace_staging", "memory_facts", "memory_fact_changes", "memory_items",
                           "memory_events", "agent_execution_events",
+                          "skill_versions", "skills", "knowledge_bases",
+                          "mcp_servers", "notification_channels", "owner_quotas",
+                          "model_connections",
                           "knowledge_chunks", "knowledge_ingestions",
                           "knowledge_versions", "knowledge_documents",
                           "agent_executions", "agent_turns", "session_files",
@@ -64,6 +70,8 @@ class V42ConcurrencyTests(unittest.TestCase):
                           "agent_publications", "agent_versions", "agent_drafts",
                           "platform_agents"):
                 con.run("DELETE FROM %s" % table)
+            con.run("DELETE FROM tenant_members")
+            con.run("DELETE FROM tenants")
             con.run("DELETE FROM ledger_events")
             con.run("DELETE FROM ledger_observations")
             con.run("DELETE FROM ledger_effects")
@@ -174,6 +182,22 @@ class V42ConcurrencyTests(unittest.TestCase):
                          "EXPIRED")
         self.assertEqual(product.list_tool_approvals("u1", state="APPROVED")[0]["id"],
                          first["id"])
+
+    def test_rejected_approval_converges_turn_job_and_execution(self):
+        job_id, _fence = self._running_job()
+        product = ProductStore(self.db)
+        approval = product.create_tool_approval(
+            "u1", job_id, "code", {"kind": "code_tool", "command": "x"})
+        product.decide_tool_approval("u1", approval["id"], "reject", "u1")
+        with self.db._tx() as con:
+            turn = con.run("SELECT state,error FROM agent_turns WHERE id='t1'")[0]
+            execution = con.run(
+                "SELECT state FROM agent_executions WHERE job_id=:j",
+                j=job_id)[0][0]
+        self.assertEqual(turn[0], "FAILED")
+        self.assertIn("rejected", turn[1])
+        self.assertEqual(execution, "FAILED")
+        self.assertEqual(self.db.get(job_id)["state"], "CANCELLED")
 
     def test_approval_decision_refuses_stale_pending(self):
         from agentone.product import ProductError
@@ -658,7 +682,7 @@ class V42ConcurrencyTests(unittest.TestCase):
         self.assertEqual(product.get_turn("t1")["state"], "RUNNING")
         self.assertEqual(product.list_files("u1", "s1"), [])
         self.assertTrue(worker._close_runtime_turn(
-            self.db, None, job_id, None, "w1", fence, "t1",
+            self.db, product, None, job_id, None, "w1", fence, "t1",
             error="configured Loop deadline exceeded", adopted=False))
         self.assertEqual(product.get_turn("t1")["state"], "FAILED")
 

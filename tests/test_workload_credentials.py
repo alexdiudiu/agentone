@@ -173,3 +173,42 @@ def test_issue_requires_a_job():
         pass
     else:
         raise AssertionError("empty job id must be rejected")
+
+
+def test_parent_job_fence_is_bound_to_token():
+    token = wt.issue(KEY, "t", "a", "j", fence="7")
+    payload = wt.verify(KEY, token)
+    assert payload["fence"] == "7"
+
+
+def test_job_context_rejects_missing_or_stale_fence():
+    import pytest
+    from agentone.api import Handler
+    from agentone.product import ProductError
+
+    class Ledger:
+        def get(self, job):
+            return {"state": "RUNNING", "fence_token": "2"}
+
+    class Product:
+        def turn_by_job(self, job):
+            return {"id": "t1", "state": "RUNNING", "owner_id": "o",
+                    "session_id": "s", "application_id": None,
+                    "end_user_id": None}
+
+        def get_endpoint_session(self, *args):
+            return {"id": "s", "state": "ACTIVE", "owner_id": "o",
+                    "version_id": "v"}
+
+        def get_version(self, *args):
+            return {"id": "v"}
+
+    handler = object.__new__(Handler)
+    handler.ledger = Ledger()
+    handler.product = Product()
+    for payload in ({"j": "job"}, {"j": "job", "fence": "1"}):
+        with pytest.raises(ProductError):
+            Handler._job_context(handler, {"payload": payload})
+    job, turn, session, version = Handler._job_context(
+        handler, {"payload": {"j": "job", "fence": "2"}})
+    assert version["id"] == "v"

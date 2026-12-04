@@ -17,6 +17,12 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
 各用例在修改前查询实际库名并验证 `_test` 后缀；不要绕过该保护。
 控制节点另可运行 `bash tests/run_batch_a_pg_tests.sh`，它仅运行 Batch A 产品组，不能代替全部数据库组。
 
+## v48–v54 评审整改回归
+
+- `test_review_security.py` 随 local 组运行：SSRF 端口/网段、重定向、镜像目录仓库绑定、子代理 invocation 与工具授权、ZIP/DOCX 解压边界、知识上传清理、默认知识库 ID、技能半成品与导出一致性。
+- `test_review_pg.py` 随 postgres 组运行：两名管理员并发降权只允许一笔成功、应用事务使用非超级用户角色；必须指向独立 `*_test` 库。
+- `resource_lifecycle_ui_accept.cjs` 已迁移到新“技能”页面，保留下线/恢复/引用拒绝/安全删除、取消不写入、会话关闭与窄屏断言。
+
 ## 资源生命周期补齐
 
 - `test_cluster_resource_lifecycle.py`：本地 API 认证/owner/旧 DELETE 入口守卫与事务失败边界；独立 PostgreSQL 部分覆盖下线/恢复、应用撤销、引用保护、固定能力保留、资源释放守卫与会话关闭。两部分分别随 local/postgres 分组运行。DSN 未配置的跳过不算数据库验证。

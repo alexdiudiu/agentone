@@ -2,14 +2,29 @@
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE);
 const {execFileSync} = require('node:child_process');
 const assert = require('node:assert/strict');
-const fixture = JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', 'root@172.16.3.14',
-  'cat /root/agentone-build-v43-stream-20261129-02/fixture.json'], {encoding: 'utf8'}));
+const fixture = process.env.AGENTONE_PREVIEW_FIXTURE
+  ? JSON.parse(require('node:fs').readFileSync(process.env.AGENTONE_PREVIEW_FIXTURE, 'utf8'))
+  : JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', 'root@172.16.3.14',
+    'cat /root/agentone-build-v43-stream-20261129-02/fixture.json'], {encoding: 'utf8'}));
 const base = process.env.AGENTONE_PREVIEW_BASE || 'http://127.0.0.1:32191';
 (async () => {
-  const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+  const browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+    // Headless Chrome otherwise blocks cross-origin loopback widget loads.
+    args: ['--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessChecks,BlockInsecurePrivateNetworkRequests'],
+  });
   try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}});
     page.setDefaultTimeout(120000);
+    // The host page origin must be allowed by the application profile before
+    // the widget is mounted; a fresh fixture only allows its creation origin.
+    const allowed = await fetch(base + '/api/applications/' + fixture.app + '/ui', {
+      method: 'PUT', headers: {Authorization: 'Bearer ' + fixture.owner_token,
+        'Content-Type': 'application/json'},
+      body: JSON.stringify({title: 'PoC stream probe', allowed_origins: ['http://localhost:32192'],
+        features: {streaming: true}}),
+    });
+    assert.equal(allowed.status, 200);
     await page.context().grantPermissions(['local-network-access'], {origin: 'http://localhost:32192'});
     const errors = [];
     const cursors = [];

@@ -64,6 +64,9 @@ class ImagePostgresTests(unittest.TestCase):
 
     def setUp(self):
         with self.db._tx() as con:
+            con.run("DELETE FROM agent_drafts WHERE agent_id='a1'")
+            con.run("DELETE FROM agent_versions WHERE agent_id='a1'")
+            con.run("DELETE FROM platform_agents WHERE id='a1'")
             for table in ("registry_accounts", "image_captures",
                           "image_credentials", "image_versions",
                           "image_repositories"):
@@ -200,6 +203,89 @@ class ImagePostgresTests(unittest.TestCase):
             self.images.revoke_credential("u1", credential["id"])
             with self.assertRaises(images.ImageError):
                 self.images.verify_image_token(credential["token"])
+
+
+    def test_repository_summary_counts_and_catalog_gate(self):
+        repo = self.images.create_repository("u1", "summary")
+        first = self.images.register_version(
+            "u1", repo["id"], DIGEST, "container", 1024)
+        second = self.images.register_version(
+            "u1", repo["id"], "sha256:" + "b" * 64, "container", 2048)
+        self.images.record_scan("u1", first["id"], True, summary={"critical": 0})
+        self.images.decide_version("u1", first["id"], "approve", "u1")
+        detail = self.images.repository_detail("u1", repo["id"])
+        self.assertEqual(detail["version_count"], 2)
+        self.assertEqual(detail["approved_count"], 1)
+        self.assertEqual(detail["pending_count"], 1)
+        self.assertEqual(detail["used_bytes"], 3072)
+        self.assertFalse(detail["in_use"])
+        self.assertEqual(
+            self.images.deployable_digest("u1", DIGEST)["id"], first["id"])
+        with self.assertRaisesRegex(images.ImageError, "approved catalog"):
+            self.images.deployable_digest("u1", second["digest"])
+        with self.assertRaisesRegex(images.ImageError, "approved catalog"):
+            self.images.deployable_digest("u2", DIGEST)
+        self.assertEqual([v["id"] for v in self.images.list_deployable("u1")],
+                         [first["id"]])
+
+    def test_usage_references_protect_delete(self):
+        repo = self.images.create_repository("u1", "used")
+        version = self.images.register_version(
+            "u1", repo["id"], DIGEST, "container", 1024)
+        with self.db._tx() as con:
+            con.run("""INSERT INTO platform_agents(id,user_id,name,runtime_kind)
+                       VALUES('a1','u1','agent','container')
+                       ON CONFLICT (id) DO NOTHING""")
+            con.run("""INSERT INTO agent_drafts(id,agent_id,owner_id,mode,
+                             runtime_kind,image_ref,image_digest,tenant_id)
+                       VALUES('d1','a1','u1','byo_image','container','ref',:d,'default')
+                       ON CONFLICT (agent_id) DO UPDATE SET image_digest=:d""", d=DIGEST)
+            con.run("""INSERT INTO agent_versions(id,agent_id,owner_id,seq,mode,
+                             runtime_kind,image_ref,image_digest,tenant_id)
+                       VALUES('v1','a1','u1',1,'byo_image','container','ref',:d,'default')
+                       ON CONFLICT (id) DO NOTHING""", d=DIGEST)
+        versions = self.images.list_versions("u1", repo["id"])
+        self.assertTrue(versions[0]["in_use"])
+        self.assertEqual({u["kind"] for u in versions[0]["used_by"]},
+                         {"draft", "version"})
+        detail = self.images.repository_detail("u1", repo["id"])
+        self.assertTrue(detail["in_use"])
+        self.images.set_repository_state("u1", repo["id"], "offline")
+        with self.assertRaisesRegex(images.ImageError, "still referenced"):
+            self.images.set_repository_state("u1", repo["id"], "delete")
+        with self.db._tx() as con:
+            con.run("DELETE FROM agent_drafts WHERE agent_id='a1'")
+            con.run("DELETE FROM agent_versions WHERE id='v1'")
+        deleted = self.images.set_repository_state("u1", repo["id"], "delete")
+        self.assertEqual(deleted["state"], "DELETED")
+
+    def test_tenant_puller_verifies_and_is_single_active(self):
+        first = self.images.issue_tenant_puller("u1")
+        account = self.images.verify_registry_account(
+            first["username"], first["password"])
+        self.assertEqual(account["scope"], "tenant")
+        self.assertEqual(account["actions"], ["pull"])
+        self.assertIsNone(account["repository_id"])
+        second = self.images.issue_tenant_puller("u1")
+        with self.assertRaises(images.ImageError):
+            self.images.verify_registry_account(
+                first["username"], first["password"])
+        self.assertEqual(
+            self.images.verify_registry_account(
+                second["username"], second["password"])["scope"], "tenant")
+
+    def test_repository_lists_actions_and_credentials(self):
+        repo = self.images.create_repository("u1", "listing")
+        account = self.images.issue_registry_account(
+            "u1", repo["id"], actions=("pull", "push"))
+        listed = self.images.list_registry_accounts("u1", repo["id"])
+        self.assertEqual(listed[0]["username"], account["username"])
+        self.assertEqual(listed[0]["actions"], ["pull", "push"])
+        with mock.patch.object(config, "IMAGE_TOKEN_KEY", "test-key"):
+            self.images.issue_credential("u1", repo["id"], actions=("pull",))
+        credentials = self.images.list_credentials("u1", repo["id"])
+        self.assertEqual(len(credentials), 1)
+        self.assertEqual(credentials[0]["actions"], ["pull"])
 
 
 if __name__ == "__main__":

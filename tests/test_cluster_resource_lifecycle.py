@@ -165,7 +165,9 @@ class LifecyclePostgresTests(unittest.TestCase):
                 con.run('DELETE FROM skills WHERE owner_id=:o', o=owner)
                 con.run('DELETE FROM knowledge_versions WHERE document_id IN (SELECT id FROM knowledge_documents WHERE owner_id=:o)', o=owner)
                 con.run('DELETE FROM knowledge_documents WHERE owner_id=:o', o=owner)
+                con.run('DELETE FROM knowledge_bases WHERE owner_id=:o', o=owner)
                 con.run('DELETE FROM audit_events WHERE owner_id=:o', o=owner)
+                con.run("DELETE FROM tenant_members WHERE user_id=:o", o=owner)
                 con.run('DELETE FROM platform_users WHERE id=:o', o=owner)
 
     def change(self, kind, resource, action):

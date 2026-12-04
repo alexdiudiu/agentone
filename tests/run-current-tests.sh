@@ -17,11 +17,16 @@ case "$mode" in
       tests/test_egress_proxy.py tests/test_netd_boundaries.py
       tests/test_vpc_vm_identity.py tests/test_workload_credentials.py
       tests/test_task_ledger.py tests/test_phase1_recovery.py tests/test_cluster_resource_lifecycle.py
-      tests/test_tool_idempotency.py tests/test_metrics.py tests/test_model_gateway.py
+      tests/test_tool_gateway.py tests/test_tool_idempotency.py tests/test_tool_runtime.py tests/test_metrics.py tests/test_model_gateway.py
       tests/test_session_stream.py
       tests/test_memory_index.py tests/test_memory_engine.py
       tests/test_memory_retrieval.py tests/test_images.py tests/test_registry_token.py tests/test_container_pool.py
       tests/test_knowledge_index.py tests/test_v42_concurrency.py
+      tests/test_principal.py tests/test_tenancy.py tests/test_tenant_members.py
+      tests/test_loop_modes.py tests/test_loop_runtime.py tests/test_mcp_external.py
+      tests/test_approval_failure.py tests/test_turn_notifications.py
+      tests/test_knowledge_parse.py tests/test_model_provider.py
+      tests/test_agent_templates_openapi.py tests/test_review_security.py
     )
     ;;
   postgres)
@@ -34,6 +39,7 @@ case "$mode" in
       tests/test_task_ledger.py tests/test_phase1_recovery.py tests/test_cluster_resource_lifecycle.py
       tests/test_vpc_lifecycle.py tests/test_batch_a_product.py tests/test_batch_c_capabilities.py
       tests/test_v42_concurrency.py tests/test_memory_retrieval.py tests/test_images.py tests/test_registry_token.py tests/test_container_pool.py
+      tests/test_tenant_members.py tests/test_review_pg.py tests/test_admission_pg.py tests/test_tool_center_pg.py
     )
     ;;
   *)

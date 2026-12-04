@@ -31,6 +31,21 @@ class FakeStore:
         return {"id": self.repo} if namespace == self.namespace else None
 
 
+class TenantStore(FakeStore):
+    def verify_registry_account(self, username, password):
+        if (username, password) != ("u", "p"):
+            raise images.ImageError("invalid registry credentials")
+        return {"id": "t1", "repository_id": None, "actions": ["pull"],
+                "scope": "tenant", "tenant_id": "default"}
+
+    def repository_by_namespace(self, namespace):
+        if namespace in ("ns1", "ns2"):
+            return {"id": "r-" + namespace, "tenant_id": "default"}
+        if namespace == "foreign":
+            return {"id": "r-foreign", "tenant_id": "other"}
+        return None
+
+
 class ScopeTests(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(registry_token.parse_scope("repository:ns1:pull,push"),
@@ -53,6 +68,17 @@ class ScopeTests(unittest.TestCase):
         with self.assertRaises(images.ImageError):
             registry_token.authorize_scopes(FakeStore(), "u", "p",
                                             ["repository:other:pull"])
+
+    def test_tenant_puller_covers_repositories_in_the_same_tenant(self):
+        _, access = registry_token.authorize_scopes(
+            TenantStore(), "u", "p", ["repository:ns2:pull"])
+        self.assertEqual(access[0]["name"], "ns2")
+        with self.assertRaises(images.ImageError):
+            registry_token.authorize_scopes(
+                TenantStore(), "u", "p", ["repository:foreign:pull"])
+        with self.assertRaises(images.ImageError):
+            registry_token.authorize_scopes(
+                TenantStore(), "u", "p", ["repository:ns1:pull,push"])
 
     def test_bad_password_is_denied(self):
         with self.assertRaises(images.ImageError):
@@ -79,6 +105,12 @@ class SigningTests(unittest.TestCase):
             registry_token._unb64(signature),
             (header + "." + payload).encode(),
             padding.PKCS1v15(), hashes.SHA256())
+        decoded_header = json.loads(registry_token._unb64(header))
+        # Distribution matches the JWT kid against the libtrust key ID.
+        self.assertEqual(decoded_header["kid"],
+                         registry_token.key_id(key.public_key()))
+        self.assertRegex(decoded_header["kid"],
+                         r"^[A-Z2-7]{4}(:[A-Z2-7]{4}){11}$")
         decoded = json.loads(registry_token._unb64(payload))
         self.assertEqual(decoded["aud"], "agentone-registry")
         self.assertEqual(decoded["access"], claims["access"])

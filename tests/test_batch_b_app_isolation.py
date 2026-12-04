@@ -71,6 +71,7 @@ class ApplicationIsolationTests(unittest.TestCase):
             con.run("DELETE FROM agent_versions WHERE owner_id=:o", o=self.owner)
             con.run("DELETE FROM agent_drafts WHERE owner_id=:o", o=self.owner)
             con.run("DELETE FROM platform_agents WHERE user_id=:o", o=self.owner)
+            con.run("DELETE FROM tenant_members WHERE user_id=:o", o=self.owner)
             con.run("DELETE FROM platform_users WHERE id=:o", o=self.owner)
 
     def _user(self, prefix):

@@ -46,6 +46,7 @@ class ServiceRevisionTests(unittest.TestCase):
                 con.run("DELETE FROM agent_versions WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_drafts WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM platform_agents WHERE user_id=:o", o=owner)
+                con.run("DELETE FROM tenant_members WHERE user_id=:o", o=owner)
                 con.run("DELETE FROM platform_users WHERE id=:o", o=owner)
 
     def test_create_switch_and_owner_scope(self):

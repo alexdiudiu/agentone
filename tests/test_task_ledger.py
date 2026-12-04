@@ -168,20 +168,24 @@ class TaskLedgerTests(unittest.TestCase):
     def test_pooled_connection_sees_committed_changes(self):
         if not DSN:
             self.skipTest("LEDGER_DSN not set")
-        with self.db._tx() as con:
-            con.run("INSERT INTO platform_users(id,username,token_hash,role) "
-                    "VALUES('pool-read','pool-read','h','user')")
+        # This suite is ledger-only; do not depend on product tables another
+        # test module happens to create.
+        with self.db._tx(privileged=True) as con:
+            con.run("CREATE TABLE IF NOT EXISTS ledger_pool_probe"
+                    "(id TEXT PRIMARY KEY, role TEXT NOT NULL)")
+            con.run("INSERT INTO ledger_pool_probe(id,role) VALUES('probe','user') "
+                    "ON CONFLICT (id) DO UPDATE SET role='user'")
         for _ in range(2):
             with self.db._tx() as con:
                 self.assertEqual(con.run(
-                    "SELECT role FROM platform_users WHERE id='pool-read'")[0][0],
+                    "SELECT role FROM ledger_pool_probe WHERE id='probe'")[0][0],
                     "user")
         other = L.Ledger(DSN)
         with other._tx() as con:
-            con.run("UPDATE platform_users SET role='admin' WHERE id='pool-read'")
+            con.run("UPDATE ledger_pool_probe SET role='admin' WHERE id='probe'")
         with self.db._tx() as con:
             self.assertEqual(con.run(
-                "SELECT role FROM platform_users WHERE id='pool-read'")[0][0],
+                "SELECT role FROM ledger_pool_probe WHERE id='probe'")[0][0],
                 "admin")
 
     # --------------------------------------------------------------- helpers

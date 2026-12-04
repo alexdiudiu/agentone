@@ -3,9 +3,11 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE);
 const {execFileSync} = require('node:child_process');
 const {createHmac} = require('node:crypto');
 const assert = require('node:assert/strict');
-const fixture = JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', 'root@172.16.3.14',
-  'cat /root/agentone-build-v43-stream-20261129-02/fixture.json'], {encoding: 'utf8'}));
-const base = 'http://127.0.0.1:32191';
+const fixture = process.env.AGENTONE_PREVIEW_FIXTURE
+  ? JSON.parse(require('node:fs').readFileSync(process.env.AGENTONE_PREVIEW_FIXTURE, 'utf8'))
+  : JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', 'root@172.16.3.14',
+    'cat /root/agentone-build-v43-stream-20261129-02/fixture.json'], {encoding: 'utf8'}));
+const base = process.env.AGENTONE_PREVIEW_BASE || 'http://127.0.0.1:32191';
 const endpoint = '/v1/endpoints/' + fixture.service + '/sessions/' + fixture.session;
 const bytes = Buffer.from([0, 255, 128, 0, 13, 10]);
 async function verify(browser, embedded) {
@@ -74,7 +76,11 @@ async function verify(browser, embedded) {
   }
 }
 (async () => {
-  const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+  const browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+    // Headless Chrome otherwise blocks cross-origin loopback widget loads.
+    args: ['--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessChecks,BlockInsecurePrivateNetworkRequests'],
+  });
   try {
     await verify(browser, false);
     await verify(browser, true);

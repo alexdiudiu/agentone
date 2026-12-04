@@ -16,6 +16,7 @@ from agentone.store import PlatformStore
 from provider.task_ledger import Ledger
 
 base = "http://127.0.0.1:8080"
+widget_origin = os.environ.get("AGENTONE_WIDGET_ORIGIN", "http://localhost:32192")
 owner_token = secrets.token_urlsafe(32)
 ledger = Ledger(config.DB_DSN)
 assert ledger.current_database() == "agentone_preview"
@@ -43,8 +44,8 @@ app_id = app["id"]
 credential = request("POST", "/api/applications/" + app_id + "/credentials", {"label": "PoC stream probe"})
 request("POST", "/api/applications/" + app_id + "/deployments", {"deployment_id": deployment["id"]})
 request("PUT", "/api/applications/" + app_id + "/ui",
-        {"title": "PoC stream probe", "allowed_origins": ["http://poc-host.test"],
-         "features": {"streaming": True}})
+        {"title": "PoC stream probe", "allowed_origins": [widget_origin],
+         "features": {"streaming": True, "uploads": True, "files": True}})
 stamp = str(int(time.time()))
 signature = hmac.new(credential["token"].encode(),
     (app_id + ":alice:" + stamp).encode(), hashlib.sha256).hexdigest()
@@ -55,11 +56,12 @@ session = request("POST", endpoint + "/sessions", {"title": "PoC stream probe"},
 access = request("POST", endpoint + "/sessions/" + session["id"] + "/access-token", {},
                  credential["token"], headers)
 widget = request("POST", endpoint + "/sessions/" + session["id"] + "/access-token",
-                 {"widget_origin": "http://poc-host.test"}, credential["token"], headers)
+                 {"widget_origin": widget_origin}, credential["token"], headers)
 fixture = {"owner": owner, "owner_token": owner_token, "agent": aid,
            "app": app_id, "service": deployment["id"], "session": session["id"],
            "token": access["token"], "widget_token": widget["token"],
-           "credential_id": credential["id"]}
+           "credential_id": credential["id"],
+           "application_token": credential["token"]}
 fd = os.open("/tmp/poc-stream-fixture.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, "w") as output:
     json.dump(fixture, output)
