@@ -111,3 +111,13 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `v59_browser_accept.cjs preview|production` 使用节点私有合成用户夹具，验证真实候选、差异确认、发布记录及成功/失败执行证据；仅桌面宽屏。清理前运行，令牌只进内存，不输出。
 - 完整 PostgreSQL 清单逐文件独立数据库验证为 18 组/266 passed，无跳过；同一 DSN 串跑时旧 fixture 存在跨组清理冲突，不能把该方式报为通过。最终 Mem0 修正另在独立库运行 45 项定向检查，并直接用已部署预览镜像内 /app 源码复跑通过。
 - 当前本地分组 252 passed / 147 skipped，跳过不计为数据库通过。完整边界见 [正式发布记录](../docs/cluster/v59-正式发布-20261204.md)。
+
+## v60 生命周期、内置模板与 MCP 投影（2026-12-05）
+
+- `test_component_lifecycle_pg.py`：模型/Memory/工具/MCP/技能/知识的影响清单、历史引用与数据引用保护、正常下线排空、撤销与删除守卫、owner 隔离与审计。
+- `test_sandbox_templates_pg.py`：内置 Code/Browser 模板、不可变版本、Tool Version/Session 固定引用、容量 revision 仅存储不执行、下线排空、租户 RLS、自定义工具不因缺省模板获得执行权限。
+- `test_mcp_projection_pg.py`：目录刷新与只读投影、每工具不可变版本、绑定固定与 drift 拒绝（关闭开关仍校验）、旧未固定绑定兼容、remote 统计、无 sandbox 引用。
+- 以上三组随 local/postgres 分组运行；本轮在独立 `agentone_tool_test` 运行 15 项通过。完整 21 文件 PostgreSQL 分组为 282 passed（交接记录）；本地分组 264 passed / 150 skipped，跳过不计数据库通过。
+- `v60_accept.py`：显式在预览 API Pod 内复用 `v59_accept.py` 的私有 fixture，验证内置模板、容量未生效、非管理员拒绝、两个 Turn 的 Code Runtime 复用与 invocation 幂等、Tool Session 模板固定、组件保护、关闭 Session 后 Tool Pod 消失。真实创建合成资源，必须显式运行并按 fixture 清理。
+- `console_resource_contracts.test.cjs`：控制台资源表单契约；验证 MCP 固定绑定保留、显式刷新、选择变化、旧绑定和输入不被修改。
+- `output/v60-20261205/` 保存本轮公开证据（无 token）；截图仅本地合成数据，不是新预览登录浏览器验收。

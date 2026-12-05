@@ -98,7 +98,7 @@ def main():
         Path(args.evidence).write_text(json.dumps({k:v for k,v in data.items() if k!='token'},indent=2))
         return
     if args.cleanup:
-        for sid in data['sessions']:request('/api/sessions/'+sid+'/close',{})
+        for sid in data['sessions']:request('/api/sessions/'+sid+'/close',{},expected=(200,404))
         deployments={request('/api/sessions/'+sid)['deployment_id'] for sid in data['sessions']}
         for deployment in deployments:
             request('/api/deployments/'+deployment+'/lifecycle',{'action':'offline'})
