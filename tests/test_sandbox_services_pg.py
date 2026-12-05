@@ -31,6 +31,11 @@ class SandboxServiceTests(unittest.TestCase):
 
     def tearDown(self):
         with self.db._tx() as con:
+            con.run("""DELETE FROM tool_versions WHERE tool_id IN
+                        (SELECT id FROM tools WHERE owner_id=:o
+                          AND source='sandbox_service')""", o=self.owner)
+            con.run("""DELETE FROM tools WHERE owner_id=:o
+                          AND source='sandbox_service'""", o=self.owner)
             con.run("DELETE FROM sandbox_services WHERE owner_id=:o",
                     o=self.owner)
             con.run("DELETE FROM tenant_members WHERE user_id=:o",
@@ -43,6 +48,14 @@ class SandboxServiceTests(unittest.TestCase):
         self.assertEqual(code["versions"][0]["tools"], ["code_run"])
         self.assertTrue(code["versions"][0]["execution_enabled"])
         self.assertIn("code-tool", code["versions"][0]["image"])
+        tv_id = code["versions"][0]["tool_version_id"]
+        self.assertTrue(tv_id)
+        normalized = self.caps.normalize(self.owner, {
+            "tools": {"code": False, "browser": False},
+            "tool_version_ids": [tv_id]})
+        self.assertIn(tv_id, normalized["tool_version_ids"])
+        self.assertNotIn("builtin-code-v1", normalized["tool_version_ids"])
+        self.assertTrue(normalized["tools"]["code"])
 
         browser = self.services.create(self.owner, "browser-svc", "browser")
         self.assertEqual(browser["versions"][0]["tools"], ["browser_open"])

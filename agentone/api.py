@@ -1059,6 +1059,21 @@ class Handler(BaseHTTPRequestHandler):
     def _tool_policy(self, owner, tool_session, kind):
         version = self.capabilities.get_tool_version(
             owner, tool_session["tool_version_id"])
+        svid = (tool_session.get('sandbox_service_version_id')
+                or version.get('sandbox_service_version_id'))
+        if svid:
+            from . import sandbox_services
+            with self.ledger._tx() as con:
+                service_version = sandbox_services.version_by_id(con, svid)
+            if not service_version.get('execution_enabled'):
+                raise CapabilityError('沙箱服务版本仅定义，尚未接入执行')
+            version = {**version, **{
+                k: service_version[k] for k in
+                ('resource_profile', 'network_policy', 'idle_ttl_seconds')}}
+            policy = tool_gateway.resolve_policy(version, kind)
+            policy['image'] = service_version['image']
+            policy['sandbox_service_version_id'] = svid
+            return policy
         tid = tool_session.get('sandbox_template_version_id') or version.get('sandbox_template_version_id')
         if config.SANDBOX_TEMPLATES and tid:
             from . import sandbox_templates
@@ -1979,6 +1994,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._send(200, {"items": SandboxServiceStore(
                     self.ledger).list(user["id"])})
+            except LifecycleError as exc:
+                return self._send(400, {"error": str(exc)})
+        if self.path == "/api/sandbox-services/bindable":
+            from .sandbox_services import SandboxServiceStore
+            try:
+                return self._send(200, {"items": SandboxServiceStore(
+                    self.ledger).bindable(user["id"])})
             except LifecycleError as exc:
                 return self._send(400, {"error": str(exc)})
         match = re.match(r"^/api/sandbox-services/([A-Za-z0-9_.:-]+)$", self.path)

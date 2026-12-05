@@ -133,3 +133,9 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `test_sandbox_services_pg.py`：用户自建沙箱服务；code/browser 模板可执行标记、aio 仅定义、自定义镜像必须填镜像、模板版本引用、不可变版本追加、名称唯一、下线后才能删除。
 - 预览候选 08 API 实测：创建 code 服务、重复名称 400、追加版本、下线、删除通过。
 - 本地分组 264 passed / 155 skipped；跳过不计数据库通过。
+
+## v60.5b 第二增量：Agent 绑定沙箱服务（2026-12-05）
+
+- `test_sandbox_services_pg.py` 增加断言：code 服务版本生成 `tool_version_id`；`normalize` 接受该 Tool Version、不追加内置 `builtin-code-v1`，并置 `tools.code=true`。
+- 预览候选 11：`/api/sandbox-services/bindable` 返回 `code-demo` 与 `tv-c34966b4…`；Agent 能力绑定 UI 新增“沙箱服务版本”多选。
+- 09/10 启动挂起由 backfill 另开连接等待未提交 DDL 导致；11 改为使用 schema-init 同一连接。

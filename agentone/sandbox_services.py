@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS sandbox_service_versions (
 );
 CREATE INDEX IF NOT EXISTS sandbox_service_versions_service
   ON sandbox_service_versions(service_id, seq DESC);
+ALTER TABLE sandbox_service_versions ADD COLUMN IF NOT EXISTS tool_version_id TEXT;
+ALTER TABLE tool_versions ADD COLUMN IF NOT EXISTS sandbox_service_version_id TEXT REFERENCES sandbox_service_versions(id);
+ALTER TABLE tool_sessions ADD COLUMN IF NOT EXISTS sandbox_service_version_id TEXT REFERENCES sandbox_service_versions(id);
 """
 
 TEMPLATE_TOOLS = {
@@ -67,7 +70,37 @@ def _version(r):
             'image': r[5], 'image_digest': r[6], 'tools': r[7] or [],
             'resource_profile': r[8] or {}, 'network_policy': r[9] or {},
             'execution_enabled': bool(r[10]), 'checksum': r[11],
-            'state': r[12], 'created_at': r[13]}
+            'state': r[12], 'created_at': r[13],
+            'tool_version_id': r[14] if len(r) > 14 else None}
+
+
+def _bind_tool(con, owner, service_id, service_name, version_id, seq,
+               template, payload, checksum):
+    """Create the Agent-bindable Tool Version for an executable service version."""
+    if not payload.get('execution_enabled'):
+        return None
+    tool_id = 'sandbox-' + service_id
+    tv_id = 'tv-' + version_id
+    con.run("""INSERT INTO tools(id,owner_id,source,source_ref,scope,name,description,state)
+               VALUES(:i,:o,'sandbox_service',:s,'tenant',:n,'','ACTIVE')
+               ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,state='ACTIVE',
+                                             updated_at=now()""",
+            i=tool_id, o=owner, s=service_id, n=service_name)
+    con.run("""INSERT INTO tool_versions(
+                   id,tool_id,seq,execution_mode,tool_kind,image,
+                   resource_profile,network_policy,timeout_seconds,
+                   idle_ttl_seconds,sandbox_template_version_id,
+                   sandbox_service_version_id,checksum,state)
+               VALUES(:i,:t,:seq,'managed',:k,:img,(:rp)::jsonb,(:np)::jsonb,
+                      60,0,:tv,:sv,:c,'ACTIVE')
+               ON CONFLICT(id) DO NOTHING""",
+            i=tv_id, t=tool_id, seq=seq, k=template, img=payload['image'],
+            rp=json.dumps(payload['resource_profile']),
+            np=json.dumps(payload['network_policy']),
+            tv=payload['template_version_id'], sv=version_id, c=checksum)
+    con.run("""UPDATE sandbox_service_versions SET tool_version_id=:tv
+                WHERE id=:v""", tv=tv_id, v=version_id)
+    return tv_id
 
 
 class SandboxServiceStore:
@@ -148,6 +181,8 @@ class SandboxServiceStore:
                     rp=json.dumps(payload['resource_profile']),
                     np=json.dumps(payload['network_policy']),
                     ee=payload['execution_enabled'], c=checksum)
+            _bind_tool(con, owner, sid, name, vid, 1, template, payload,
+                       checksum)
         return self.get(owner, sid)
 
     def list(self, owner):
@@ -176,7 +211,7 @@ class SandboxServiceStore:
                 """SELECT id,service_id,seq,runtime_kind,template_version_id,
                           image,image_digest,tools,resource_profile,
                           network_policy,execution_enabled,checksum,state,
-                          created_at
+                          created_at,tool_version_id
                      FROM sandbox_service_versions WHERE service_id=:s
                     ORDER BY seq DESC""", s=service_id)
         data = _row(rows[0])
@@ -188,12 +223,12 @@ class SandboxServiceStore:
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             rows = con.run(
-                """SELECT template FROM sandbox_services
+                """SELECT template,name FROM sandbox_services
                     WHERE id=:i AND owner_id=:o AND state='ACTIVE'
                     FOR UPDATE""", i=service_id, o=owner)
             if not rows:
                 raise LifecycleError('沙箱服务不存在或未启用')
-            template = rows[0][0]
+            template, service_name = rows[0][0], rows[0][1]
             seq = con.run(
                 """SELECT COALESCE(MAX(seq),0)+1 FROM sandbox_service_versions
                     WHERE service_id=:s""", s=service_id)[0][0]
@@ -216,7 +251,59 @@ class SandboxServiceStore:
                     rp=json.dumps(payload['resource_profile']),
                     np=json.dumps(payload['network_policy']),
                     ee=payload['execution_enabled'], c=checksum)
+            _bind_tool(con, owner, service_id, service_name, vid, seq,
+                       template, payload, checksum)
         return self.get(owner, service_id)
+
+    def backfill(self, con=None):
+        """Create bindable Tool Versions for executable versions from older builds.
+
+        The caller may pass the schema-init connection so the backfill stays in
+        the same transaction and never opens a second connection that could
+        block on uncommitted DDL.
+        """
+        if con is not None:
+            rows = con.run(
+                """SELECT v.id,v.service_id,v.seq,s.name,s.template,s.owner_id,v.image,
+                          v.image_digest,v.tools,v.resource_profile,
+                          v.network_policy,v.template_version_id,v.checksum
+                     FROM sandbox_service_versions v
+                     JOIN sandbox_services s ON s.id=v.service_id
+                    WHERE v.execution_enabled=TRUE AND v.tool_version_id IS NULL""")
+            for r in rows:
+                payload = {
+                    'execution_enabled': True, 'image': r[6],
+                    'template_version_id': r[11],
+                    'resource_profile': r[9] or {}, 'network_policy': r[10] or {},
+                }
+                _bind_tool(con, r[5], r[1], r[3], r[0], r[2], r[4],
+                           payload, r[12])
+            return
+        with self.ledger._tx() as con:
+            self.backfill(con)
+
+    def bindable(self, owner):
+        result = []
+        for service in self.list(owner):
+            detail = self.get(owner, service['id'])
+            versions = [v for v in detail['versions']
+                        if v['execution_enabled'] and v['tool_version_id']]
+            if versions:
+                result.append({'id': service['id'], 'name': service['name'],
+                               'template': service['template'],
+                               'versions': versions})
+        return result
+
+    @staticmethod
+    def version_by_id(con, version_id):
+        rows = con.run(
+            """SELECT id,service_id,seq,runtime_kind,template_version_id,
+                      image,image_digest,tools,resource_profile,network_policy,
+                      execution_enabled,checksum,state,created_at,tool_version_id
+                 FROM sandbox_service_versions WHERE id=:i""", i=version_id)
+        if not rows:
+            raise LifecycleError('沙箱服务版本不存在')
+        return _version(rows[0])
 
     def transition(self, owner, service_id, action, expected_state=None):
         action = str(action or '')

@@ -551,6 +551,7 @@ class CapabilityStore:
                     h=MCP_CATALOG_SHA, t=json.dumps(list(MCP_TOOLS)))
             self._seed_builtin_tools(con)
             sandbox_templates.seed(con)
+            sandbox_services.SandboxServiceStore(self.ledger).backfill(con)
             if config.MCP_TOOL_PROJECTION:
                 for item in con.run("SELECT id,owner_id FROM mcp_servers WHERE state='ACTIVE' AND tenant_id=:t ORDER BY owner_id,id",t=config.TENANT_ID):
                     mcp_projection.sync(con, item[1], self._mcp_row(con, item[1], item[0]))
@@ -1085,7 +1086,7 @@ class CapabilityStore:
                 """SELECT id,tool_id,seq,execution_mode,tool_kind,image,
                           image_digest,command,input_schema,resource_profile,
                           network_policy,timeout_seconds,idle_ttl_seconds,
-                          approval_required,checksum,state,created_at,sandbox_template_version_id,server_id,remote_name,catalog_sha256
+                          approval_required,checksum,state,created_at,sandbox_template_version_id,sandbox_service_version_id,server_id,remote_name,catalog_sha256
                      FROM tool_versions WHERE tool_id=:t ORDER BY seq DESC""",
                 t=tool_id)
         return [{'id': r[0], 'tool_id': r[1], 'seq': r[2],
@@ -1096,7 +1097,7 @@ class CapabilityStore:
                  'timeout_seconds': int(r[11]),
                  'idle_ttl_seconds': int(r[12]),
                  'approval_required': bool(r[13]), 'checksum': r[14],
-                 'state': r[15], 'created_at': r[16], 'sandbox_template_version_id': r[17], 'server_id':r[18], 'remote_name':r[19], 'catalog_sha256':r[20]} for r in rows]
+                 'state': r[15], 'created_at': r[16], 'sandbox_template_version_id': r[17], 'sandbox_service_version_id': r[18], 'server_id':r[19], 'remote_name':r[20], 'catalog_sha256':r[21]} for r in rows]
 
     def get_tool_version(self, owner, version_id):
         with self.ledger._tx() as con:
@@ -1105,7 +1106,7 @@ class CapabilityStore:
                           v.tool_kind,v.image,v.image_digest,v.command,
                           v.input_schema,v.resource_profile,v.network_policy,
                           v.timeout_seconds,v.idle_ttl_seconds,
-                          v.approval_required,v.checksum,v.state,v.created_at,t.state,v.sandbox_template_version_id,v.server_id,v.remote_name,v.catalog_sha256
+                          v.approval_required,v.checksum,v.state,v.created_at,t.state,v.sandbox_template_version_id,v.sandbox_service_version_id,v.server_id,v.remote_name,v.catalog_sha256
                      FROM tool_versions v JOIN tools t ON t.id=v.tool_id
                     WHERE v.id=:i AND (t.scope='builtin' OR t.owner_id=:o)""",
                 i=version_id, o=owner)
@@ -1122,7 +1123,8 @@ class CapabilityStore:
                 'approval_required': bool(r[14]), 'checksum': r[15],
                 'state': r[16], 'created_at': r[17], 'binding_state': r[18],
                 'sandbox_template_version_id': r[19],
-                'server_id': r[20], 'remote_name':r[21], 'catalog_sha256':r[22]}
+                'sandbox_service_version_id': r[20],
+                'server_id': r[21], 'remote_name':r[22], 'catalog_sha256':r[23]}
 
     # --------------------------------------------------------- tool usage
     def tool_usage(self, owner, tool_id, days=7):
@@ -3276,6 +3278,7 @@ class CapabilityStore:
         if not isinstance(tools_raw, dict):
             raise CapabilityError('tool binding must be an object')
         tool_versions = []
+        bound_kinds = set()
         for vid in raw.get('tool_version_ids') or []:
             version = self.get_tool_version(owner, str(vid))
             if version['state'] != 'ACTIVE' or version.get('binding_state', 'ACTIVE') != 'ACTIVE':
@@ -3284,10 +3287,13 @@ class CapabilityStore:
                 tool_versions.append(version['id'])
             if version['tool_kind'] == 'code':
                 tools_raw = {**tools_raw, 'code': True}
+                bound_kinds.add('code')
             elif version['tool_kind'] == 'browser':
                 tools_raw = {**tools_raw, 'browser': True}
+                bound_kinds.add('browser')
         for kind, (version_id, _label) in BUILTIN_TOOLS.items():
-            if bool(tools_raw.get(kind)) and version_id not in tool_versions:
+            if (bool(tools_raw.get(kind)) and kind not in bound_kinds
+                    and version_id not in tool_versions):
                 tool_versions.append(version_id)
         if len(tool_versions) > 20:
             raise CapabilityError('too many tool bindings')

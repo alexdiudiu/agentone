@@ -523,16 +523,19 @@ async function capabilityOptions() {
 
 async function renderAgent(id) {
   setCrumb('智能体');
-  const [agent, draftResp, versionsResp, publicationsResp, deploymentsResp, options, imagesResp, mcpCatalogResp] = await Promise.all([
+  const [agent, draftResp, versionsResp, publicationsResp, deploymentsResp, options, imagesResp, mcpCatalogResp, sandboxResp] = await Promise.all([
     get('/api/agents/' + id), get('/api/agents/' + id + '/draft'),
     get('/api/agents/' + id + '/versions'), get('/api/agents/' + id + '/publications'),
     get('/api/agents/' + id + '/deployments'), capabilityOptions(),
     get('/api/images/deployable').catch(() => ({items: [], deploy_enabled: false})),
-    get('/api/mcp/catalog').catch(() => ({items: [], enabled: false}))
+    get('/api/mcp/catalog').catch(() => ({items: [], enabled: false})),
+    get('/api/sandbox-services/bindable').catch(() => ({items: []}))
   ]);
   const deployables = imagesResp.items || [];
   const imageDeployEnabled = imagesResp.deploy_enabled === true;
   const mcpCatalog = mcpCatalogResp.items || [];
+  const sandboxBindable = sandboxResp.items || [];
+  const boundToolIds = caps.tool_version_ids || [];
   const draft = draftResp.draft || {};
   const versions = versionsResp.items || [];
   const pubs = publicationsResp.items || [];
@@ -574,6 +577,7 @@ async function renderAgent(id) {
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>外部 MCP</b><span>发布固定工具版本与目录摘要；目录变化需显式刷新绑定。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
           <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
+          <div class="cap"><div><b>沙箱服务版本</b><span>选择后替代内置对应工具；未选择则使用内置 Code/Browser。</span></div>${sandboxBindable.length ? `<select class="select" id="sandbox-bindings" multiple size="4" style="max-width:420px">${sandboxBindable.map(s => s.versions.filter(v => v.execution_enabled && v.tool_version_id).map(v => `<option value="${esc(v.tool_version_id)}" data-kind="${esc(s.template)}" ${boundToolIds.includes(v.tool_version_id)?'selected':''}>${esc(s.name)} · v${v.seq} · ${esc((v.tools||[]).join(','))}</option>`).join('')).join('')}</select>` : '<span class="small muted">尚未创建可执行的沙箱服务版本；请先在“沙箱服务”创建 Code/Browser 服务。</span>'}</div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
         </div>
         <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
@@ -760,7 +764,12 @@ async function renderAgent(id) {
           });
           return Object.entries(groups).map(([server_id, tools]) => mcpBindingForSave(server_id, tools, boundExternal, refreshMcpBinding));
         })(),
-        tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked},
+        tool_version_ids: $$('#sandbox-bindings option:checked').map(x => x.value),
+        tools: (() => {
+          const kinds = new Set($$('#sandbox-bindings option:checked').map(x => x.dataset.kind));
+          return {code: $('#tool-code').checked || kinds.has('code'),
+                  browser: $('#tool-browser').checked || kinds.has('browser')};
+        })(),
         approval: {tools: {code: $('#appr-code').checked,
                            browser: $('#appr-browser').checked,
                            mcp_external: $('#appr-mcp').checked}},
