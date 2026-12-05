@@ -284,6 +284,8 @@ async function route(showLoading = true, soft = false) {
     else if (r === 'skills') await renderSkills();
     else if (r === 'tools' && param) await renderTool(param);
     else if (r === 'tools') await renderTools();
+    else if (r === 'sandbox-services' && param) await renderSandboxService(param);
+    else if (r === 'sandbox-services') await renderSandboxServices();
     else if (r === 'mcp') await renderMcp();
     else if (r === 'apidocs') await renderApiDocs();
     else if (r === 'models') await renderModels();
@@ -570,7 +572,6 @@ async function renderAgent(id) {
           <div class="cap"><div><b>Memory</b><span>会话与长期记忆；按应用/最终用户隔离</span></div><div class="row"><label class="chip"><input type="checkbox" id="mem-session" ${memory.session?'checked':''}> 会话</label><label class="chip"><input type="checkbox" id="mem-long" ${memory.long_term?'checked':''}> 长期</label><label class="chip"><input type="checkbox" id="mem-auto" ${memory.auto_extract?'checked':''}> 自动抽取候选</label><label>抽取范围 <select class="select" id="mem-scope"><option value="long_term" ${memory.scope !== 'session'?'selected':''}>长期</option><option value="session" ${memory.scope === 'session'?'selected':''}>会话</option></select></label></div></div>
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
-          <div class="cap"><div><b>固定 MCP</b><span>只读工具</span></div><div class="row">${(options.mcp.tools || []).map(t => `<label class="chip"><input type="checkbox" class="mcp-tool" value="${esc(t)}" ${((mcp.tools||[]).includes(t))?'checked':''}> ${esc(t)}</label>`).join('') || '<span class="small muted">未发现固定 MCP 工具</span>'}</div></div>
           <div class="cap"><div><b>外部 MCP</b><span>发布固定工具版本与目录摘要；目录变化需显式刷新绑定。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
           <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
@@ -1597,6 +1598,55 @@ async function skillFilesFromInput(input) {
   return files;
 }
 
+function sandboxTemplateLabel(t) { return ({aio:'AIO 一体化', code:'Code', browser:'Browser', custom:'自定义镜像'}[t] || t || '-'); }
+
+async function renderSandboxServices() {
+  setCrumb('沙箱服务');
+  const [data, templates] = await Promise.all([
+    get('/api/sandbox-services'), get('/api/sandbox-templates').catch(() => ({items: []}))
+  ]);
+  const items = data.items || [];
+  const cats = (templates.items || []).filter(t => ['aio','code','browser'].some(k => t.id === 'builtin-' + k + '-sandbox'));
+  view.innerHTML = pageHead('沙箱服务', '用户自建沙箱服务；平台提供 AIO / Code / Browser 模板，也可选择自定义镜像。服务拥有不可变版本与沙箱工具。',
+    '<button class="btn primary" id="sandbox-create">新建沙箱服务</button>') +
+    `<div class="card">${items.length ? `<table class="table"><thead><tr><th>服务</th><th>模板</th><th>版本</th><th>执行</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody>${items.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${esc(sandboxTemplateLabel(x.template))}</td><td>v${x.latest_seq}</td><td>${x.template === 'code' || x.template === 'browser' ? '<span class="badge ok">可执行（下一步接入绑定）</span>' : '<span class="badge gray">仅定义</span>'}</td><td>${statusBadge(x.state)}</td><td>${new Date(x.created_at).toLocaleString()}</td><td><button class="btn small" data-sandbox-open="${esc(x.id)}">详情</button></td></tr>`).join('')}</tbody></table>` : empty('还没有沙箱服务。从模板或自定义镜像创建。')}</div>
+     <div class="card"><h2>平台模板</h2><div class="small muted">模板是创建输入，不是服务本身；服务创建后拥有自己的不可变版本。</div><div class="grid g3" style="margin-top:12px">${cats.map(t => `<div class="listrow"><div><b>${esc(sandboxTemplateLabel(t.id.replace('builtin-','').replace('-sandbox','')))}</b><span>${esc(t.description || '')}</span><span class="small muted">${(t.versions || []).length} 个模板版本</span></div></div>`).join('') || '<div class="small muted">平台模板未加载。</div>'}</div></div>`;
+  $('#sandbox-create').onclick = () => {
+    modal('新建沙箱服务', `<div class="formgrid"><div class="field"><label for="sandbox-name">名称</label><input class="input" id="sandbox-name" maxlength="120" required></div><div class="field"><label for="sandbox-template">模板</label><select class="select" id="sandbox-template"><option value="aio">AIO 一体化</option><option value="code">Code</option><option value="browser">Browser</option><option value="custom">自定义镜像</option></select></div><div class="field" id="sandbox-image-field" style="display:none"><label for="sandbox-image">镜像</label><input class="input" id="sandbox-image" placeholder="registry.example.com/sandbox:tag"></div></div>`, '<button class="btn primary" id="sandbox-create-confirm">创建</button>');
+    $('#sandbox-template').onchange = () => { $('#sandbox-image-field').style.display = $('#sandbox-template').value === 'custom' ? '' : 'none'; };
+    $('#sandbox-create-confirm').onclick = async () => {
+      const name = $('#sandbox-name').value.trim(), template = $('#sandbox-template').value;
+      if (!name) return toast('请输入名称');
+      const image = $('#sandbox-image').value.trim();
+      if (template === 'custom' && !image) return toast('自定义镜像必须填写镜像');
+      try {
+        const svc = await post('/api/sandbox-services', {name, template, image: image || null});
+        closeModal(); toast('沙箱服务已创建'); nav('sandbox-services', svc.id);
+      } catch (e) { toast(e.message); }
+    };
+  };
+  $$('[data-sandbox-open]').forEach(b => b.onclick = () => nav('sandbox-services', b.dataset.sandboxOpen));
+}
+
+async function renderSandboxService(id) {
+  setCrumb('沙箱服务');
+  const svc = await get('/api/sandbox-services/' + id);
+  view.innerHTML = pageHead(svc.name, '沙箱服务的不可变版本与暴露工具；Agent 绑定在下一步接入。',
+    `<button class="btn" id="sandbox-back">返回列表</button><button class="btn" id="sandbox-version">新增版本</button>`) +
+    `<div class="stats"><div class="stat"><span>模板</span><b class="small" style="font-size:13px">${esc(sandboxTemplateLabel(svc.template))}</b><small>创建输入</small></div><div class="stat"><span>版本</span><b>${svc.versions.length}</b><small>不可变</small></div><div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(svc.state)}</b><small>服务生命周期</small></div><div class="stat"><span>执行接入</span><b class="small" style="font-size:13px">${svc.versions[0]?.execution_enabled ? '待绑定' : '仅定义'}</b><small>下一步</small></div></div>
+     <div class="card"><h2>版本</h2>${svc.versions.length ? `<table class="table"><thead><tr><th>版本</th><th>镜像</th><th>工具</th><th>执行</th><th>状态</th><th>创建</th></tr></thead><tbody>${svc.versions.map(v => `<tr><td>v${v.seq}</td><td class="mono">${esc((v.image || '-').slice(0,80))}</td><td>${(v.tools || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ') || '-'}</td><td>${v.execution_enabled ? '可执行（待绑定）' : '仅定义'}</td><td>${statusBadge(v.state)}</td><td>${new Date(v.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('还没有版本。')}</div>
+     <div class="card" style="margin-top:16px"><h2>生命周期</h2><div class="row"><button class="btn ${svc.state === 'ACTIVE' ? 'danger' : 'primary'}" id="sandbox-lifecycle">${svc.state === 'ACTIVE' ? '下线' : '恢复'}</button></div><div class="small muted" style="margin-top:8px">下线阻止新版本/绑定；已有运行资源另行排空。</div></div>`;
+  $('#sandbox-back').onclick = () => nav('sandbox-services');
+  $('#sandbox-version').onclick = async () => {
+    try { await post('/api/sandbox-services/' + id + '/versions', {}); toast('已新增不可变版本'); await renderSandboxService(id); }
+    catch (e) { toast(e.message); }
+  };
+  $('#sandbox-lifecycle').onclick = async () => {
+    try { await post('/api/sandbox-services/' + id + '/lifecycle', {action: svc.state === 'ACTIVE' ? 'offline' : 'restore', expected_state: svc.state}); toast('状态已更新'); await renderSandboxService(id); }
+    catch (e) { toast(e.message); }
+  };
+}
+
 async function renderTools() {
   setCrumb('工具中心');
   const [data, templateData] = await Promise.all([get('/api/tools'), get('/api/sandbox-templates').catch(e => ({error:e.message,items:[]}))]);
@@ -1854,13 +1904,12 @@ async function renderSkill(id) {
 async function renderMcp() {
   setCrumb('MCP');
   const data = await get('/api/mcp/servers');
-  const fixed = await get('/api/mcp/service').catch(() => ({}));
   const servers = data.items || [];
-  view.innerHTML = pageHead('MCP', '固定只读 MCP 与客户注册的外部 MCP 服务。外部工具按目录绑定并带审计。', '') +
+  view.innerHTML = pageHead('MCP', '所有 MCP 服务均通过注册接入；内置 MCP 也作为注册服务管理。工具在 MCP 模块内查看与绑定。', '') +
     (!data.enabled ? '<div class="notice warn">当前部署未启用外部 MCP（AGENTONE_MCP_EXTERNAL_ENABLED=false）。</div>' : '') +
-    `<div class="card"><h2>固定只读 MCP</h2><table class="table"><thead><tr><th>服务</th><th>工具</th><th>状态</th></tr></thead><tbody><tr><td>${esc(fixed.name||fixed.id||'-')}</td><td>${(fixed.tools||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td><td>${statusBadge(fixed.state||'ACTIVE')}</td></tr></tbody></table></div>
-     <div class="card"><h2>注册外部 MCP</h2><div class="formgrid">
+    `<div class="card"><h2>注册 MCP 服务</h2><div class="formgrid">
        <div class="field"><label>名称</label><input class="input" id="mcp-name" placeholder="docs-mcp"></div>
+       <div class="field"><label>接入类型</label><select class="select" id="mcp-transport"><option value="http">远程 Streamable HTTP</option><option value="sse" disabled>SSE（后续）</option><option value="self_hosted" disabled>自托管 MCP（后续）</option><option value="openapi" disabled>API 转 MCP（后续）</option></select></div>
        <div class="field"><label>URL</label><input class="input" id="mcp-url" placeholder="https://mcp.example.com/mcp"></div>
        <div class="field"><label>超时秒数</label><input class="input" id="mcp-timeout" type="number" min="3" max="60" value="15"></div>
        <div class="field"><label>&nbsp;</label><button class="btn primary" id="mcp-create" ${data.enabled ? '' : 'disabled'}>注册</button></div>

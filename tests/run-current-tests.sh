@@ -27,7 +27,7 @@ case "$mode" in
       tests/test_approval_failure.py tests/test_turn_notifications.py
       tests/test_knowledge_parse.py tests/test_model_provider.py
       tests/test_agent_templates_openapi.py tests/test_review_security.py
-      tests/test_release_tickets_pg.py tests/test_v59_governance_pg.py tests/test_component_lifecycle_pg.py tests/test_sandbox_templates_pg.py tests/test_mcp_projection_pg.py tests/test_session_store_pg.py
+      tests/test_release_tickets_pg.py tests/test_v59_governance_pg.py tests/test_component_lifecycle_pg.py tests/test_sandbox_templates_pg.py tests/test_mcp_projection_pg.py tests/test_session_store_pg.py tests/test_sandbox_services_pg.py
     )
     ;;
   postgres)

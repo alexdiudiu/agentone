@@ -1974,6 +1974,21 @@ class Handler(BaseHTTPRequestHandler):
             except LifecycleError as exc:
                 return self._send(404, {"error": str(exc)})
 
+        if self.path == "/api/sandbox-services":
+            from .sandbox_services import SandboxServiceStore
+            try:
+                return self._send(200, {"items": SandboxServiceStore(
+                    self.ledger).list(user["id"])})
+            except LifecycleError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/sandbox-services/([A-Za-z0-9_.:-]+)$", self.path)
+        if match:
+            from .sandbox_services import SandboxServiceStore
+            try:
+                return self._send(200, SandboxServiceStore(self.ledger).get(
+                    user["id"], match.group(1)))
+            except LifecycleError as exc:
+                return self._send(404, {"error": str(exc)})
         if self.path == '/api/sandbox-templates':
             from .sandbox_templates import TemplateStore
             return self._send(200, {'items': TemplateStore(self.ledger).list()})
@@ -3356,6 +3371,57 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:
             return self._send(401, {"error": "unauthorized"})
 
+        if self.path == "/api/sandbox-services":
+            from .sandbox_services import SandboxServiceStore
+            body = self._body()
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "request body must be an object"})
+            try:
+                result = SandboxServiceStore(self.ledger).create(
+                    user["id"], body.get("name"), body.get("template"),
+                    image=body.get("image"), image_digest=body.get("image_digest"),
+                    tools=body.get("tools"))
+                self.product.audit(user["id"], user["username"],
+                                   "sandbox_service.create",
+                                   "sandbox-service:" + result["id"],
+                                   {"template": result["template"]})
+                return self._send(201, result)
+            except LifecycleError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/sandbox-services/([A-Za-z0-9_.:-]+)/versions$", self.path)
+        if match:
+            from .sandbox_services import SandboxServiceStore
+            body = self._body()
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "request body must be an object"})
+            try:
+                result = SandboxServiceStore(self.ledger).create_version(
+                    user["id"], match.group(1), image=body.get("image"),
+                    image_digest=body.get("image_digest"),
+                    tools=body.get("tools"))
+                self.product.audit(user["id"], user["username"],
+                                   "sandbox_service.version",
+                                   "sandbox-service:" + match.group(1))
+                return self._send(201, result)
+            except LifecycleError as exc:
+                return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/sandbox-services/([A-Za-z0-9_.:-]+)/lifecycle$", self.path)
+        if match:
+            from .sandbox_services import SandboxServiceStore
+            body = self._body()
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "request body must be an object"})
+            try:
+                result = SandboxServiceStore(self.ledger).transition(
+                    user["id"], match.group(1), body.get("action"),
+                    expected_state=body.get("expected_state"))
+                self.product.audit(user["id"], user["username"],
+                                   "sandbox_service.lifecycle",
+                                   "sandbox-service:" + match.group(1),
+                                   {"action": body.get("action")})
+                return self._send(200, result)
+            except LifecycleError as exc:
+                return self._send(409, {"error": str(exc)})
         match = re.match(r"^/api/components/(models|memory-instances|tools|mcp|skills|knowledge)/([A-Za-z0-9_.:-]+)/lifecycle$", self.path)
         if match:
             from .component_lifecycle import ComponentStore

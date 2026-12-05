@@ -127,3 +127,9 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `test_session_store_pg.py`：服务创建时固定 `service_mode=service`，每个服务生成 1:1 逻辑专属 `session_store`；会话写入 `session_store_id`；同一用户两个服务不共享存储；`list_sessions(session_store_id=...)` 只返回本存储会话；`session`/`worker` 模式与 Project 在 v60.5a 明确拒绝。
 - 相关回归：`test_batch_a_product`、`test_batch_b_app_isolation`、`test_batch_service_revisions`、`test_release_tickets_pg` 在同一独立 `agentone_tool_test` 通过。
 - 本地分组 264 passed / 152 skipped；跳过不计数据库通过。
+
+## v60.5b 沙箱服务与 MCP 分层（2026-12-05）
+
+- `test_sandbox_services_pg.py`：用户自建沙箱服务；code/browser 模板可执行标记、aio 仅定义、自定义镜像必须填镜像、模板版本引用、不可变版本追加、名称唯一、下线后才能删除。
+- 预览候选 08 API 实测：创建 code 服务、重复名称 400、追加版本、下线、删除通过。
+- 本地分组 264 passed / 155 skipped；跳过不计数据库通过。

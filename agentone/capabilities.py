@@ -523,8 +523,8 @@ class CapabilityStore:
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
-            from . import sandbox_templates, mcp_projection
-            for statement in (sandbox_templates.SCHEMA + mcp_projection.SCHEMA).strip().split(';\n'):
+            from . import sandbox_templates, mcp_projection, sandbox_services
+            for statement in (sandbox_templates.SCHEMA + mcp_projection.SCHEMA + sandbox_services.SCHEMA).strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
             from . import tenancy

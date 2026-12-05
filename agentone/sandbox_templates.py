@@ -29,10 +29,12 @@ ALTER TABLE tool_sessions ADD COLUMN IF NOT EXISTS sandbox_template_version_id T
 
 
 def seed(con):
-    for kind,image in (('code',config.CODE_TOOL_IMAGE),('browser',config.BROWSER_RUNTIME_IMAGE)):
+    for kind,image in (('aio',config.CODE_TOOL_IMAGE),
+                       ('code',config.CODE_TOOL_IMAGE),
+                       ('browser',config.BROWSER_RUNTIME_IMAGE)):
         tid='builtin-'+kind+'-sandbox';vid=tid+'-v1'
-        resources={'memory_limit':'1Gi' if kind=='browser' else '512Mi',
-                   'memory_request':'256Mi' if kind=='browser' else '64Mi',
+        resources={'memory_limit':'512Mi' if kind=='code' else '1Gi',
+                   'memory_request':'64Mi' if kind=='code' else '256Mi',
                    'cpu_limit':'1','cpu_request':'100m'}
         # {} means continue to enforce the current platform allowlist, never widen it.
         network={}
