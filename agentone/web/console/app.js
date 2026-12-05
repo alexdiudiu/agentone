@@ -535,12 +535,12 @@ async function renderAgent(id) {
   const imageDeployEnabled = imagesResp.deploy_enabled === true;
   const mcpCatalog = mcpCatalogResp.items || [];
   const sandboxBindable = sandboxResp.items || [];
-  const boundToolIds = caps.tool_version_ids || [];
   const draft = draftResp.draft || {};
   const versions = versionsResp.items || [];
   const pubs = publicationsResp.items || [];
   const deps = deploymentsResp.items || [];
   const caps = draft.capabilities || {};
+  const boundToolIds = caps.tool_version_ids || [];
   const boundExternal = caps.mcp_external || [];
   let refreshMcpBinding = false;
   const approvalTools = (caps.approval || {}).tools || {};
