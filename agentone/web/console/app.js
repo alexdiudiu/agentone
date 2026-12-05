@@ -541,6 +541,19 @@ async function renderAgent(id) {
   const deps = deploymentsResp.items || [];
   const caps = draft.capabilities || {};
   const boundToolIds = caps.tool_version_ids || [];
+  const sandboxToolOptions = [
+    {id: 'builtin-code-v1', kind: 'code', label: '内置 Code 工具'},
+    {id: 'builtin-browser-v1', kind: 'browser', label: '内置 Browser 工具'},
+    ...sandboxBindable.flatMap(s => s.versions
+      .filter(v => v.execution_enabled && v.tool_version_id)
+      .map(v => ({id: v.tool_version_id, kind: s.template,
+                  label: `${s.name} · v${v.seq} · ${(v.tools || []).join(',')}`})))
+  ];
+  const selectedToolIds = new Set(boundToolIds);
+  if (!selectedToolIds.size) {
+    if (tools.code) selectedToolIds.add('builtin-code-v1');
+    if (tools.browser) selectedToolIds.add('builtin-browser-v1');
+  }
   const boundExternal = caps.mcp_external || [];
   let refreshMcpBinding = false;
   const approvalTools = (caps.approval || {}).tools || {};
@@ -576,8 +589,7 @@ async function renderAgent(id) {
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>外部 MCP</b><span>发布固定工具版本与目录摘要；目录变化需显式刷新绑定。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
-          <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
-          <div class="cap"><div><b>沙箱服务版本</b><span>选择后替代内置对应工具；未选择则使用内置 Code/Browser。</span></div>${sandboxBindable.length ? `<select class="select" id="sandbox-bindings" multiple size="4" style="max-width:420px">${sandboxBindable.map(s => s.versions.filter(v => v.execution_enabled && v.tool_version_id).map(v => `<option value="${esc(v.tool_version_id)}" data-kind="${esc(s.template)}" ${boundToolIds.includes(v.tool_version_id)?'selected':''}>${esc(s.name)} · v${v.seq} · ${esc((v.tools||[]).join(','))}</option>`).join('')).join('')}</select>` : '<span class="small muted">尚未创建可执行的沙箱服务版本；请先在“沙箱服务”创建 Code/Browser 服务。</span>'}</div>
+          <div class="cap"><div><b>沙箱执行能力</b><span>可多选；选择服务版本会替代内置对应工具。</span></div><div class="row">${sandboxToolOptions.map(o => `<label class="chip"><input type="checkbox" class="sandbox-binding" value="${esc(o.id)}" data-kind="${esc(o.kind)}" ${selectedToolIds.has(o.id)?'checked':''}> ${esc(o.label)}</label>`).join('')}</div><div class="small muted" style="margin-top:6px">${sandboxBindable.length ? '服务版本优先；内置工具仍可单独选择。' : '尚未创建可执行沙箱服务版本，当前可用内置 Code/Browser 工具。'}</div></div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
         </div>
         <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
@@ -764,11 +776,10 @@ async function renderAgent(id) {
           });
           return Object.entries(groups).map(([server_id, tools]) => mcpBindingForSave(server_id, tools, boundExternal, refreshMcpBinding));
         })(),
-        tool_version_ids: $$('#sandbox-bindings option:checked').map(x => x.value),
+        tool_version_ids: $$('.sandbox-binding').filter(x => x.checked).map(x => x.value),
         tools: (() => {
-          const kinds = new Set($$('#sandbox-bindings option:checked').map(x => x.dataset.kind));
-          return {code: $('#tool-code').checked || kinds.has('code'),
-                  browser: $('#tool-browser').checked || kinds.has('browser')};
+          const kinds = new Set($$('.sandbox-binding').filter(x => x.checked).map(x => x.dataset.kind));
+          return {code: kinds.has('code'), browser: kinds.has('browser')};
         })(),
         approval: {tools: {code: $('#appr-code').checked,
                            browser: $('#appr-browser').checked,
