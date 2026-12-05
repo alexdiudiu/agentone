@@ -14,4 +14,9 @@ assert.deepEqual(serial(save('other',['lookup'],pinned)),{server_id:'other',tool
 assert.deepEqual(serial(save('crm',['lookup'],[{server_id:'crm',tools:['lookup']}])),{server_id:'crm',tools:['lookup']});
 const result=save('crm',['lookup','read'],pinned);result.tool_version_ids.push('other');
 assert.equal(pinned[0].tool_version_ids.length,2);
-console.log('PASS: preserve fixed MCP bindings, explicit refresh, selection changes, legacy bindings, immutable inputs');
+const agentStart=source.indexOf('async function renderAgent(');
+const capsAt=source.indexOf('const caps = draft.capabilities',agentStart);
+const boundAt=source.indexOf('const boundToolIds = caps.tool_version_ids',agentStart);
+assert(agentStart>=0 && capsAt>agentStart && boundAt>capsAt,
+  'boundToolIds must be declared after caps');
+console.log('PASS: preserve fixed MCP bindings, explicit refresh, selection changes, legacy bindings, immutable inputs; Agent caps declared before use');

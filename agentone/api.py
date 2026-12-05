@@ -1574,14 +1574,15 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._send(500, {"error": "classic console unavailable"})
             return self._send(200, html.encode(), "text/html; charset=utf-8")
-        if self.path in ("/next", "/next/") or self.path.startswith("/next/"):
+        next_path = urllib.parse.urlsplit(self.path).path
+        if next_path in ("/next", "/next/") or next_path.startswith("/next/"):
             try:
                 from pathlib import Path as _Path
                 root = (_Path(__file__).with_name("web") / "console").resolve()
-                if self.path in ("/next", "/next/"):
+                if next_path in ("/next", "/next/"):
                     file = root / "index.html"
                 else:
-                    rel = self.path[len("/next/"):]
+                    rel = next_path[len("/next/"):]
                     if not rel or ".." in rel.split("/"):
                         return self._send(404, {"error": "not found"})
                     file = (root / rel).resolve()
@@ -1596,7 +1597,8 @@ class Handler(BaseHTTPRequestHandler):
                     ".json": "application/json; charset=utf-8",
                     ".png": "image/png", ".svg": "image/svg+xml",
                 }.get(file.suffix, "application/octet-stream")
-                return self._send(200, file.read_bytes(), ctype)
+                return self._send(200, file.read_bytes(), ctype,
+                                  headers={"Cache-Control": "no-store"})
             except Exception:
                 return self._send(500, {"error": "console unavailable"})
         if self.path in ("/browser-demo", "/browser-demo/slow"):
