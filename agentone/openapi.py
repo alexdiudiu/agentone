@@ -71,9 +71,31 @@ def spec():
         ('/api/releases/{id}/cancel','post','取消未切换的新协议发布'),
         ('/api/turns/{id}/evidence','get','执行关联证据与失败归因')]:
         add(path,method,summary,'governance',body=method!='get')
+    for path,method,summary in [
+        ('/api/tools','get','工具目录；source=native|mcp'),
+        ('/api/tools/{id}/versions','get','不可变工具版本及模板/远程来源'),
+        ('/api/components/{kind}/{id}/impact','get','组件使用方与删除阻断；owner/tenant 范围'),
+        ('/api/components/{kind}/{id}/lifecycle','post','组件下线排空、恢复与受保护逻辑删除'),
+        ('/api/sandbox-templates','get','内置沙箱模板与版本；capacity_applied=false'),
+        ('/api/sandbox-templates/{id}/impact','get','管理员：模板使用方'),
+        ('/api/sandbox-templates/{id}/capacity','post','管理员：仅保存容量配置，不执行扩缩'),
+        ('/api/sandbox-templates/{id}/versions','post','管理员：创建不可变内置模板版本'),
+        ('/api/sandbox-templates/{id}/lifecycle','post','管理员：模板下线排空/恢复/引用保护')]:
+        add(path,method,summary,'components',body=method!='get')
+    paths['/api/components/{kind}/{id}/lifecycle']['post']['requestBody']['content']['application/json']['schema'] = {
+        'type':'object','required':['action','expected_state'],'properties':{
+            'action':{'type':'string','enum':['offline','restore','delete']},
+            'expected_state':{'type':'string','enum':['ACTIVE','OFFLINE','DISABLED']}}}
+    paths['/api/sandbox-templates/{id}/capacity']['post']['requestBody']['content']['application/json']['schema'] = {
+        'type':'object','required':['expected_revision','capacity_policy'],'properties':{
+            'expected_revision':{'type':'integer','minimum':1},
+            'capacity_policy':{'type':'object','required':['min_idle','max_instances','prewarm_enabled'],
+                'properties':{'min_idle':{'type':'integer','minimum':0,'maximum':1000},
+                              'max_instances':{'type':'integer','minimum':0,'maximum':1000},
+                              'prewarm_enabled':{'type':'boolean'}}}}}
     return {
         "openapi": "3.0.3",
-        "info": {"title": "AgentOne API", "version": "v59",
+        "info": {"title": "AgentOne API", "version": "v60",
                  "description": "控制面 API；所有请求使用 Bearer 用户令牌。"},
         "servers": [{"url": "/"}],
         "components": {

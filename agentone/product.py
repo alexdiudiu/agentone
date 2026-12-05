@@ -382,6 +382,7 @@ CREATE TABLE IF NOT EXISTS memory_instances (
   CONSTRAINT memory_instances_explicit_model_check CHECK (engine != 'explicit' OR model_connection_id IS NULL),
   UNIQUE (owner_id, name)
 );
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'ACTIVE';
 ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS model_connection_id
   TEXT REFERENCES model_connections(id);
 ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS memory_instance_id
@@ -821,7 +822,7 @@ class ProductStore:
 
     def create_memory_instance(self, owner, name, engine, model_connection_id=None):
         name = str(name or '').strip()
-        if not name or len(name.encode()) > 120:
+        if not name or len(name.encode()) > 120 or name.startswith('__deleted_component__:'):
             raise ProductError('memory instance name required (<=120 bytes)')
         if engine not in ('mem0', 'explicit'):
             raise ProductError('memory engine must be mem0 or explicit')
@@ -855,10 +856,10 @@ class ProductStore:
     def list_memory_instances(self, owner):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,name,engine,model_connection_id,created_at
-                   FROM memory_instances WHERE owner_id=:o ORDER BY created_at DESC,id""", o=owner)
+                """SELECT id,name,engine,model_connection_id,created_at,state
+                   FROM memory_instances WHERE owner_id=:o AND state!='DELETED' ORDER BY created_at DESC,id""", o=owner)
         return [{'id': row[0], 'name': row[1], 'engine': row[2],
-                 'model_connection_id': row[3], 'created_at': row[4]} for row in rows]
+                 'model_connection_id': row[3], 'created_at': row[4], 'state': row[5]} for row in rows]
 
     @staticmethod
     def _require_memory_instance(con, owner, instance_id):
@@ -866,7 +867,7 @@ class ProductStore:
             return
         if not isinstance(instance_id, str) or not instance_id:
             raise ProductError('memory instance not found')
-        rows=con.run("SELECT engine,model_connection_id FROM memory_instances WHERE id=:i AND owner_id=:o",
+        rows=con.run("SELECT engine,model_connection_id FROM memory_instances WHERE id=:i AND owner_id=:o AND state='ACTIVE'",
                      i=instance_id,o=owner)
         if not rows:
             raise ProductError('memory instance not found')
@@ -900,11 +901,16 @@ class ProductStore:
                              AND (t.owner_id=:o OR t.scope='builtin')""", i=vid, o=owner):
                 raise ProductError('tool dependency unavailable or unauthorized')
         for binding in caps.get('mcp_external') or []:
-            server = con.run("SELECT tools FROM mcp_servers WHERE id=:i AND owner_id=:o AND state='ACTIVE'",
+            server = con.run("SELECT tools,catalog_sha256,name FROM mcp_servers WHERE id=:i AND owner_id=:o AND state='ACTIVE'",
                              i=binding.get('server_id'), o=owner)
             if not server or not set(binding.get('tools') or []).issubset(
                     {item.get('name') for item in server[0][0] or []}):
                 raise ProductError('MCP dependency unavailable or unauthorized')
+            from . import mcp_projection
+            try:
+                mcp_projection.validate(con,owner,{'id':binding.get('server_id'),'catalog_sha256':server[0][1],'name':server[0][2]},binding)
+            except ValueError as exc:
+                raise ProductError(str(exc)) from None
 
     def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None, memory_instance_id=None):
         with self.ledger._tx() as con:

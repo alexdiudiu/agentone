@@ -523,6 +523,10 @@ class CapabilityStore:
             for statement in SCHEMA.strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
+            from . import sandbox_templates, mcp_projection
+            for statement in (sandbox_templates.SCHEMA + mcp_projection.SCHEMA).strip().split(';\n'):
+                if statement.strip():
+                    con.run(statement)
             from . import tenancy
             tenancy.ensure_columns(con, tenancy.CAPABILITY_TABLES)
             tenancy.enable_rls(con)
@@ -546,6 +550,10 @@ class CapabilityStore:
                     i=MCP_SERVICE, n='AgentOne runtime docs',
                     h=MCP_CATALOG_SHA, t=json.dumps(list(MCP_TOOLS)))
             self._seed_builtin_tools(con)
+            sandbox_templates.seed(con)
+            if config.MCP_TOOL_PROJECTION:
+                for item in con.run("SELECT id,owner_id FROM mcp_servers WHERE state='ACTIVE' AND tenant_id=:t ORDER BY owner_id,id",t=config.TENANT_ID):
+                    mcp_projection.sync(con, item[1], self._mcp_row(con, item[1], item[0]))
             from . import memory_index
             con.run("""INSERT INTO memory_generations(
                            collection,state,embedding_source,activated_at)
@@ -578,6 +586,13 @@ class CapabilityStore:
                                    tool_version_id):
         version = self.get_tool_version(owner, tool_version_id)
         with self.ledger._tx() as con:
+            if config.SANDBOX_TEMPLATES and version.get('sandbox_template_version_id'):
+                from . import sandbox_templates
+                try:
+                    template = sandbox_templates.version(con,version['sandbox_template_version_id'])
+                    version = {**version, 'idle_ttl_seconds':template['idle_ttl_seconds']}
+                except ValueError as exc:
+                    raise CapabilityError(str(exc)) from None
             from .lifecycle import lock_owner
             lock_owner(con, owner)
             con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
@@ -598,16 +613,24 @@ class CapabilityStore:
                                 WHERE id=:i""", i=row[0])
                     rows = []
             if not rows:
+                if version.get('binding_state', 'ACTIVE') != 'ACTIVE' or version['state'] != 'ACTIVE':
+                    raise CapabilityError('tool is offline; new tool sessions are not allowed')
+                if config.SANDBOX_TEMPLATES and version.get('sandbox_template_version_id'):
+                    from . import sandbox_templates
+                    try:
+                        sandbox_templates.version(con, version['sandbox_template_version_id'], for_new=True, kind=version['tool_kind'])
+                    except ValueError as exc:
+                        raise CapabilityError(str(exc)) from None
                 sid = _id()
                 ttl = max(0, int(version.get('idle_ttl_seconds') or 0))
                 con.run("""INSERT INTO tool_sessions(
                                id,tenant_id,owner_id,agent_session_id,
                                tool_version_id,tool_kind,state,
-                               idle_expires_at)
+                               idle_expires_at,sandbox_template_version_id)
                            VALUES(:i,:t,:o,:s,:v,:k,'ACTIVE',
                                   CASE WHEN :ttl>0 THEN now()+make_interval(secs => :ttl)
-                                       ELSE NULL END)""",
-                        i=sid, t=config.TENANT_ID, o=owner, s=agent_session_id,
+                                       ELSE NULL END,:stv)""",
+                        stv=version.get('sandbox_template_version_id'), i=sid, t=config.TENANT_ID, o=owner, s=agent_session_id,
                         v=tool_version_id, k=version.get('tool_kind'),
                         ttl=ttl)
             else:
@@ -623,7 +646,7 @@ class CapabilityStore:
                 """SELECT id,agent_session_id,tool_version_id,tool_kind,
                           state,runtime_ref,workspace_key,idle_expires_at,
                           invocation_count,created_at,last_used_at,
-                          runtime_address,runtime_token,lease_fence
+                          runtime_address,runtime_token,lease_fence,sandbox_template_version_id
                      FROM tool_sessions WHERE id=:i""", i=sid)[0]
         return {'id': data[0], 'agent_session_id': data[1],
                 'tool_version_id': data[2], 'tool_kind': data[3],
@@ -632,7 +655,7 @@ class CapabilityStore:
                 'invocation_count': int(data[8]),
                 'created_at': data[9], 'last_used_at': data[10],
                 'runtime_address': data[11], 'runtime_token': data[12],
-                'lease_fence': int(data[13])}
+                'lease_fence': int(data[13]), 'sandbox_template_version_id': data[14]}
 
     def begin_tool_invocation(self, owner, tool_session_id, tool_version_id,
                               *, turn_id=None, job_id=None, args_sha256=None,
@@ -771,7 +794,7 @@ class CapabilityStore:
             rows = con.run(
                 """SELECT id,agent_session_id,tool_version_id,tool_kind,
                           state,runtime_ref,runtime_address,idle_expires_at,
-                          invocation_count,created_at,last_used_at,lease_fence
+                          invocation_count,created_at,last_used_at,lease_fence,sandbox_template_version_id
                      FROM tool_sessions WHERE id=:i AND owner_id=:o""",
                 i=session_id, o=owner)
         if not rows:
@@ -781,7 +804,7 @@ class CapabilityStore:
                 'tool_kind': r[3], 'state': r[4], 'runtime_ref': r[5],
                 'runtime_address': r[6], 'idle_expires_at': r[7],
                 'invocation_count': int(r[8]), 'created_at': r[9],
-                'last_used_at': r[10], 'lease_fence': int(r[11])}
+                'last_used_at': r[10], 'lease_fence': int(r[11]), 'sandbox_template_version_id': r[12]}
 
     def get_tool_session_runtime(self, owner, session_id):
         """Internal credential view for platform proxies (never user-facing)."""
@@ -929,23 +952,26 @@ class CapabilityStore:
                 n=max(1, min(int(limit), 500)))
         return [r[0] for r in rows]
 
-    def list_tools(self, owner):
+    def list_tools(self, owner, source=None):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT t.id,t.owner_id,t.scope,t.name,t.description,t.state,
-                          t.created_at,count(v.id)
+                          t.created_at,count(v.id),t.source,t.source_ref,
+                          (SELECT s.name FROM mcp_servers s WHERE s.id=t.source_ref AND s.owner_id=:o)
                      FROM tools t LEFT JOIN tool_versions v ON v.tool_id=t.id
                     WHERE (t.scope='builtin' OR t.owner_id=:o)
                       AND t.state!='DELETED'
                     GROUP BY t.id ORDER BY t.scope DESC,t.name""", o=owner)
         return [{'id': r[0], 'owner_id': r[1], 'scope': r[2], 'name': r[3],
                  'description': r[4], 'state': r[5], 'created_at': r[6],
-                 'version_count': int(r[7])} for r in rows]
+                 'version_count': int(r[7]), 'source':r[8], 'source_ref':r[9], 'source_name':r[10]} for r in rows
+                if (config.MCP_TOOL_PROJECTION or r[8] != 'mcp') and (source is None or source == r[8])]
 
     @staticmethod
     def _tool_row(r):
         return {'id': r[0], 'owner_id': r[1], 'scope': r[2], 'name': r[3],
-                'description': r[4], 'state': r[5], 'created_at': r[6]}
+                'description': r[4], 'state': r[5], 'created_at': r[6],
+                'source':r[7], 'source_ref':r[8]}
 
     def create_tool(self, owner, name, description=''):
         name = str(name or '').strip()
@@ -956,7 +982,7 @@ class CapabilityStore:
             from .lifecycle import lock_owner
             lock_owner(con, owner)
             duplicate = con.run(
-                "SELECT 1 FROM tools WHERE owner_id=:o AND name=:n AND state!='DELETED'",
+                "SELECT 1 FROM tools WHERE owner_id=:o AND source='native' AND name=:n AND state!='DELETED'",
                 o=owner, n=name)
             if duplicate:
                 raise CapabilityError('tool with this name already exists')
@@ -969,7 +995,7 @@ class CapabilityStore:
     def get_tool(self, owner, tool_id):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,owner_id,scope,name,description,state,created_at
+                """SELECT id,owner_id,scope,name,description,state,created_at,source,source_ref
                      FROM tools WHERE id=:i AND (scope='builtin' OR owner_id=:o)
                        AND state!='DELETED'""", i=tool_id, o=owner)
         if not rows:
@@ -981,7 +1007,7 @@ class CapabilityStore:
                             command=None, input_schema=None,
                             resource_profile=None, network_policy=None,
                             timeout_seconds=60, idle_ttl_seconds=0,
-                            approval_required=False):
+                            approval_required=False, sandbox_template_version_id=None):
         mode = str(execution_mode or 'managed')
         if mode not in TOOL_MODES:
             raise CapabilityError('execution_mode must be inline|remote|managed')
@@ -998,14 +1024,24 @@ class CapabilityStore:
             from .lifecycle import lock_owner
             lock_owner(con, owner)
             tool = con.run(
-                """SELECT id,scope,owner_id FROM tools
+                """SELECT id,scope,owner_id,source FROM tools
                     WHERE id=:i AND state='ACTIVE'
                       AND (scope='builtin' OR owner_id=:o) FOR UPDATE""",
                 i=tool_id, o=owner)
             if not tool:
                 raise CapabilityError('tool not found')
+            if tool[0][3] == 'mcp':
+                raise CapabilityError('MCP projections are read-only; refresh the source catalog')
             if tool[0][1] == 'builtin':
                 raise CapabilityError('builtin tool versions are platform managed')
+            if sandbox_template_version_id:
+                if mode != 'managed':
+                    raise CapabilityError('only managed tools can reference sandbox templates')
+                from . import sandbox_templates
+                try:
+                    sandbox_templates.version(con, sandbox_template_version_id, for_new=True, kind=tool_kind if tool_kind in ('code','browser') else None)
+                except ValueError as exc:
+                    raise CapabilityError(str(exc)) from None
             seq = con.run(
                 "SELECT COALESCE(MAX(seq),0)+1 FROM tool_versions WHERE tool_id=:t",
                 t=tool_id)[0][0]
@@ -1019,21 +1055,22 @@ class CapabilityStore:
                        'network_policy': network,
                        'timeout_seconds': timeout_seconds,
                        'idle_ttl_seconds': idle_ttl_seconds,
-                       'approval_required': bool(approval_required)}
+                       'approval_required': bool(approval_required),
+                       'sandbox_template_version_id': sandbox_template_version_id}
             checksum = hashlib.sha256(json.dumps(
                 payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             con.run("""INSERT INTO tool_versions(
                            id,tool_id,seq,execution_mode,tool_kind,image,
                            image_digest,command,input_schema,resource_profile,
                            network_policy,timeout_seconds,idle_ttl_seconds,
-                           approval_required,checksum)
+                           approval_required,checksum,sandbox_template_version_id)
                        VALUES(:i,:t,:n,:m,:k,:img,:dg,:cmd,(:s)::jsonb,
-                              (:rp)::jsonb,(:np)::jsonb,:to,:ttl,:ar,:c)""",
+                              (:rp)::jsonb,(:np)::jsonb,:to,:ttl,:ar,:c,:stv)""",
                     i=vid, t=tool_id, n=seq, m=mode, k=tool_kind, img=image,
                     dg=image_digest, cmd=command, s=json.dumps(schema),
                     rp=json.dumps(resources), np=json.dumps(network),
                     to=timeout_seconds, ttl=idle_ttl_seconds,
-                    ar=bool(approval_required), c=checksum)
+                    ar=bool(approval_required), c=checksum, stv=sandbox_template_version_id)
         return self.get_tool_version(owner, vid)
 
     def list_tool_versions(self, owner, tool_id):
@@ -1048,7 +1085,7 @@ class CapabilityStore:
                 """SELECT id,tool_id,seq,execution_mode,tool_kind,image,
                           image_digest,command,input_schema,resource_profile,
                           network_policy,timeout_seconds,idle_ttl_seconds,
-                          approval_required,checksum,state,created_at
+                          approval_required,checksum,state,created_at,sandbox_template_version_id,server_id,remote_name,catalog_sha256
                      FROM tool_versions WHERE tool_id=:t ORDER BY seq DESC""",
                 t=tool_id)
         return [{'id': r[0], 'tool_id': r[1], 'seq': r[2],
@@ -1059,7 +1096,7 @@ class CapabilityStore:
                  'timeout_seconds': int(r[11]),
                  'idle_ttl_seconds': int(r[12]),
                  'approval_required': bool(r[13]), 'checksum': r[14],
-                 'state': r[15], 'created_at': r[16]} for r in rows]
+                 'state': r[15], 'created_at': r[16], 'sandbox_template_version_id': r[17], 'server_id':r[18], 'remote_name':r[19], 'catalog_sha256':r[20]} for r in rows]
 
     def get_tool_version(self, owner, version_id):
         with self.ledger._tx() as con:
@@ -1068,7 +1105,7 @@ class CapabilityStore:
                           v.tool_kind,v.image,v.image_digest,v.command,
                           v.input_schema,v.resource_profile,v.network_policy,
                           v.timeout_seconds,v.idle_ttl_seconds,
-                          v.approval_required,v.checksum,v.state,v.created_at
+                          v.approval_required,v.checksum,v.state,v.created_at,t.state,v.sandbox_template_version_id,v.server_id,v.remote_name,v.catalog_sha256
                      FROM tool_versions v JOIN tools t ON t.id=v.tool_id
                     WHERE v.id=:i AND (t.scope='builtin' OR t.owner_id=:o)""",
                 i=version_id, o=owner)
@@ -1083,7 +1120,9 @@ class CapabilityStore:
                 'timeout_seconds': int(r[12]),
                 'idle_ttl_seconds': int(r[13]),
                 'approval_required': bool(r[14]), 'checksum': r[15],
-                'state': r[16], 'created_at': r[17]}
+                'state': r[16], 'created_at': r[17], 'binding_state': r[18],
+                'sandbox_template_version_id': r[19],
+                'server_id': r[20], 'remote_name':r[21], 'catalog_sha256':r[22]}
 
     # --------------------------------------------------------- tool usage
     def tool_usage(self, owner, tool_id, days=7):
@@ -1095,6 +1134,11 @@ class CapabilityStore:
         inspection, while this summary answers "how is this tool behaving".
         """
         days = max(1, min(30, int(days or 7)))
+        tool = self.get_tool(owner, tool_id)
+        if tool.get('source') == 'mcp':
+            from . import mcp_projection
+            with self.ledger._tx() as con:
+                return mcp_projection.usage(con, owner, tool, days)
         with self.ledger._tx() as con:
             tool = con.run(
                 """SELECT id FROM tools WHERE id=:i
@@ -2913,15 +2957,11 @@ class CapabilityStore:
             if updates:
                 con.run("UPDATE mcp_servers SET %s,updated_at=now() "
                         "WHERE id=:i" % ", ".join(updates), **params)
+            if url is not None or headers is not None:
+                con.run("UPDATE mcp_servers SET tools='[]'::jsonb,catalog_sha256=NULL WHERE id=:i",i=server_id)
+                if config.MCP_TOOL_PROJECTION:
+                    con.run("UPDATE tools SET state='OFFLINE' WHERE source='mcp' AND source_ref=:i AND owner_id=:o",i=server_id,o=owner)
             synced = self._mcp_row(con, owner, server_id)
-        if url is not None or headers is not None:
-            # Catalog is tied to the endpoint and credentials; force refresh.
-            with self.ledger._tx() as con:
-                con.run("""UPDATE mcp_servers SET tools='[]'::jsonb,
-                              catalog_sha256=NULL WHERE id=:i""", i=server_id)
-            synced = self.get_mcp_server(owner, server_id)
-            synced['auth_ciphertext'] = None
-            return synced
         return self._mcp_public(synced)
 
     def list_mcp_servers(self, owner):
@@ -2964,12 +3004,20 @@ class CapabilityStore:
                             WHERE id=:i""", e=str(exc)[:500], i=server_id)
             raise CapabilityError(str(exc)) from None
         with self.ledger._tx() as con:
+            from .lifecycle import lock_owner
+            lock_owner(con, owner)
+            current = self._mcp_row(con, owner, server_id)
+            if current['state'] != 'ACTIVE' or any(current[k] != row[k] for k in ('url','auth_ciphertext','timeout_seconds','catalog_sha256')):
+                raise CapabilityError('MCP server changed during refresh; retry')
             con.run("""UPDATE mcp_servers SET tools=(:t)::jsonb,
                           catalog_sha256=:h,last_error=NULL,
                           last_refreshed_at=now(),updated_at=now()
                         WHERE id=:i""",
                     t=json.dumps(tools), h=digest, i=server_id)
             row = self._mcp_row(con, owner, server_id)
+            if config.MCP_TOOL_PROJECTION:
+                from . import mcp_projection
+                mcp_projection.sync(con, owner, row)
         return self._mcp_public(row)
 
     def set_mcp_server_state(self, owner, server_id, action):
@@ -3000,7 +3048,7 @@ class CapabilityStore:
         return self.get_mcp_server(owner, server_id)
 
     def mcp_external_call(self, owner, server_id, tool, arguments,
-                          *, turn_id=None, job_id=None, call_key=None):
+                          *, turn_id=None, job_id=None, call_key=None, binding=None):
         from . import mcp_external
         if not config.MCP_EXTERNAL_ENABLED:
             raise CapabilityError('external MCP is disabled at runtime')
@@ -3008,8 +3056,15 @@ class CapabilityStore:
             raise CapabilityError('MCP arguments must be an object')
         with self.ledger._tx() as con:
             row = self._mcp_row(con, owner, server_id)
-        if row['state'] != 'ACTIVE':
+        if row['state'] not in ('ACTIVE', 'OFFLINE'):
             raise CapabilityError('MCP server is not active')
+        from . import mcp_projection
+        with self.ledger._tx() as con:
+            try:
+                mcp_projection.validate(con, owner, row, binding or {})
+                projection_id = mcp_projection.remote_version_id(con,owner,binding or {'server_id':server_id},tool)
+            except ValueError as exc:
+                raise CapabilityError(str(exc)) from None
         names = {item.get('name') for item in row['tools'] or []}
         if tool not in names:
             raise CapabilityError('MCP tool is not in the approved catalog')
@@ -3019,16 +3074,30 @@ class CapabilityStore:
             turn_id or '-', tool, args_sha)))
         call_id = _id()
         with self.ledger._tx() as con:
+            from .lifecycle import lock_owner
+            lock_owner(con,owner)
+            row = self._mcp_row(con,owner,server_id)
+            if row['state'] not in ('ACTIVE','OFFLINE'):
+                raise CapabilityError('MCP server is not active')
+            try:
+                mcp_projection.validate(con,owner,row,binding or {})
+                projection_id = mcp_projection.remote_version_id(con,owner,binding or {'server_id':server_id},tool)
+            except ValueError as exc:
+                raise CapabilityError(str(exc)) from None
+            if tool not in {item.get('name') for item in row['tools'] or []}:
+                raise CapabilityError('MCP tool is not in the approved catalog')
             existing = con.run(
-                """SELECT id,state,result FROM external_mcp_calls
+                """SELECT id,state,result,owner_id,server_id,tool,args_sha256 FROM external_mcp_calls
                     WHERE tenant_id=:t AND call_key=:k""",
                 t=config.TENANT_ID, k=call_key)
             if existing:
+                if tuple(existing[0][3:]) != (owner,server_id,tool,args_sha):
+                    raise CapabilityError('MCP invocation key already belongs to different arguments or scope')
                 state, result = existing[0][1], existing[0][2]
                 if state == 'SUCCEEDED':
                     return {'server_id': server_id, 'server': row['name'],
                             'tool': tool, 'result': result,
-                            'call_id': existing[0][0], 'cached': True}
+                            'call_id': existing[0][0], 'cached': True, 'tool_version_id':projection_id}
                 raise CapabilityError(
                     'external MCP call already started; outcome may be unknown')
             if turn_id:
@@ -3041,12 +3110,12 @@ class CapabilityStore:
             inserted = con.run(
                 """INSERT INTO external_mcp_calls(
                        id,owner_id,tenant_id,server_id,tool,args_sha256,
-                       turn_id,job_id,call_key,state)
-                   VALUES(:i,:o,:t,:s,:tool,:h,:turn,:job,:k,'STARTED')
+                       turn_id,job_id,call_key,state,tool_version_id)
+                   VALUES(:i,:o,:t,:s,:tool,:h,:turn,:job,:k,'STARTED',:projection)
                    ON CONFLICT (tenant_id,call_key) WHERE call_key IS NOT NULL
                    DO NOTHING RETURNING id""",
                 i=call_id, o=owner, t=config.TENANT_ID, s=server_id,
-                tool=tool, h=args_sha, turn=turn_id, job=job_id, k=call_key)
+                tool=tool, h=args_sha, turn=turn_id, job=job_id, k=call_key, projection=projection_id)
             if not inserted:
                 raise CapabilityError(
                     'external MCP call already started; outcome may be unknown')
@@ -3066,7 +3135,7 @@ class CapabilityStore:
                         WHERE id=:i""",
                     r=json.dumps(result), i=call_id)
         return {'server_id': server_id, 'server': row['name'], 'tool': tool,
-                'result': result, 'call_id': call_id}
+                'result': result, 'call_id': call_id, 'tool_version_id':projection_id}
 
     def mcp_call(self, scope_ctx, tool, arguments):
         if tool not in MCP_TOOLS:
@@ -3184,15 +3253,32 @@ class CapabilityStore:
                     raise CapabilityError('select at least one external MCP tool')
                 if len(tools) > 20:
                     raise CapabilityError('too many external MCP tools')
-                external.append({'server_id': server_id, 'name': rows[0][0],
-                                 'tools': tools})
+                binding = {'server_id': server_id, 'name': rows[0][0], 'tools': tools}
+                if item.get('catalog_sha256') or item.get('tool_version_ids'):
+                    binding.update(catalog_sha256=item.get('catalog_sha256'),tool_version_ids=item.get('tool_version_ids'))
+                if config.MCP_TOOL_PROJECTION or binding.get('catalog_sha256') or binding.get('tool_version_ids'):
+                    from . import mcp_projection
+                    with self.ledger._tx() as con:
+                        from .lifecycle import lock_owner
+                        lock_owner(con,owner)
+                        row = self._mcp_row(con,owner,server_id)
+                        if row['state'] != 'ACTIVE':
+                            raise CapabilityError('external MCP server not active')
+                        try:
+                            if config.MCP_TOOL_PROJECTION:
+                                binding = mcp_projection.pin(con,owner,row,binding)
+                            else:
+                                mcp_projection.validate(con,owner,row,binding)
+                        except ValueError as exc:
+                            raise CapabilityError(str(exc)) from None
+                external.append(binding)
         tools_raw = raw.get('tools') or {}
         if not isinstance(tools_raw, dict):
             raise CapabilityError('tool binding must be an object')
         tool_versions = []
         for vid in raw.get('tool_version_ids') or []:
             version = self.get_tool_version(owner, str(vid))
-            if version['state'] != 'ACTIVE':
+            if version['state'] != 'ACTIVE' or version.get('binding_state', 'ACTIVE') != 'ACTIVE':
                 raise CapabilityError('tool version is not active')
             if version['id'] not in tool_versions:
                 tool_versions.append(version['id'])
@@ -3244,8 +3330,14 @@ class CapabilityStore:
                     row = self._mcp_row(con, owner, binding.get('server_id'))
             except CapabilityError:
                 continue
-            if row['state'] != 'ACTIVE':
+            if row['state'] not in ('ACTIVE', 'OFFLINE'):
                 continue
+            from . import mcp_projection
+            try:
+                with self.ledger._tx() as con:
+                    mcp_projection.validate(con,owner,row,binding)
+            except ValueError as exc:
+                raise CapabilityError(str(exc)) from None
             selected = set(binding.get('tools') or [])
             tools = [tool for tool in row['tools'] or []
                      if tool.get('name') in selected]

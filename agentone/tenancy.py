@@ -33,7 +33,7 @@ PRODUCT_TABLES = (
 )
 
 CAPABILITY_TABLES = (
-    "skills", "skill_versions", "tools", "tool_versions", "tool_sessions", "tool_invocations", "knowledge_bases", "knowledge_documents", "knowledge_versions",
+    "sandbox_templates", "sandbox_template_versions", "skills", "skill_versions", "tools", "tool_versions", "tool_sessions", "tool_invocations", "knowledge_bases", "knowledge_documents", "knowledge_versions",
     "knowledge_ingestions", "knowledge_chunks",
     "knowledge_upload_staging", "memory_items", "memory_facts",
     "memory_events", "memory_fact_changes", "memory_generations",

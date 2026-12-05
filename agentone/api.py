@@ -1059,6 +1059,19 @@ class Handler(BaseHTTPRequestHandler):
     def _tool_policy(self, owner, tool_session, kind):
         version = self.capabilities.get_tool_version(
             owner, tool_session["tool_version_id"])
+        tid = tool_session.get('sandbox_template_version_id') or version.get('sandbox_template_version_id')
+        if config.SANDBOX_TEMPLATES and tid:
+            from . import sandbox_templates
+            try:
+                with self.ledger._tx() as con:
+                    template = sandbox_templates.version(con, tid, kind=kind)
+                version = {**version, **{k: template[k] for k in ('resource_profile','network_policy','idle_ttl_seconds')}}
+                policy = tool_gateway.resolve_policy(version, kind)
+                policy['image'] = template['image']
+                policy['sandbox_template_version_id'] = template['id']
+                return policy
+            except ValueError as exc:
+                raise CapabilityError(str(exc)) from None
         return tool_gateway.resolve_policy(version, kind)
 
     def _ensure_tool_runtime(self, owner, tool_session, kind, policy=None):
@@ -1075,7 +1088,7 @@ class Handler(BaseHTTPRequestHandler):
             from . import browser_runtime
             runtime = browser_runtime.start(
                 tool_session["id"], fence=fence,
-                allow_hosts=policy["allow_hosts"],
+                image=policy.get("image"), allow_hosts=policy["allow_hosts"],
                 timeout_seconds=policy["timeout_seconds"],
                 memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
@@ -1085,7 +1098,7 @@ class Handler(BaseHTTPRequestHandler):
             from . import tool_runtime
             runtime = tool_runtime.start(
                 tool_session["id"], fence=fence,
-                memory_limit=policy["memory_limit"],
+                image=policy.get("image"), memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
                 cpu_limit=policy["cpu_limit"],
                 cpu_request=policy["cpu_request"])
@@ -1123,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             from . import browser_runtime
             runtime = browser_runtime.start(
                 session_id, fence=fence,
-                allow_hosts=policy["allow_hosts"],
+                image=policy.get("image"), allow_hosts=policy["allow_hosts"],
                 timeout_seconds=policy["timeout_seconds"],
                 memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
@@ -1132,7 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             runtime = tool_runtime.start(
                 session_id, fence=fence,
-                memory_limit=policy["memory_limit"],
+                image=policy.get("image"), memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
                 cpu_limit=policy["cpu_limit"],
                 cpu_request=policy["cpu_request"])
@@ -1761,6 +1774,12 @@ class Handler(BaseHTTPRequestHandler):
                     "application_id": session.get("application_id"),
                     "end_user_id": session.get("end_user_id"),
                     "session_id": session["id"]}, limit=6, query=turn["input"])
+            try:
+                runtime_capabilities = self.capabilities.runtime_context(
+                    turn["owner_id"], version.get("capabilities") or {})
+            except CapabilityError as exc:
+                code = 'MCP_CATALOG_DRIFT' if 'MCP_CATALOG_DRIFT' in str(exc) else 'CAPABILITY_UNAVAILABLE'
+                return self._send(409, {'error':str(exc), 'code':code})
             payload = {"mode": "configured" if version["mode"] == "configured" else "byo",
                        "system_prompt": version["system_prompt"], "source": version["source"],
                        "memory_facts": budget_memory_facts(facts),
@@ -1770,8 +1789,7 @@ class Handler(BaseHTTPRequestHandler):
                            turn["id"]),
                        "files": files,
                        "execution": job, "version_id": version["id"],
-                       "capabilities": self.capabilities.runtime_context(
-                           turn["owner_id"], version.get("capabilities") or {}),
+                       "capabilities": runtime_capabilities,
                        "application_id": session.get("application_id"),
                        "end_user_id": session.get("end_user_id"),
                        "workspace": {"path": "/tmp/agentone-workspace",
@@ -1923,10 +1941,34 @@ class Handler(BaseHTTPRequestHandler):
                     log.warning("tool file read failed", exc_info=True)
                     return self._send(502, {
                         "error": "tool runtime unavailable: " + str(exc)[:200]})
-        if self.path == "/api/tools":
+        match = re.match(r"^/api/components/(models|memory-instances|tools|mcp|skills|knowledge)/([A-Za-z0-9_.:-]+)/impact$", self.path)
+        if match:
+            from .component_lifecycle import ComponentStore
             try:
+                return self._send(200, ComponentStore(self.ledger).impact(user["id"], match.group(1), match.group(2)))
+            except LifecycleError as exc:
+                return self._send(404, {"error": str(exc)})
+
+        if self.path == '/api/sandbox-templates':
+            from .sandbox_templates import TemplateStore
+            return self._send(200, {'items': TemplateStore(self.ledger).list()})
+        template_match = re.match(r'^/api/sandbox-templates/([A-Za-z0-9_-]+)/impact$', self.path)
+        if template_match:
+            if user.get('role') != 'admin':
+                return self._send(403, {'error':'administrator required'})
+            from .sandbox_templates import TemplateStore
+            try:
+                return self._send(200, TemplateStore(self.ledger).impact(template_match.group(1)))
+            except LifecycleError as exc:
+                return self._send(404, {'error':str(exc)})
+
+        if urllib.parse.urlsplit(self.path).path == "/api/tools":
+            try:
+                source = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('source') or [None])[0]
+                if source not in (None,'native','mcp'):
+                    return self._send(400, {'error':'source must be native|mcp'})
                 return self._send(200, {"items": self.capabilities.list_tools(
-                    user["id"])})
+                    user["id"], source=source)})
             except CapabilityError as exc:
                 return self._send(400, {"error": str(exc)})
         match = re.match(r"^/api/tools/([A-Za-z0-9_.:-]+)$", self.path)
@@ -3077,20 +3119,21 @@ class Handler(BaseHTTPRequestHandler):
                         value = self.capabilities.mcp_external_call(
                             turn["owner_id"], binding["server_id"], name,
                             arguments, turn_id=turn["id"], job_id=job,
-                            call_key=call_key)
+                            call_key=call_key, binding=binding)
                     except CapabilityError as exc:
                         tool_gateway.audit(
                             self.product, turn["owner_id"], tool_kind="mcp",
                             mode=tool_gateway.MODE_REMOTE, state="FAILED",
                             duration_ms=int((time.monotonic() - started_at) * 1000),
                             action=prefix + "." + name, error=str(exc),
-                            code="MCP_EXTERNAL_CALL_FAILED",
+                            code="MCP_CATALOG_DRIFT" if "MCP_CATALOG_DRIFT" in str(exc) else "MCP_EXTERNAL_CALL_FAILED",
                             application_id=session.get("application_id"),
                             end_user_id=session.get("end_user_id"))
-                        return self._send(503, {"error": str(exc)})
+                        return self._send(409 if "MCP_CATALOG_DRIFT" in str(exc) else 503, {"error": str(exc), "code": "MCP_CATALOG_DRIFT" if "MCP_CATALOG_DRIFT" in str(exc) else "MCP_EXTERNAL_CALL_FAILED"})
                     tool_gateway.audit(
                         self.product, turn["owner_id"], tool_kind="mcp",
                         mode=tool_gateway.MODE_REMOTE, state="SUCCEEDED",
+                        tool_version_id=value.get("tool_version_id"),
                         duration_ms=int((time.monotonic() - started_at) * 1000),
                         action=prefix + "." + name,
                         application_id=session.get("application_id"),
@@ -3280,6 +3323,39 @@ class Handler(BaseHTTPRequestHandler):
         user = self._user()
         if user is None:
             return self._send(401, {"error": "unauthorized"})
+
+        match = re.match(r"^/api/components/(models|memory-instances|tools|mcp|skills|knowledge)/([A-Za-z0-9_.:-]+)/lifecycle$", self.path)
+        if match:
+            from .component_lifecycle import ComponentStore
+            body = self._body()
+            if not isinstance(body,dict):
+                return self._send(400, {"error":"request body must be an object"})
+            try:
+                result = ComponentStore(self.ledger).transition(user["id"], match.group(1), match.group(2),
+                    body.get("action"), user["username"], body.get("expected_state"))
+                return self._send(200, result)
+            except LifecycleError as exc:
+                return self._send(409, {"error": str(exc)})
+
+        template_match = re.match(r'^/api/sandbox-templates/([A-Za-z0-9_-]+)/(capacity|lifecycle|versions)$', self.path)
+        if template_match:
+            if user.get('role') != 'admin':
+                return self._send(403, {'error':'administrator required'})
+            from .sandbox_templates import TemplateStore
+            body = self._body()
+            if not isinstance(body,dict):
+                return self._send(400, {'error':'request body must be an object'})
+            try:
+                store = TemplateStore(self.ledger)
+                if template_match.group(2) == 'capacity':
+                    result = store.capacity(template_match.group(1), body.get('capacity_policy'), body.get('expected_revision'), user)
+                elif template_match.group(2) == 'versions':
+                    result = store.create_version(template_match.group(1), body, user)
+                else:
+                    result = store.transition(template_match.group(1), body.get('action'), user)
+                return self._send(200, result)
+            except LifecycleError as exc:
+                return self._send(409, {'error':str(exc)})
 
         if self.path == "/api/memory/reveal":
             body = self._body()
@@ -4233,7 +4309,8 @@ class Handler(BaseHTTPRequestHandler):
                     network_policy=body.get("network_policy"),
                     timeout_seconds=body.get("timeout_seconds", 60),
                     idle_ttl_seconds=body.get("idle_ttl_seconds", 0),
-                    approval_required=body.get("approval_required") is True)
+                    approval_required=body.get("approval_required") is True,
+                    sandbox_template_version_id=body.get("sandbox_template_version_id"))
                 self.product.audit(user["id"], user["username"],
                                    "tool.version", "tool:" + match.group(1),
                                    {"version": version["id"]})

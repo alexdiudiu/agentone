@@ -146,7 +146,7 @@ def get(ledger, owner, connection_id, with_secret=False):
                   'last_test_error': r[9], 'has_key': bool(r[6]),
                   'model_kind': r[10], 'embedding_dimensions': r[11]}
         if with_secret:
-            if r[5] != 'ACTIVE':
+            if r[5] not in ('ACTIVE', 'OFFLINE'):
                 return None
             result['base_url'] = _validate_url(r[3])
             _validate_connection(r[10], r[2], result['base_url'], bool(r[6]))

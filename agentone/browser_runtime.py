@@ -495,7 +495,7 @@ ThreadingHTTPServer(("0.0.0.0", 8099), H).serve_forever()
 '''
 
 
-def start(session_id, namespace=None, fence=0, *, allow_hosts=None,
+def start(session_id, namespace=None, fence=0, *, image=None, allow_hosts=None,
           timeout_seconds=None, memory_limit="1Gi", memory_request="256Mi",
           cpu_limit="1", cpu_request="100m"):
     """Start the Browser runtime Pod; returns ref/address/token.
@@ -513,7 +513,7 @@ def start(session_id, namespace=None, fence=0, *, allow_hosts=None,
     timeout_value = (tool_runtime.config.BROWSER_TOOL_TIMEOUT_SECONDS
                      if timeout_seconds is None else int(timeout_seconds))
     return tool_runtime._start_with_server(
-        session_id, SERVER_BROWSER, image=_browser_image(),
+        session_id, SERVER_BROWSER, image=image or _browser_image(),
         env_extra={"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
                    "HOME": "/tmp",
                    "XDG_CONFIG_HOME": "/tmp",

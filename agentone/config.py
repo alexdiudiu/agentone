@@ -214,3 +214,7 @@ ADMISSION_TENANT_MAX_INFLIGHT = max(1, _int("AGENTONE_ADMISSION_TENANT_MAX_INFLI
 ADMISSION_POLL_SECONDS = max(1, min(30, _int("AGENTONE_ADMISSION_POLL_SECONDS", 2)))
 TOOL_CONSUMER_ENABLED = os.environ.get(
     "AGENTONE_TOOL_CONSUMER", "true").lower() in ("1", "true", "yes", "on")
+
+# v60 compatibility switches; capacity configuration does not drive a pool yet.
+SANDBOX_TEMPLATES = os.environ.get('AGENTONE_SANDBOX_TEMPLATES', '').lower() in ('1','true','yes','on')
+MCP_TOOL_PROJECTION = os.environ.get('AGENTONE_MCP_TOOL_PROJECTION', '').lower() in ('1','true','yes','on')
