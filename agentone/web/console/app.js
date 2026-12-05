@@ -541,6 +541,7 @@ async function renderAgent(id) {
   const deps = deploymentsResp.items || [];
   const caps = draft.capabilities || {};
   const boundToolIds = caps.tool_version_ids || [];
+  const tools = caps.tools || {};
   const sandboxToolOptions = [
     {id: 'builtin-code-v1', kind: 'code', label: '内置 Code 工具'},
     {id: 'builtin-browser-v1', kind: 'browser', label: '内置 Browser 工具'},
@@ -558,7 +559,6 @@ async function renderAgent(id) {
   let refreshMcpBinding = false;
   const approvalTools = (caps.approval || {}).tools || {};
   const memory = caps.memory || {};
-  const tools = caps.tools || {};
   const mcp = caps.mcp || {};
   const loop = caps.loop || {};
   const skillIds = caps.skill_version_ids || [];

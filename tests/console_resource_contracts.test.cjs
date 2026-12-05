@@ -19,4 +19,8 @@ const capsAt=source.indexOf('const caps = draft.capabilities',agentStart);
 const boundAt=source.indexOf('const boundToolIds = caps.tool_version_ids',agentStart);
 assert(agentStart>=0 && capsAt>agentStart && boundAt>capsAt,
   'boundToolIds must be declared after caps');
+const toolsAt=source.indexOf('const tools = caps.tools',agentStart);
+const selectedAt=source.indexOf('const selectedToolIds',agentStart);
+assert(toolsAt>agentStart && selectedAt>toolsAt,
+  'selectedToolIds must be declared after tools');
 console.log('PASS: preserve fixed MCP bindings, explicit refresh, selection changes, legacy bindings, immutable inputs; Agent caps declared before use');
