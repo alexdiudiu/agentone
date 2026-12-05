@@ -13,14 +13,125 @@ function toast(msg) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { root.innerHTML = ''; }, 3200);
 }
+let modalReturnFocus = null;
+let modalOnClose = null;
 function modal(title, body, actions = '') {
+  closeModal();
+  modalReturnFocus = document.activeElement;
   const root = $('#modal-root');
-  root.innerHTML = `<div class="modal"><div class="modal-card"><h2>${esc(title)}</h2><div id="modal-body">${body}</div><div class="modal-actions">${actions}<button class="btn" data-modal-close>关闭</button></div></div></div>`;
-  root.querySelector('[data-modal-close]').onclick = () => { root.innerHTML = ''; };
-  root.querySelector('.modal').onclick = (e) => { if (e.target.classList.contains('modal')) root.innerHTML = ''; };
+  root.innerHTML = `<div class="modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-header"><h2 id="modal-title">${esc(title)}</h2><button class="btn ghost" data-modal-close aria-label="关闭对话框">关闭</button></header><div id="modal-body">${body}</div><div class="modal-actions">${actions}<button class="btn" data-modal-close>取消</button></div></section></div>`;
+  $$('[data-modal-close]', root).forEach(b => b.onclick = closeModal);
+  root.querySelector('.modal').onclick = e => { if (e.target.classList.contains('modal')) closeModal(); };
+  root.onkeydown = e => {
+    if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
+    if (e.key !== 'Tab') return;
+    const controls = $$('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]', root).filter(el => !el.closest('[hidden],.hidden') && el.getClientRects().length);
+    if (!controls.length) return;
+    const first = controls[0], last = controls.at(-1);
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  queueMicrotask(() => ($('#modal-body input:not([type="hidden"]),#modal-body select,#modal-body textarea', root) || root.querySelector('[data-modal-close]'))?.focus());
   return root;
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() {
+  if (modalOnClose) { const callback = modalOnClose; modalOnClose = null; callback(); }
+  $('#modal-root').innerHTML = '';
+  if (modalReturnFocus?.isConnected) modalReturnFocus.focus();
+  modalReturnFocus = null;
+}
+
+// Turn existing, real API forms into focused creation flows without copying
+// fields or handlers. Closing returns the same nodes to their hidden host.
+function resourceCreateForm(field, title, buttonLabel, required = []) {
+  const anchor = $(field);
+  if (!anchor) return;
+  const grid = anchor.closest('.formgrid');
+  if (!grid || grid.dataset.resourceForm) return;
+  grid.dataset.resourceForm = '1';
+  const card = grid.closest('.card');
+  const heading = card?.querySelector('h2');
+  const host = document.createElement('div');
+  host.className = 'hidden'; grid.before(host); host.append(grid);
+  if (['#sk-name','#mcp-name'].includes(field)) {
+    [...card.children].filter(el => el.matches('.field,.row')).forEach(el => { el.classList.add('form-full'); grid.append(el); });
+  }
+  if (field === '#mc-name') {
+    const section = document.createElement('h3'); section.className='form-full form-section'; section.textContent='连接与凭据';
+    $('#mc-provider', grid)?.closest('.field').before(section);
+  }
+  if (field === '#tool-name') { anchor.maxLength = 120; anchor.pattern = '[A-Za-z0-9][A-Za-z0-9_.-]{0,119}'; anchor.title = '字母或数字开头，可包含连字符、下划线和点，最多 120 个字符'; }
+  if (field === '#mc-name' || field === '#mi-name') anchor.maxLength = 120;
+  required.forEach(selector => { const input = $(selector, grid); if (input) input.required = true; });
+  $$('input,select,textarea', grid).forEach(input => {
+    const label = input.closest('.field')?.querySelector('label');
+    if (label && input.id) label.htmlFor = input.id;
+  });
+  const externalIds = {'#mi-name':'#mi-create','#kb-name':'#kb-create','#sk-name':'#sk-create','#mcp-name':'#mcp-create','#img-name':'#img-create'};
+  const externalButton = externalIds[field] ? $(externalIds[field]) : null;
+  if (externalButton && !grid.contains(externalButton)) { const actionField = document.createElement('div'); actionField.className = 'field'; grid.append(actionField); actionField.append(externalButton); }
+  const createButton = grid.querySelector('button');
+  if (createButton) {
+    createButton.classList.add('form-submit');
+    createButton.closest('.field')?.classList.add('form-submit-field');
+    createButton.addEventListener('click', e => {
+      const invalid = $$('input,select,textarea', grid).find(input => !input.checkValidity());
+      if (invalid) { e.preventDefault(); e.stopImmediatePropagation(); invalid.reportValidity(); }
+    }, true);
+  }
+  grid.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); createButton?.click(); } });
+  if (heading && ['#tool-name','#tv-kind','#mcp-name','#sk-name','#kb-name','#img-name'].includes(field)) heading.classList.add('hidden');
+  const open = document.createElement('button'); open.className = 'btn primary'; open.type = 'button';
+  open.textContent = buttonLabel;
+  open.onclick = () => {
+    const intro = field === '#tool-name' ? '创建工具定义后可新增不可变版本。自定义工具目前仅登记定义，不会启动沙箱或获得执行权限。' : field === '#mc-name' ? '配置连接协议与模型地址。凭据加密保存，创建后可测试连通性并绑定到服务。' : '填写配置后创建。创建成功后可在列表管理和绑定资源。';
+    modal(title, `<p class="form-intro">${intro}</p><div id="create-form-slot"></div>`);
+    $('#create-form-slot').append(grid);
+    const actionField = createButton?.closest('.field');
+    if (createButton && actionField) { actionField.classList.add('hidden'); $('#modal-root .modal-actions').prepend(createButton); }
+    modalOnClose = () => { if (createButton && actionField) { actionField.append(createButton); actionField.classList.remove('hidden'); } host.append(grid); };
+  };
+  view.querySelector('.pagehead .actions')?.prepend(open);
+  // Empty creation-only cards are removed from layout; mixed cards retain lists.
+  if (card && ['#tool-name','#tv-kind','#mcp-name','#sk-name','#kb-name','#img-name'].includes(field)) card.classList.add('creation-host');
+}
+function mcpBindingForSave(serverId, selectedTools, previousBindings, refresh = false) {
+  const tools = [...new Set(selectedTools)].sort();
+  const previous = previousBindings.find(item => item.server_id === serverId);
+  const unchanged = previous && JSON.stringify([...(previous.tools || [])].sort()) === JSON.stringify(tools);
+  if (!refresh && unchanged && previous.catalog_sha256 && previous.tool_version_ids?.length) {
+    return {server_id:serverId,tools,catalog_sha256:previous.catalog_sha256,tool_version_ids:[...previous.tool_version_ids]};
+  }
+  return {server_id:serverId,tools};
+}
+
+function componentActions(kind, item) {
+  if (item.scope === 'builtin' || item.source === 'mcp') return '';
+  return `<button class="btn small" data-component-impact="${esc(item.id)}" data-kind="${kind}">使用方</button><button class="btn small" data-component-action="${item.state === 'ACTIVE' ? 'offline' : 'restore'}" data-kind="${kind}" data-id="${esc(item.id)}" data-name="${esc(item.name)}" data-state="${esc(item.state)}">${item.state === 'ACTIVE' ? '下线' : '恢复'}</button><button class="btn small danger" data-component-action="delete" data-kind="${kind}" data-id="${esc(item.id)}" data-name="${esc(item.name)}" data-state="${esc(item.state)}">删除</button>`;
+}
+function bindComponentActions(refresh) {
+  const report = r => `<p class="form-intro">${esc(r.offline_behavior || '下线停止新绑定，已有使用方排空；不释放存储或记忆。')}</p><h3>使用方 · ${r.reference_count ?? (r.references || []).length}</h3>${(r.references || []).length ? `<div class="impact-list">${r.references.map(x => `<div><b>${esc(x.kind)}</b><span>${esc(x.name)}</span><code>${esc(x.id)}</code><span class="badge">${esc(x.state)} · ${x.blocks_delete===false?'仅历史引用':'阻止删除'}</span></div>`).join('')}</div>` : '<div class="empty compact">当前没有引用。</div>'}`;
+  $$('[data-component-impact]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { const r = await get(`/api/components/${b.dataset.kind}/${b.dataset.componentImpact}/impact`); modal('组件使用方', report(r)); }
+    catch (e) { toast(e.message); } finally { b.disabled = false; }
+  });
+  $$('[data-component-action]').forEach(b => b.onclick = async () => {
+    const {kind, id, name, state} = b.dataset, action = b.dataset.componentAction;
+    const labels = {offline:'下线',restore:'恢复',delete:'删除'};
+    b.disabled = true;
+    try {
+      const r = await get(`/api/components/${kind}/${id}/impact`);
+      const blocked = action === 'delete' && (state === 'ACTIVE' || !r.can_delete);
+      modal(`${labels[action]} ${name}`, `${report(r)}${blocked ? '<div class="notice warn">当前不能删除。请先下线；历史版本、会话或数据引用需保留，不会自动解除。</div>' : '<div class="notice">此操作会更新组件状态，不删除运行数据；已有引用将在提交时重新校验。</div>'}`, `<button class="btn ${action==='delete'?'danger':'primary'}" id="confirm-component" ${blocked?'disabled':''}>确认${labels[action]}</button>`);
+      $('#confirm-component').onclick = async () => {
+        const submit = $('#confirm-component'); submit.disabled = true;
+        try { await post(`/api/components/${kind}/${id}/lifecycle`, {action,expected_state:state}); closeModal(); toast(`已${labels[action]}`); await refresh(); }
+        catch (e) { toast(e.message); } finally { submit.disabled = false; }
+      };
+    } catch (e) { toast(e.message); } finally { b.disabled = false; }
+  });
+}
 
 async function api(path, opts = {}, timeout = 15000) {
   const headers = {'Content-Type': 'application/json', ...(opts.headers || {})};
@@ -38,7 +149,12 @@ async function api(path, opts = {}, timeout = 15000) {
   let data = {};
   try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {raw}; }
   if (res.status === 401) { logout(); throw new Error('登录已失效，请重新登录'); }
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const message = data.error || `HTTP ${res.status}`;
+    const dialog = $('#modal-body');
+    if (dialog) { let error = dialog.querySelector('.form-error'); if (!error) { error = document.createElement('div'); error.className = 'notice warn form-error'; error.setAttribute('role', 'alert'); dialog.prepend(error); } error.textContent = message; }
+    throw new Error(message);
+  }
   return data;
 }
 const get = (path) => api(path);
@@ -177,6 +293,7 @@ async function route(showLoading = true, soft = false) {
     else if (r === 'admin') await renderAdmin();
     else await renderOverview();
     attachTableTools();
+    enhanceResourceForms();
   } catch (e) {
     if (soft) { toast('刷新失败，已保留当前页面'); return; }
     const at = new Date().toISOString();
@@ -282,11 +399,17 @@ function lifecycleActions(kind, item) {
   return `<button class="btn small ${offline ? '' : 'danger'}" data-lifecycle-kind="${kind}" data-lifecycle-id="${esc(item.id)}" data-lifecycle-action="${offline ? 'restore' : 'offline'}">${offline ? '恢复' : noun}</button>${offline ? `<button class="btn small danger" data-lifecycle-kind="${kind}" data-lifecycle-id="${esc(item.id)}" data-lifecycle-action="delete">删除</button>` : ''}`;
 }
 function bindLifecycle(refresh) {
-  $$('[data-lifecycle-action]').forEach(button => button.onclick = () => {
+  $$('[data-lifecycle-action]').forEach(button => button.onclick = async () => {
     const {lifecycleKind: kind, lifecycleId: id, lifecycleAction: action} = button.dataset;
     const title = action === 'delete' ? '删除资源' : action === 'restore' ? '恢复资源' : kind === 'applications' ? '停用应用' : '下线资源';
     const impact = action === 'delete' ? '删除后不能恢复。历史会话、版本和审计记录保留；仍有引用、活动会话或未释放资源时会拒绝删除。' : action === 'restore' ? (kind === 'applications' ? '恢复应用后需要重新签发凭据，已撤销的凭据不会恢复。' : '恢复后允许新的使用和调用。') : kind === 'applications' ? '立即撤销该应用的全部有效凭据，并阻止新调用。已提交的任务继续完成；恢复后需重新签发凭据。' : ['skills','knowledge'].includes(kind) ? '下线后不能新增绑定。已有智能体版本仍可使用固定的能力版本；能力内容和历史记录保留。' : '下线后阻止新的使用和调用。已提交的任务继续完成，历史记录保留。';
-    modal(title, `<p>${impact}</p><div id="lifecycle-error" class="notice warn hidden" role="alert"></div>`, `<button class="btn ${action === 'restore' ? 'primary' : 'danger'}" id="confirm-lifecycle">确认${title}</button>`);
+    let usage = '';
+    if (['skills','knowledge'].includes(kind)) {
+      try { const report = await get(`/api/components/${kind}/${id}/impact`);
+        usage = `<h3>使用方 · ${report.reference_count}</h3>${report.references.length ? `<div class="impact-list">${report.references.map(r=>`<div><b>${esc(r.kind)}</b><span>${esc(r.name)}</span><code>${esc(r.id)}</code></div>`).join('')}</div>` : '<p class="muted">当前没有引用。</p>'}`;
+      } catch (e) { return toast(e.message); }
+    }
+    modal(title, `<p>${impact}</p>${usage}<div id="lifecycle-error class="notice warn hidden" role="alert"></div>`, `<button class="btn ${action === 'restore' ? 'primary' : 'danger'}" id="confirm-lifecycle">确认${title}</button>`);
     $('#confirm-lifecycle').onclick = async () => {
       const confirmButton = $('#confirm-lifecycle'); confirmButton.disabled = true;
       try {
@@ -411,6 +534,7 @@ async function renderAgent(id) {
   const deps = deploymentsResp.items || [];
   const caps = draft.capabilities || {};
   const boundExternal = caps.mcp_external || [];
+  let refreshMcpBinding = false;
   const approvalTools = (caps.approval || {}).tools || {};
   const memory = caps.memory || {};
   const tools = caps.tools || {};
@@ -444,7 +568,7 @@ async function renderAgent(id) {
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>固定 MCP</b><span>只读工具</span></div><div class="row">${(options.mcp.tools || []).map(t => `<label class="chip"><input type="checkbox" class="mcp-tool" value="${esc(t)}" ${((mcp.tools||[]).includes(t))?'checked':''}> ${esc(t)}</label>`).join('') || '<span class="small muted">未发现固定 MCP 工具</span>'}</div></div>
-          <div class="cap"><div><b>外部 MCP</b><span>客户注册的服务与工具（v51）</span></div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
+          <div class="cap"><div><b>外部 MCP</b><span>发布固定工具版本与目录摘要；目录变化需显式刷新绑定。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
           <div class="cap"><div><b>代码 / Browser 工具</b><span>固定镜像与 allowlist</span></div><div class="row"><label class="chip"><input type="checkbox" id="tool-code" ${tools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="tool-browser" ${tools.browser?'checked':''}> Browser 工具</label></div></div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
         </div>
@@ -630,7 +754,7 @@ async function renderAgent(id) {
           $$('.mcp-ext-tool').filter(x => x.checked).forEach(x => {
             (groups[x.dataset.server] = groups[x.dataset.server] || []).push(x.value);
           });
-          return Object.entries(groups).map(([server_id, tools]) => ({server_id, tools}));
+          return Object.entries(groups).map(([server_id, tools]) => mcpBindingForSave(server_id, tools, boundExternal, refreshMcpBinding));
         })(),
         tools: {code: $('#tool-code').checked, browser: $('#tool-browser').checked},
         approval: {tools: {code: $('#appr-code').checked,
@@ -650,6 +774,7 @@ async function renderAgent(id) {
     await post(`/api/agents/${id}/draft`, payload());
     toast('草稿已保存');
   };
+  if ($('#refresh-mcp-bindings')) $('#refresh-mcp-bindings').onclick = () => { refreshMcpBinding = true; $('#mcp-binding-status').textContent = '待保存：按当前目录重新固定'; toast('下一次保存草稿将刷新 MCP 绑定；已发布版本保持原快照'); };
   $('#save').onclick = () => save().catch(e => toast(e.message));
   $('#create-version').onclick = async () => {
     try { await save(); const v = await post(`/api/agents/${id}/versions`, {}); toast(`已创建 v${v.seq}，请在版本行点“发布”`); nav('agents', id); }
@@ -906,7 +1031,7 @@ async function renderSession(id) {
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>
-      <div class="card" style="margin-top:16px"><h2>工具会话</h2><div class="small muted" style="margin-bottom:8px">Code/Browser 工具版本与调用记录；运行时复用能力在 v57 后续阶段接入。</div>${(toolSessions.items || []).length ? `<table class="table"><thead><tr><th>工具版本</th><th>类型</th><th>状态</th><th>调用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${toolSessions.items.map(t => `<tr><td class="mono">${esc(t.tool_version_id)}</td><td>${esc(t.tool_kind || '-')}</td><td>${statusBadge(t.state)}</td><td>${t.invocation_count}</td><td>${new Date(t.last_used_at).toLocaleString()}</td><td><div class="actions"><button class="btn small" data-ts-invocations="${t.id}">调用记录</button>${t.state === 'ACTIVE' ? `<button class="btn small danger" data-ts-close="${t.id}">关闭</button>` : ''}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有工具会话。</div>'}</div>`;
+      <div class="card" style="margin-top:16px"><h2>工具会话</h2><div class="small muted" style="margin-bottom:8px">Code/Browser 工具版本与调用记录；按工具版本复用独立运行环境；关闭工具会话后释放运行环境，已回写文件保留。</div>${(toolSessions.items || []).length ? `<table class="table"><thead><tr><th>工具版本</th><th>类型</th><th>状态</th><th>调用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${toolSessions.items.map(t => `<tr><td class="mono">${esc(t.tool_version_id)}</td><td>${esc(t.tool_kind || '-')}</td><td>${statusBadge(t.state)}</td><td>${t.invocation_count}</td><td>${new Date(t.last_used_at).toLocaleString()}</td><td><div class="actions"><button class="btn small" data-ts-invocations="${t.id}">调用记录</button>${t.state === 'ACTIVE' ? `<button class="btn small danger" data-ts-close="${t.id}">关闭</button>` : ''}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有工具会话。</div>'}</div>`;
   $('#back-sessions').onclick = () => nav('sessions');
   $('#send-turn').disabled = session.state !== 'ACTIVE';
   if ($('#close-session')) $('#close-session').onclick = () => {
@@ -1304,7 +1429,7 @@ async function renderKnowledge() {
         chunk_size: Number($('#kb-size').value || 800),
         chunk_overlap: Number($('#kb-overlap').value || 100),
       });
-      toast('知识库已创建');
+      closeModal(); toast('知识库已创建');
       nav('knowledge', base.id);
     } catch (e) { toast(e.message); }
   };
@@ -1437,39 +1562,71 @@ async function skillFilesFromInput(input) {
 
 async function renderTools() {
   setCrumb('工具中心');
-  const data = await get('/api/tools');
-  const tools = data.items || [];
-  view.innerHTML = pageHead('工具中心', 'Code/Browser 内置工具按版本固定；自定义工具定义可在 v57 接入独立运行时。', '') +
+  const [data, templateData] = await Promise.all([get('/api/tools'), get('/api/sandbox-templates').catch(e => ({error:e.message,items:[]}))]);
+  const allTools = data.items || [];
+  const tools = allTools.filter(t => t.source !== 'mcp');
+  view.innerHTML = pageHead('工具中心', '管理工具定义、固定版本与执行策略。内置工具可执行，自定义工具目前仅登记定义。', '') +
     `<div class="card"><h2>新建工具定义</h2><div class="formgrid">
        <div class="field"><label>名称</label><input class="input" id="tool-name" placeholder="expense-api"></div>
        <div class="field"><label>说明</label><input class="input" id="tool-desc" placeholder="一句话用途"></div>
-       <div class="field"><label>&nbsp;</label><button class="btn primary" id="tool-create">创建并新增 v1</button></div>
+       <div class="field"><label>&nbsp;</label><button class="btn primary" id="tool-create">创建工具定义</button></div>
      </div><div class="small muted" style="margin-top:8px">内置 Code/Browser 版本由平台维护，不能在此修改镜像或命令。</div></div>
-     <div class="card"><h2>工具</h2>${tools.length ? `<table class="table"><thead><tr><th>名称</th><th>范围</th><th>版本</th><th>状态</th><th></th></tr></thead><tbody>${tools.map(t => `<tr><td><b>${esc(t.name)}</b><div class="tiny muted">${esc(t.description || '')}</div></td><td>${t.scope === 'builtin' ? '平台内置' : '租户'}</td><td>${t.version_count}</td><td>${statusBadge(t.state)}</td><td><button class="btn small" data-tool-open="${t.id}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有工具。')}</div>`;
+     <div class="card"><h2>工具</h2>${tools.length ? `<table class="table"><thead><tr><th>名称</th><th>范围</th><th>版本</th><th>状态</th><th></th></tr></thead><tbody>${tools.map(t => `<tr><td><b>${esc(t.name)}</b><div class="tiny muted">${esc(t.description || '')}</div></td><td>${t.scope === 'builtin' ? '平台内置 · 可执行' : t.source === 'mcp' ? '外部 MCP · 远程' : '自定义 · 仅定义'}</td><td>${t.version_count}</td><td>${statusBadge(t.state)}</td><td><button class="btn small" data-tool-open="${t.id}">详情</button>${componentActions('tools', t)}</td></tr>`).join('')}</tbody></table>` : empty('还没有工具。')}</div>`;
+  const remoteGroups = new Map();
+  allTools.filter(t=>t.source==='mcp').forEach(t=>{const key=t.source_ref; if(!remoteGroups.has(key))remoteGroups.set(key,[]);remoteGroups.get(key).push(t)});
+  remoteGroups.forEach(items=>{
+    const group=document.createElement('details');group.className='card remote-tool-group';group.open=true;
+    group.innerHTML=`<summary><b>外部 MCP · ${esc(items[0].source_name || items[0].source_ref)}</b><span class="small muted">${items.length} 个工具 · 源目录只读投影</span></summary><table class="table"><thead><tr><th>工具</th><th>版本数</th><th>状态</th><th>操作</th></tr></thead><tbody>${items.map(t=>`<tr><td><b>${esc(t.name)}</b><div class="small muted">${esc(t.description)}</div></td><td>${t.version_count}</td><td>${statusBadge(t.state)}</td><td><button class="btn small" data-tool-open="${esc(t.id)}">详情与调用统计</button></td></tr>`).join('')}</tbody></table>`;
+    view.append(group);
+  });
+  const templatePanel = document.createElement('section');
+  templatePanel.className = 'card template-panel';
+  templatePanel.innerHTML = `<div class="row between"><h2>内置沙箱模板</h2><span class="badge gray">容量配置尚未执行</span></div><p class="small muted">模板描述工具的隔离环境；模板本身不占用运行实例。已建立的工具会话固定原模板版本。</p>${templateData.error ? `<div class="notice warn">模板读取失败：${esc(templateData.error)}</div>` : (templateData.items || []).length ? `<table class="table"><thead><tr><th>模板 / 版本</th><th>执行环境</th><th>容量配置</th><th>状态</th><th>操作</th></tr></thead><tbody>${templateData.items.map(t => { const v=t.versions?.[0] || {}, policy=t.capacity_policy || {}; return `<tr><td><b>${esc(t.name)}</b><div class="tiny muted">${t.versions?.length || 0} 个不可变版本 · 当前 v${v.seq || '-'}</div></td><td>${runtimeLabel(v.runtime_kind)}<div class="tiny muted">${esc(v.resource_profile?.memory_limit || '-')} · CPU ${esc(v.resource_profile?.cpu_limit || '-')}</div></td><td>最小空闲 ${policy.min_idle ?? 0} / 最大 ${policy.max_instances ?? 0}<div class="tiny muted">${policy.prewarm_enabled?'已配置预热':'未配置预热'} · 未生效</div></td><td>${statusBadge(t.state)}<div class="tiny muted">${t.execution_enabled?'模板策略已启用':'执行使用兼容路径'}</div></td><td><div class="actions"><button class="btn small" data-template-detail="${esc(t.id)}">版本详情</button>${ME?.role==='admin'?`<button class="btn small" data-template-capacity="${esc(t.id)}">配置容量</button><button class="btn small" data-template-state="${esc(t.id)}" data-action="${t.state==='ACTIVE'?'offline':'restore'}">${t.state==='ACTIVE'?'下线':'恢复'}</button>`:''}</div></td></tr>`; }).join('')}</tbody></table>` : empty('尚未配置内置沙箱模板。')}`;
+  view.append(templatePanel);
+  $$('[data-template-detail]').forEach(b => b.onclick = () => {
+    const t=templateData.items.find(x=>x.id===b.dataset.templateDetail);
+    modal(t.name, `<p class="form-intro">版本内容不可修改；变更需新增版本。执行环境与实际运行会话分别管理。</p>${t.versions.map(v=>`<section class="template-version"><h3>v${v.seq} · ${esc(v.tool_kind)}</h3><dl class="resource-properties"><dt>镜像</dt><dd class="mono">${esc(v.image)}</dd><dt>运行类型</dt><dd>${runtimeLabel(v.runtime_kind)}</dd><dt>资源</dt><dd>${esc(JSON.stringify(v.resource_profile))}</dd><dt>网络</dt><dd>${v.tool_kind==='code'?'无出网':esc(JSON.stringify(v.network_policy))+'（同时受平台允许列表限制）'}</dd><dt>空闲回收</dt><dd>${v.idle_ttl_seconds ? v.idle_ttl_seconds+' 秒':'沿用当前默认，无新增空闲期限'}</dd><dt>摘要</dt><dd class="mono">${esc(v.checksum)}</dd></dl></section>`).join('')}`);
+  });
+  $$('[data-template-capacity]').forEach(b => b.onclick = () => {
+    const t=templateData.items.find(x=>x.id===b.dataset.templateCapacity),policy=t.capacity_policy || {};
+    modal('配置模板容量', `<div class="notice warn">仅保存配置，当前版本不驱动预热或扩缩，不会创建运行实例。</div><div class="formgrid" style="margin-top:20px"><div class="field"><label for="template-min">最小空闲实例</label><input class="input" id="template-min" type="number" min="0" max="1000" value="${policy.min_idle || 0}" required></div><div class="field"><label for="template-max">最大实例数</label><input class="input" id="template-max" type="number" min="0" max="1000" value="${policy.max_instances || 0}" required></div><div class="field"><label><input type="checkbox" id="template-prewarm" ${policy.prewarm_enabled?'checked':''}> 保存预热配置</label></div></div>`, '<button class="btn primary" id="template-save">保存配置</button>');
+    $('#template-save').onclick=async()=>{
+      const lo=$('#template-min'),hi=$('#template-max');
+      if (!lo.reportValidity() || !hi.reportValidity()) return;
+      if (Number(lo.value)>Number(hi.value)) return toast('最小空闲不能大于最大实例数');
+      const button=$('#template-save');button.disabled=true;
+      try{await post(`/api/sandbox-templates/${t.id}/capacity`,{expected_revision:t.capacity_revision,capacity_policy:{min_idle:Number(lo.value),max_instances:Number(hi.value),prewarm_enabled:$('#template-prewarm').checked}});closeModal();toast('容量配置已保存，尚未执行');await renderTools();attachTableTools();enhanceResourceForms();}catch(e){toast(e.message)}finally{button.disabled=false}
+    };
+  });
+  $$('[data-template-state]').forEach(b=>b.onclick=async()=>{
+    try{
+      const t=templateData.items.find(x=>x.id===b.dataset.templateState),action=b.dataset.action;
+      const impact=await get(`/api/sandbox-templates/${t.id}/impact`);
+      modal(`${action==='offline'?'下线':'恢复'}模板`, `<p>模板：${esc(t.name)}</p><p>共有 ${impact.reference_count} 个工具版本或会话引用。正常下线仅阻止新绑定，已有会话继续排空。</p>`, '<button class="btn primary" id="template-transition">确认</button>');
+      $('#template-transition').onclick=async()=>{const button=$('#template-transition');button.disabled=true;try{await post(`/api/sandbox-templates/${t.id}/lifecycle`,{action});closeModal();await renderTools();attachTableTools();enhanceResourceForms();}catch(e){toast(e.message)}finally{button.disabled=false}};
+    }catch(e){toast(e.message)}
+  });
   $('#tool-create').onclick = async () => {
     try {
       const tool = await post('/api/tools', {name: $('#tool-name').value.trim(),
                                              description: $('#tool-desc').value.trim()});
-      await post('/api/tools/' + tool.id + '/versions', {
-        execution_mode: 'managed', tool_kind: 'custom',
-        input_schema: {type: 'object', properties: {}},
-        resource_profile: {}, network_policy: {}, timeout_seconds: 60,
-        idle_ttl_seconds: 0, approval_required: false});
-      toast('工具已创建');
+      closeModal(); toast('工具定义已创建，尚无执行版本');
       nav('tools', tool.id);
     } catch (e) { toast(e.message); }
   };
+  bindComponentActions(async () => { await renderTools(); attachTableTools(); enhanceResourceForms(); });
   $$('[data-tool-open]').forEach(b => b.onclick = () => nav('tools', b.dataset.toolOpen));
 }
 
 async function renderTool(id) {
   setCrumb('工具中心');
-  const [tool, versionsResp, stats] = await Promise.all([
+  const [tool, versionsResp, stats, templateData] = await Promise.all([
     get('/api/tools/' + id), get('/api/tools/' + id + '/versions'),
     get('/api/tools/' + id + '/stats?days=7')
-      .catch(() => ({summary: {}, versions: [], recent: []}))]);
+      .catch(e => ({error:e.message,summary: {}, versions: [], recent: []})),
+    get('/api/sandbox-templates').catch(e=>({error:e.message,items:[]}))]);
   const versions = versionsResp.items || [];
-  const builtin = tool.scope === 'builtin';
+  const builtin = tool.scope === 'builtin' || tool.source === 'mcp';
   const s = stats.summary || {};
   const recentCalls = stats.recent || [];
   const fmtMs = n => (n === null || n === undefined || n === '') ? '-'
@@ -1478,7 +1635,7 @@ async function renderTool(id) {
   view.innerHTML = pageHead(tool.name, tool.description || '工具定义与不可变版本',
     `<button class="btn" id="tool-back">返回列表</button>`) +
     `<div class="card"><h2>版本</h2><div class="small muted">${builtin ? '平台内置工具；版本由平台镜像与命令固定。' : '自定义工具版本；执行运行时在 v57 接入。'}</div>
-      ${versions.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>版本</th><th>模式</th><th>类型</th><th>镜像</th><th>超时</th><th>审批</th><th>状态</th></tr></thead><tbody>${versions.map(v => `<tr><td>v${v.seq}</td><td>${esc(v.execution_mode)}</td><td>${esc(v.tool_kind || '-')}</td><td class="mono">${esc((v.image || '-').split('/').pop())}</td><td>${v.timeout_seconds}s</td><td>${v.approval_required ? '需要' : '否'}</td><td>${statusBadge(v.state)}</td></tr>`).join('')}</tbody></table>` : empty('还没有版本。')}</div>
+      ${versions.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>版本</th><th>模式</th><th>类型</th><th>镜像</th><th>超时</th><th>环境 / 来源</th><th>审批</th><th>状态</th></tr></thead><tbody>${versions.map(v => `<tr><td>v${v.seq}</td><td>${esc(v.execution_mode)}</td><td>${esc(v.tool_kind || '-')}</td><td class="mono">${esc((v.image || '-').split('/').pop())}</td><td>${v.timeout_seconds}s</td><td>${esc(v.sandbox_template_version_id || (v.server_id ? 'MCP · ' + v.remote_name : '兼容配置'))}</td><td>${v.approval_required ? '需要' : '否'}</td><td>${statusBadge(v.state)}</td></tr>`).join('')}</tbody></table>` : empty('还没有版本。')}</div>
      <div class="card"><h2>调用统计（近 7 天）</h2>
        <div class="stats">
          <div class="stat"><span>调用次数</span><b>${s.invocations ?? 0}</b><small>成功 ${s.succeeded ?? 0} · 失败 ${s.failed ?? 0}${s.running ? ` · 运行中 ${s.running}` : ''}</small></div>
@@ -1490,23 +1647,29 @@ async function renderTool(id) {
      </div>
      ${builtin ? '' : `<div class="card"><h2>新增版本</h2><div class="formgrid">
        <div class="field"><label>执行模式</label><select class="select" id="tv-mode"><option value="managed">managed</option><option value="inline">inline</option><option value="remote">remote</option></select></div>
-       <div class="field"><label>工具类型</label><input class="input" id="tv-kind" placeholder="custom"></div>
-       <div class="field"><label>镜像（可选）</label><input class="input" id="tv-image"></div>
+       <div class="field"><label for="tv-kind">工具类型</label><input class="input" id="tv-kind" value="custom" readonly><span class="hint">当前仅登记定义，不会创建执行环境。</span></div>
+       <div class="field"><label for="tv-template">沙箱模板版本</label><select class="select" id="tv-template"><option value="">兼容配置（不绑定模板）</option>${(templateData.items || []).filter(t=>t.state==='ACTIVE').map(t=>`<optgroup label="${esc(t.name)}">${(t.versions||[]).filter(v=>v.state==='ACTIVE').map(v=>`<option value="${esc(v.id)}">v${v.seq} · ${runtimeLabel(v.runtime_kind)}</option>`).join('')}</optgroup>`).join('')}</select><span class="hint">仅 managed 可绑定；模板引用不会赋予自定义工具执行权限。</span>${templateData.error?`<span class="hint">模板读取失败：${esc(templateData.error)}</span>`:''}</div>
+       <div class="field"><label>镜像（兼容字段，可选）</label><input class="input" id="tv-image"></div>
        <div class="field"><label>超时（秒）</label><input class="input" id="tv-timeout" type="number" min="3" max="3600" value="60"></div>
        <div class="field"><label>空闲 TTL（秒）</label><input class="input" id="tv-ttl" type="number" min="0" max="86400" value="0"></div>
        <div class="field"><label>&nbsp;</label><button class="btn primary" id="tv-create">新增版本</button></div>
      </div></div>`}`;
+  if (stats.error) { const note=document.createElement('div'); note.className='notice warn'; note.textContent='调用统计读取失败：'+stats.error; view.querySelector('.pagehead').after(note); }
+  if (tool.source === 'mcp') { const note = document.createElement('div'); note.className='notice'; note.textContent='外部 MCP 工具是源目录的只读快照。目录变化需刷新并重新发布绑定；旧绑定未固定时保留兼容行为。'; view.querySelector('.pagehead').after(note); }
   $('#tool-back').onclick = () => nav('tools');
+  if ($('#tv-mode')) $('#tv-mode').onchange = () => { const managed=$('#tv-mode').value==='managed'; $('#tv-template').disabled=!managed; if(!managed)$('#tv-template').value=''; };
+  if ($('#tv-template')) $('#tv-template').onchange = () => { const pinned=!!$('#tv-template').value; $('#tv-image').disabled=pinned; $('#tv-ttl').disabled=pinned; };
   if ($('#tv-create')) $('#tv-create').onclick = async () => {
     try {
       await post('/api/tools/' + id + '/versions', {
         execution_mode: $('#tv-mode').value, tool_kind: $('#tv-kind').value.trim(),
+        sandbox_template_version_id: $('#tv-template').value || null,
         image: $('#tv-image').value.trim() || null,
         timeout_seconds: Number($('#tv-timeout').value),
         idle_ttl_seconds: Number($('#tv-ttl').value),
         input_schema: {type: 'object', properties: {}},
         resource_profile: {}, network_policy: {}, approval_required: false});
-      toast('版本已创建'); nav('tools', id);
+      closeModal(); toast('版本已创建'); nav('tools', id);
     } catch (e) { toast(e.message); }
   };
 }
@@ -1534,7 +1697,7 @@ async function renderSkills() {
         parameters: {},
         files,
       }, 120000);
-      toast('技能已创建');
+      closeModal(); toast('技能已创建');
       nav('skills', result.id);
     } catch (e) { toast(e.message); }
   };
@@ -1665,7 +1828,8 @@ async function renderMcp() {
        <div class="field"><label>超时秒数</label><input class="input" id="mcp-timeout" type="number" min="3" max="60" value="15"></div>
        <div class="field"><label>&nbsp;</label><button class="btn primary" id="mcp-create" ${data.enabled ? '' : 'disabled'}>注册</button></div>
      </div><div class="field" style="margin-top:8px"><label>认证 Header（JSON，可选）</label><textarea class="textarea" id="mcp-headers" placeholder='{"Authorization":"Bearer ..."}' style="min-height:70px"></textarea><div class="small muted">Header 加密存储，不会回显。内网地址需加入 AGENTONE_MCP_EGRESS_ALLOW。</div></div></div>
-     <div class="card"><h2>外部服务</h2>${servers.length ? `<table class="table"><thead><tr><th>名称</th><th>URL</th><th>工具</th><th>状态</th><th>最近错误</th><th></th></tr></thead><tbody>${servers.map(s => `<tr><td><b>${esc(s.name)}</b></td><td class="mono">${esc(s.url)}</td><td>${(s.tools||[]).length}</td><td>${statusBadge(s.state)}</td><td class="small muted">${esc((s.last_error||'').slice(0,80))}</td><td><div class="actions"><button class="btn small" data-mcp-tools="${s.id}">工具</button><button class="btn small" data-mcp-refresh="${s.id}" ${s.state==='ACTIVE'?'':'disabled'}>刷新</button>${s.state==='ACTIVE'?`<button class="btn small danger" data-mcp-state="${s.id}" data-action="offline">下线</button>`:`<button class="btn small" data-mcp-state="${s.id}" data-action="restore">恢复</button><button class="btn small danger" data-mcp-state="${s.id}" data-action="delete">删除</button>`}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有外部 MCP 服务。')}</div>`;
+     <div class="card"><h2>外部服务</h2>${servers.length ? `<table class="table"><thead><tr><th>名称</th><th>URL</th><th>工具</th><th>状态</th><th>最近错误</th><th></th></tr></thead><tbody>${servers.map(s => `<tr><td><b>${esc(s.name)}</b></td><td class="mono">${esc(s.url)}</td><td>${(s.tools||[]).length}</td><td>${statusBadge(s.state)}</td><td class="small muted">${esc((s.last_error||'').slice(0,80))}</td><td><div class="actions"><button class="btn small" data-mcp-tools="${s.id}">工具</button><button class="btn small" data-mcp-refresh="${s.id}" ${s.state==='ACTIVE'?'':'disabled'}>刷新</button>${componentActions('mcp',s)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有外部 MCP 服务。')}</div>`;
+  bindComponentActions(async () => { await renderMcp(); attachTableTools(); enhanceResourceForms(); });
   $('#mcp-create').onclick = async () => {
     let headers = {};
     try { headers = JSON.parse($('#mcp-headers').value || '{}'); }
@@ -1675,7 +1839,7 @@ async function renderMcp() {
         name: $('#mcp-name').value.trim(), url: $('#mcp-url').value.trim(),
         headers, timeout_seconds: Number($('#mcp-timeout').value || 15),
       });
-      toast('已注册，正在刷新目录');
+      closeModal(); toast('已注册，正在刷新目录');
       nav('mcp');
     } catch (e) { toast(e.message); }
   };
@@ -1725,7 +1889,8 @@ async function renderModels() {
   setCrumb('模型网关');
   const models = await get('/api/model-connections');
   view.innerHTML = pageHead('模型网关', '注册、测试和管理对话与 Embedding 连接。', '') +
-    `<div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label for="mc-kind">类型</label><select class="select" id="mc-kind"><option value="chat">对话</option><option value="embedding">Embedding</option></select></div><div class="field hidden" id="mc-dimensions-field"><label for="mc-dimensions">向量维度</label><input id="mc-dimensions" class="input" type="number" min="1" max="8192" value="1024"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option><option value="ollama" disabled>Ollama</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button><button class="btn small danger" data-mc-del="${esc(m.id)}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>`;
+    `<div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label for="mc-kind">类型</label><select class="select" id="mc-kind"><option value="chat">对话</option><option value="embedding">Embedding</option></select></div><div class="field hidden" id="mc-dimensions-field"><label for="mc-dimensions">向量维度</label><input id="mc-dimensions" class="input" type="number" min="1" max="8192" value="1024"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option><option value="ollama" disabled>Ollama</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button>${componentActions('models', m)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>`;
+  bindComponentActions(async () => { await renderModels(); attachTableTools(); enhanceResourceForms(); });
   $('#mc-kind').onchange = () => {
     const embedding = $('#mc-kind').value === 'embedding';
     const provider = $('#mc-provider');
@@ -1745,8 +1910,8 @@ async function renderModels() {
         embedding_dimensions: $('#mc-kind').value === 'embedding' ? Number($('#mc-dimensions').value) : null
       });
       $('#mc-key').value = '';
-      toast('已创建');
-      await renderModels();
+      closeModal(); toast('已创建');
+      await renderModels(); attachTableTools(); enhanceResourceForms();
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
   };
@@ -1785,7 +1950,7 @@ async function renderModels() {
     try {
       await del(`/api/model-connections/${button.dataset.mcDel}`);
       toast('已删除');
-      await renderModels();
+      await renderModels(); attachTableTools(); enhanceResourceForms();
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
   });
@@ -1794,8 +1959,8 @@ async function renderModels() {
 async function renderMemory() {
   setCrumb('记忆');
   const [models, instances] = await Promise.all([get('/api/model-connections'), get('/api/memory-instances')]);
-  const memItems = (await get('/api/memory?limit=50').catch(() => ({items: []}))).items || [];
-  const memFacts = (await get('/api/memory/facts?state=CANDIDATE&limit=50').catch(() => ({items: []}))).items || [];
+  const memItems = (await get('/api/memory?limit=50')).items || [];
+  const memFacts = (await get('/api/memory/facts?state=CANDIDATE&limit=50')).items || [];
   const changes = (await get('/api/memory/changes?state=PENDING&limit=50')).items || [];
   view.innerHTML = pageHead('记忆', '管理实例、显式记忆和抽取候选。', '') +
     `<div class="grid"><div class="card" style="grid-column:1/-1"><h2>Memory 实例</h2>
@@ -1803,7 +1968,7 @@ async function renderMemory() {
         <div class="field"><label for="mi-engine">引擎</label><select class="select" id="mi-engine"><option value="mem0">Mem0</option><option value="explicit">显式记忆</option></select></div>
         <div class="field"><label for="mi-model">抽取模型</label><select class="select" id="mi-model"><option value="">请选择</option>${(models.items || []).filter(m => m.state === 'ACTIVE' && m.model_kind !== 'embedding').map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div></div>
         <button class="btn primary" id="mi-create">创建实例</button>
-        ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : (m.engine === 'mem0' ? ' · 抽取已暂停' : '')}</span></div>${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}</div>`).join('')}
+        ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : (m.engine === 'mem0' ? ' · 抽取已暂停' : '')}</span></div><div class="actions">${statusBadge(m.state || 'ACTIVE')}${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}${componentActions('memory-instances', {...m,state:m.state || 'ACTIVE'})}</div></div>`).join('')}
       </div>
       <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
         <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${f.supersedes ? '更新提案 · ' : '新增提案 · '}${esc(f.preview || '')}${f.supersedes ? `<div class="small muted">替代事实 ${esc(f.supersedes)}</div>` : ''}${f.near_duplicate_of ? `<div class="small muted">与事实 ${esc(String(f.near_duplicate_of).slice(0,8))} 近似（${Number(f.near_duplicate_score).toFixed(2)}），接受前请确认</div>` : ''}<div class="small muted">${esc((instances.items || []).find(m => m.id === f.memory_instance_id)?.name || '历史记忆')}</div></td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
@@ -1819,12 +1984,14 @@ async function renderMemory() {
     try {
       const id = button.dataset.changeAccept || button.dataset.changeReject;
       await post(`/api/memory/changes/${id}/${action}`, {});
-      await renderMemory();
+      await renderMemory(); attachTableTools(); enhanceResourceForms();
     } catch (error) { toast(error.message); button.disabled = false; }
   };
   $$('[data-change-accept]').forEach(button => button.onclick = () => decideChange(button, 'accept'));
   $$('[data-change-reject]').forEach(button => button.onclick = () => decideChange(button, 'reject'));
-  $('#mi-engine').onchange = () => { $('#mi-model').disabled = $('#mi-engine').value === 'explicit'; };
+  bindComponentActions(async () => { await renderMemory(); attachTableTools(); enhanceResourceForms(); });
+  $('#mi-engine').onchange = () => { const explicit = $('#mi-engine').value === 'explicit'; $('#mi-model').disabled = explicit; $('#mi-model').required = !explicit; $('#mi-model').closest('.field').classList.toggle('hidden', explicit); };
+  $('#mi-engine').onchange();
   $('#mi-create').onclick = async () => {
     const button = $('#mi-create');
     const engine = $('#mi-engine').value;
@@ -1832,8 +1999,8 @@ async function renderMemory() {
     try {
       await post('/api/memory-instances', {name: $('#mi-name').value, engine,
         model_connection_id: engine === 'mem0' ? $('#mi-model').value || null : null});
-      toast('实例已创建');
-      await renderMemory();
+      closeModal(); toast('实例已创建');
+      await renderMemory(); attachTableTools(); enhanceResourceForms();
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
   };
@@ -1856,7 +2023,7 @@ async function renderMemory() {
           body:JSON.stringify({model_connection_id:$('#mi-new-model').value || null})});
         closeModal();
         toast('抽取模型已更新');
-        await renderMemory();
+        await renderMemory(); attachTableTools(); enhanceResourceForms();
       } catch (e) { toast(e.message); }
       finally { save.disabled = false; }
     };
@@ -1964,3 +2131,15 @@ $$('.navitem').forEach(b => b.onclick = () => nav(b.dataset.route));
 window.addEventListener('hashchange', () => { if (TOKEN) route(); });
 if (TOKEN) boot();
 if (!location.hash) history.replaceState(null, '', '#/overview');
+
+function enhanceResourceForms() {
+  const routeName = activeRoute().route;
+  if (routeName === 'mcp') resourceCreateForm('#mcp-name', '注册外部 MCP 服务', '注册服务', ['#mcp-name','#mcp-url']);
+  if (routeName === 'skills' && !activeRoute().param) resourceCreateForm('#sk-name', '新建技能', '新建技能', ['#sk-name','#sk-instructions']);
+  if (routeName === 'knowledge' && !activeRoute().param) resourceCreateForm('#kb-name', '新建知识库', '新建知识库', ['#kb-name']);
+  if (routeName === 'images' && !activeRoute().param) resourceCreateForm('#img-name', '新建镜像仓库', '新建仓库', ['#img-name']);
+  if (routeName === 'models') resourceCreateForm('#mc-name', '新建模型连接', '新建模型连接', ['#mc-name','#mc-base','#mc-model']);
+  if (routeName === 'memory') resourceCreateForm('#mi-name', '新建 Memory 实例', '新建实例', ['#mi-name']);
+  if (routeName === 'tools' && activeRoute().param) resourceCreateForm('#tv-kind', '新增工具定义版本', '新增版本', ['#tv-kind']);
+  if (routeName === 'tools' && !activeRoute().param) resourceCreateForm('#tool-name', '新建工具定义', '新建工具', ['#tool-name']);
+}

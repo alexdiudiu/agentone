@@ -13,7 +13,7 @@
     <h1>登录控制台</h1>
     <p class="small muted">使用平台预建的访问令牌登录。当前为单区域、单租户受控版本。</p>
     <form id="login-form">
-      <div class="field"><label>访问令牌</label><input id="login-token" class="input" type="password" autocomplete="current-password" required></div>
+      <div class="field"><label for="login-token">访问令牌</label><input id="login-token" class="input" type="password" autocomplete="current-password" required></div>
       <button class="btn primary" style="width:100%;justify-content:center" type="submit">登录</button>
       <div id="login-error" class="small" style="color:var(--danger);margin-top:8px"></div>
     </form>
@@ -66,7 +66,7 @@
   </div>
 </div>
 <div id="modal-root"></div>
-<div id="toast-root"></div>
+<div id="toast-root" role="status" aria-live="polite" aria-atomic="true"></div>
 <script type="module" src="/next/app.js"></script>
 </body>
 </html>
