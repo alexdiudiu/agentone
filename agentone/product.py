@@ -127,6 +127,36 @@ CREATE INDEX IF NOT EXISTS release_tickets_deployment
 ALTER TABLE release_tickets ADD COLUMN IF NOT EXISTS recovery_protocol INT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS release_tickets_running
   ON release_tickets(tenant_id, created_at) WHERE state='RUNNING';
+ALTER TABLE agent_deployments ADD COLUMN IF NOT EXISTS service_mode TEXT NOT NULL DEFAULT 'service';
+ALTER TABLE agent_deployments ADD COLUMN IF NOT EXISTS memory_scope TEXT NOT NULL DEFAULT 'session';
+CREATE TABLE IF NOT EXISTS session_stores (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  owner_id TEXT NOT NULL,
+  deployment_id TEXT NOT NULL UNIQUE REFERENCES agent_deployments(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  store_type TEXT NOT NULL DEFAULT 'postgres',
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  retention_days INT NOT NULL DEFAULT 0,
+  quota_sessions INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS session_stores_owner
+  ON session_stores(owner_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  owner_id TEXT NOT NULL,
+  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  external_ref TEXT NOT NULL DEFAULT '',
+  memory_scope_key TEXT NOT NULL DEFAULT '',
+  workspace_key TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(deployment_id, name)
+);
 CREATE TABLE IF NOT EXISTS service_candidates (
   deployment_id TEXT PRIMARY KEY REFERENCES agent_deployments(id) ON DELETE CASCADE,
   tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -183,6 +213,12 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   closed_at TIMESTAMPTZ
 );
+ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS session_store_id TEXT REFERENCES session_stores(id);
+ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS project_id TEXT REFERENCES projects(id);
+CREATE INDEX IF NOT EXISTS agent_sessions_store
+  ON agent_sessions(session_store_id, end_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS agent_sessions_project
+  ON agent_sessions(project_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS agent_turns (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES agent_sessions(id),
@@ -567,6 +603,25 @@ class ProductStore:
                        SELECT 1 FROM agent_service_revisions r
                         WHERE r.deployment_id=d.id)
             """)
+            # Every Agent Service owns exactly one logical session store.
+            # Physical storage remains the shared PostgreSQL pool; the store
+            # id is the product isolation and listing boundary.
+            con.run("""
+                INSERT INTO session_stores(id,owner_id,deployment_id,name)
+                SELECT 'store-' || d.id, d.owner_id, d.id, d.name
+                  FROM agent_deployments d
+                 WHERE NOT EXISTS (
+                       SELECT 1 FROM session_stores s
+                        WHERE s.deployment_id=d.id)
+                ON CONFLICT DO NOTHING
+            """)
+            con.run("""
+                UPDATE agent_sessions s
+                   SET session_store_id='store-' || s.deployment_id
+                 WHERE s.session_store_id IS NULL
+                   AND EXISTS (SELECT 1 FROM session_stores st
+                                WHERE st.deployment_id=s.deployment_id)
+            """)
 
     # ------------------------------------------------------------- drafts
     def get_draft(self, owner, agent_id):
@@ -912,7 +967,15 @@ class ProductStore:
             except ValueError as exc:
                 raise ProductError(str(exc)) from None
 
-    def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None, memory_instance_id=None):
+    def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None,
+               memory_instance_id=None, service_mode='service'):
+        mode = str(service_mode or 'service')
+        if mode not in ('service', 'session', 'worker'):
+            raise ProductError('service_mode=service|session|worker required')
+        if mode != 'service':
+            raise ProductError('service_mode %s is not enabled in v60.5a' % mode)
+        memory_scope = {'service': 'session', 'session': 'project',
+                        'worker': 'end_user'}[mode]
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             require_active(con, owner, 'agents', agent_id)
@@ -929,10 +992,15 @@ class ProductStore:
             did = _id()
             con.run(
                 """INSERT INTO agent_deployments(id,agent_id,owner_id,name,publication_id,
-                       active_version_id,endpoint_token_hash)
-                   VALUES(:i,:a,:o,:n,:p,:v,:h)""",
+                       active_version_id,endpoint_token_hash,service_mode,memory_scope)
+                   VALUES(:i,:a,:o,:n,:p,:v,:h,:mode,:scope)""",
                 i=did, a=agent_id, o=owner, n=name, p=publication_id,
-                v=rows[0][0], h=_sha(token))
+                v=rows[0][0], h=_sha(token), mode=mode, scope=memory_scope)
+            store_id = 'store-' + did
+            con.run(
+                """INSERT INTO session_stores(id,owner_id,deployment_id,name)
+                   VALUES(:i,:o,:d,:n)""",
+                i=store_id, o=owner, d=did, n=name)
             rid = _id()
             con.run(
                 """INSERT INTO agent_service_revisions(
@@ -944,32 +1012,48 @@ class ProductStore:
             return {'id': did, 'publication_id': publication_id,
                     'version_id': rows[0][0], 'endpoint_token': token,
                     'revision_id': rid, 'generation': 1,
-                    'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
+                    'service_mode': mode, 'memory_scope': memory_scope,
+                    'session_store_id': store_id,
+                    'model_connection_id': model_connection_id,
+                    'memory_instance_id': memory_instance_id}
 
     def list_deployments(self, owner, agent_id=None):
         with self.ledger._tx() as con:
             if agent_id:
                 rows = con.run(
-                    """SELECT id,agent_id,name,publication_id,active_version_id,generation,
-                              state,created_at,updated_at FROM agent_deployments
-                        WHERE state!='DELETED' AND owner_id=:o AND agent_id=:a ORDER BY created_at""",
+                    """SELECT d.id,d.agent_id,d.name,d.publication_id,d.active_version_id,
+                              d.generation,d.state,d.created_at,d.updated_at,
+                              d.service_mode,d.memory_scope,
+                              (SELECT s.id FROM session_stores s WHERE s.deployment_id=d.id)
+                         FROM agent_deployments d
+                        WHERE d.state!='DELETED' AND d.owner_id=:o AND d.agent_id=:a
+                        ORDER BY d.created_at""",
                     o=owner, a=agent_id)
             else:
                 rows = con.run(
-                    """SELECT id,agent_id,name,publication_id,active_version_id,generation,
-                              state,created_at,updated_at FROM agent_deployments
-                        WHERE state!='DELETED' AND owner_id=:o ORDER BY created_at""", o=owner)
+                    """SELECT d.id,d.agent_id,d.name,d.publication_id,d.active_version_id,
+                              d.generation,d.state,d.created_at,d.updated_at,
+                              d.service_mode,d.memory_scope,
+                              (SELECT s.id FROM session_stores s WHERE s.deployment_id=d.id)
+                         FROM agent_deployments d
+                        WHERE d.state!='DELETED' AND d.owner_id=:o
+                        ORDER BY d.created_at""", o=owner)
             return [{'id': r[0], 'agent_id': r[1], 'name': r[2],
                      'publication_id': r[3], 'active_version_id': r[4],
                      'generation': r[5], 'state': r[6], 'created_at': r[7],
-                     'updated_at': r[8]} for r in rows]
+                     'updated_at': r[8], 'service_mode': r[9],
+                     'memory_scope': r[10], 'session_store_id': r[11]}
+                    for r in rows]
 
     def get_deployment(self, owner, deployment_id):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,agent_id,owner_id,name,publication_id,active_version_id,
-                          generation,state,created_at,updated_at FROM agent_deployments
-                    WHERE id=:i AND owner_id=:o AND tenant_id=:t""",
+                """SELECT d.id,d.agent_id,d.owner_id,d.name,d.publication_id,
+                          d.active_version_id,d.generation,d.state,d.created_at,
+                          d.updated_at,d.service_mode,d.memory_scope,
+                          (SELECT s.id FROM session_stores s WHERE s.deployment_id=d.id)
+                     FROM agent_deployments d
+                    WHERE d.id=:i AND d.owner_id=:o AND d.tenant_id=:t""",
                 i=deployment_id, o=owner, t=config.TENANT_ID)
             if not rows:
                 return None
@@ -977,7 +1061,8 @@ class ProductStore:
             return {'id': r[0], 'agent_id': r[1], 'owner_id': r[2], 'name': r[3],
                     'publication_id': r[4], 'active_version_id': r[5],
                     'generation': r[6], 'state': r[7], 'created_at': r[8],
-                    'updated_at': r[9]}
+                    'updated_at': r[9], 'service_mode': r[10],
+                    'memory_scope': r[11], 'session_store_id': r[12]}
 
     def list_service_revisions(self, owner, deployment_id):
         if not self.get_deployment(owner, deployment_id):
@@ -1011,6 +1096,77 @@ class ProductStore:
             r = rows[0]
             return {'id': r[0], 'agent_id': r[1], 'owner_id': r[2],
                     'active_version_id': r[3], 'state': r[4]}
+
+    # ------------------------------------------------------- session stores
+    def list_session_stores(self, owner):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT s.id,s.name,s.deployment_id,d.name,d.service_mode,
+                          s.store_type,s.state,s.retention_days,s.quota_sessions,
+                          s.created_at,
+                          count(se.id) FILTER (WHERE se.state='ACTIVE'),
+                          count(se.id),
+                          count(DISTINCT se.end_user_id)
+                     FROM session_stores s
+                     JOIN agent_deployments d ON d.id=s.deployment_id
+                     LEFT JOIN agent_sessions se ON se.session_store_id=s.id
+                    WHERE s.owner_id=:o AND d.state!='DELETED'
+                    GROUP BY s.id,s.name,s.deployment_id,d.name,d.service_mode,
+                             s.store_type,s.state,s.retention_days,
+                             s.quota_sessions,s.created_at
+                    ORDER BY s.created_at DESC""", o=owner)
+        return [{'id': r[0], 'name': r[1], 'deployment_id': r[2],
+                 'deployment_name': r[3], 'service_mode': r[4],
+                 'store_type': r[5], 'state': r[6],
+                 'retention_days': int(r[7]), 'quota_sessions': int(r[8]),
+                 'created_at': r[9], 'active_sessions': int(r[10]),
+                 'total_sessions': int(r[11]), 'end_users': int(r[12])}
+                for r in rows]
+
+    def get_session_store(self, owner, store_id):
+        stores = [store for store in self.list_session_stores(owner)
+                  if store['id'] == store_id]
+        if not stores:
+            raise ProductError('session store not found')
+        return stores[0]
+
+    def list_projects(self, owner, deployment_id):
+        if not self.get_deployment(owner, deployment_id):
+            raise ProductError('deployment not found')
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,deployment_id,name,external_ref,state,created_at
+                     FROM projects WHERE deployment_id=:d AND owner_id=:o
+                    ORDER BY created_at""", d=deployment_id, o=owner)
+        return [{'id': r[0], 'deployment_id': r[1], 'name': r[2],
+                 'external_ref': r[3], 'state': r[4], 'created_at': r[5]}
+                for r in rows]
+
+    def create_project(self, owner, deployment_id, name, external_ref=''):
+        name = str(name or '').strip()
+        if not name or len(name.encode()) > 120:
+            raise ProductError('project name required (<=120 bytes)')
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            deployment = con.run(
+                """SELECT service_mode FROM agent_deployments
+                    WHERE id=:d AND owner_id=:o AND state='ACTIVE'""",
+                d=deployment_id, o=owner)
+            if not deployment:
+                raise ProductError('deployment not found or not active')
+            if deployment[0][0] != 'session':
+                raise ProductError('projects are only available in session mode')
+            pid = _id()
+            con.run(
+                """INSERT INTO projects(id,owner_id,deployment_id,name,external_ref,
+                       memory_scope_key,workspace_key)
+                   VALUES(:i,:o,:d,:n,:r,:m,:w)""",
+                i=pid, o=owner, d=deployment_id, n=name,
+                r=str(external_ref or '')[:300], m='project:' + pid,
+                w='project:' + pid)
+            return {'id': pid, 'deployment_id': deployment_id,
+                    'name': name, 'external_ref': str(external_ref or ''),
+                    'state': 'ACTIVE'}
 
     def switch_deployment(self, owner, deployment_id, publication_id,
                           actor_id=None, reason='', revision_action='SWITCH', *,
@@ -1555,20 +1711,34 @@ class ProductStore:
 
     # -------------------------------------------------------------- sessions
     def create_session(self, owner, deployment_id, title='',
-                       application_id=None, end_user_id=None):
+                       application_id=None, end_user_id=None, project_id=None):
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             require_active(con, owner, 'deployments', deployment_id)
             if application_id:
                 require_active(con, owner, 'applications', application_id)
             rows = con.run(
-                """SELECT d.agent_id,d.active_version_id,d.state,r.id
+                """SELECT d.agent_id,d.active_version_id,d.state,r.id,
+                          (SELECT s.id FROM session_stores s
+                            WHERE s.deployment_id=d.id),d.service_mode
                      FROM agent_deployments d LEFT JOIN agent_service_revisions r
                        ON r.deployment_id=d.id AND r.generation=d.generation
                     WHERE d.id=:d AND d.owner_id=:o""", d=deployment_id, o=owner)
             if not rows or rows[0][2] != 'ACTIVE':
                 raise ProductError('deployment is not active')
             require_active(con, owner, 'agents', rows[0][0])
+            store_id = rows[0][4]
+            if not store_id:
+                raise ProductError('session store missing for deployment')
+            if project_id:
+                if rows[0][5] != 'session':
+                    raise ProductError('projects are only available in session mode')
+                project = con.run(
+                    """SELECT 1 FROM projects WHERE id=:p AND deployment_id=:d
+                          AND owner_id=:o AND state='ACTIVE'""",
+                    p=project_id, d=deployment_id, o=owner)
+                if not project:
+                    raise ProductError('project not found')
             if application_id:
                 bound = con.run(
                     """SELECT 1 FROM application_deployments
@@ -1581,21 +1751,25 @@ class ProductStore:
             sid = _id()
             con.run(
                 """INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,
-                       version_id,application_id,end_user_id,title,service_revision_id)
-                   VALUES(:i,:a,:o,:d,:v,:app,:eu,:t,:sr)""",
+                       version_id,application_id,end_user_id,title,service_revision_id,
+                       session_store_id,project_id)
+                   VALUES(:i,:a,:o,:d,:v,:app,:eu,:t,:sr,:store,:project)""",
                 i=sid, a=rows[0][0], o=owner, d=deployment_id,
                 v=rows[0][1], app=application_id, eu=end_user_id,
-                t=title or '新会话', sr=rows[0][3])
+                t=title or '新会话', sr=rows[0][3], store=store_id,
+                project=project_id)
             return {'id': sid, 'agent_id': rows[0][0], 'version_id': rows[0][1],
                     'deployment_id': deployment_id, 'revision': 1,
                     'state': 'ACTIVE', 'application_id': application_id,
-                    'end_user_id': end_user_id}
+                    'end_user_id': end_user_id, 'session_store_id': store_id,
+                    'project_id': project_id, 'service_mode': rows[0][5]}
 
     def get_session(self, owner, session_id):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,agent_id,owner_id,deployment_id,version_id,title,state,
-                          revision,created_at,closed_at,application_id,end_user_id
+                          revision,created_at,closed_at,application_id,end_user_id,
+                          session_store_id,project_id
                      FROM agent_sessions WHERE id=:i AND owner_id=:o
                        AND tenant_id=:t""",
                 i=session_id, o=owner, t=config.TENANT_ID)
@@ -1606,7 +1780,8 @@ class ProductStore:
                     'deployment_id': r[3], 'version_id': r[4], 'title': r[5],
                     'state': r[6], 'revision': r[7], 'created_at': r[8],
                     'closed_at': r[9], 'application_id': r[10],
-                    'end_user_id': r[11]}
+                    'end_user_id': r[11], 'session_store_id': r[12],
+                    'project_id': r[13]}
 
     def get_endpoint_session(self, owner, session_id, application_id=None,
                              end_user_id=None):
@@ -1641,13 +1816,25 @@ class ProductStore:
                     'end_user_id': r[11], 'model_connection_id': r[12],
                     'memory_instance_id': r[13], 'memory_instance': r[14]}
 
-    def list_sessions(self, owner, agent_id=None):
+    def list_sessions(self, owner, agent_id=None, session_store_id=None):
         with self.ledger._tx() as con:
-            if agent_id:
+            if session_store_id:
                 rows = con.run(
                     """SELECT s.id,s.agent_id,s.deployment_id,s.version_id,s.title,
                               s.state,s.revision,s.created_at,s.closed_at,
-                              s.application_id,s.end_user_id,v.seq
+                              s.application_id,s.end_user_id,v.seq,
+                              s.session_store_id,s.project_id
+                         FROM agent_sessions s
+                         LEFT JOIN agent_versions v ON v.id=s.version_id
+                        WHERE s.owner_id=:o AND s.session_store_id=:store
+                        ORDER BY s.created_at DESC LIMIT 500""",
+                    o=owner, store=session_store_id)
+            elif agent_id:
+                rows = con.run(
+                    """SELECT s.id,s.agent_id,s.deployment_id,s.version_id,s.title,
+                              s.state,s.revision,s.created_at,s.closed_at,
+                              s.application_id,s.end_user_id,v.seq,
+                              s.session_store_id,s.project_id
                          FROM agent_sessions s
                          LEFT JOIN agent_versions v ON v.id=s.version_id
                         WHERE s.owner_id=:o AND s.agent_id=:a
@@ -1657,7 +1844,8 @@ class ProductStore:
                 rows = con.run(
                     """SELECT s.id,s.agent_id,s.deployment_id,s.version_id,s.title,
                               s.state,s.revision,s.created_at,s.closed_at,
-                              s.application_id,s.end_user_id,v.seq
+                              s.application_id,s.end_user_id,v.seq,
+                              s.session_store_id,s.project_id
                          FROM agent_sessions s
                          LEFT JOIN agent_versions v ON v.id=s.version_id
                         WHERE s.owner_id=:o ORDER BY s.created_at DESC LIMIT 200""",
@@ -1666,7 +1854,8 @@ class ProductStore:
                      'version_id': r[3], 'title': r[4], 'state': r[5],
                      'revision': r[6], 'created_at': r[7], 'closed_at': r[8],
                      'application_id': r[9], 'end_user_id': r[10],
-                     'version_seq': r[11]}
+                     'version_seq': r[11], 'session_store_id': r[12],
+                     'project_id': r[13]}
                     for r in rows]
 
     def list_application_sessions(self, owner, application_id, end_user_id=None):

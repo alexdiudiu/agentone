@@ -1874,6 +1874,31 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1)))
             except ProductError as exc:
                 return self._send(404, {"error": str(exc)})
+        if self.path == "/api/session-stores":
+            return self._send(200, {"items": self.product.list_session_stores(user["id"])})
+        match = re.match(r"^/api/session-stores/([A-Za-z0-9_.:-]+)$", self.path)
+        if match:
+            try:
+                return self._send(200, self.product.get_session_store(
+                    user["id"], match.group(1)))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/session-stores/([A-Za-z0-9_.:-]+)/sessions$", self.path)
+        if match:
+            try:
+                store = self.product.get_session_store(user["id"], match.group(1))
+                items = self.product.list_sessions(
+                    user["id"], session_store_id=store["id"])
+                return self._send(200, {"items": items})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/projects$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.product.list_projects(
+                    user["id"], match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
         match = re.match(r"^/api/deployments/([0-9a-f-]+)$", self.path)
         if match:
             d = self.product.get_deployment(user["id"], match.group(1))
@@ -2260,8 +2285,15 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1))})
             except ImageError as exc:
                 return self._send(404, {"error": str(exc)})
-        if self.path == "/api/sessions":
-            return self._send(200, {"items": self.product.list_sessions(user["id"])})
+        if (urllib.parse.urlsplit(self.path).path == "/api/sessions"):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            store = (query.get("session_store_id") or [None])[0]
+            try:
+                items = self.product.list_sessions(
+                    user["id"], session_store_id=store)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, {"items": items})
         if self.path == "/api/deployments":
             return self._send(200, {"items": self.product.list_deployments(user["id"])})
         match = re.match(r"^/api/sessions/([0-9a-f-]+)$", self.path)
@@ -3633,7 +3665,8 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1), str(body.get("publication_id") or ""),
                     str(body.get("name") or "service"),
                     model_connection_id=body.get("model_connection_id"),
-                    memory_instance_id=body.get("memory_instance_id"))
+                    memory_instance_id=body.get("memory_instance_id"),
+                    service_mode=str(body.get("service_mode") or "service"))
                 self.product.audit(user["id"], user["username"], "deployment.create",
                                    "agent:" + match.group(1),
                                    {"deployment": result["id"],
@@ -3735,12 +3768,28 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/projects$", self.path)
+        if match:
+            try:
+                body = self._body()
+                result = self.product.create_project(
+                    user["id"], match.group(1),
+                    str(body.get("name") or ""),
+                    str(body.get("external_ref") or ""))
+                self.product.audit(user["id"], user["username"], "project.create",
+                                   "project:" + result["id"],
+                                   {"deployment": match.group(1)})
+                return self._send(201, result)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
         match = re.match(r"^/api/deployments/([0-9a-f-]+)/sessions$", self.path)
         if match:
             try:
                 body = self._body()
                 result = self.product.create_session(
-                    user["id"], match.group(1), str(body.get("title") or ""))
+                    user["id"], match.group(1), str(body.get("title") or ""),
+                    project_id=body.get("project_id"))
                 self.product.audit(user["id"], user["username"], "session.create",
                                    "session:" + result["id"])
                 return self._send(201, result)

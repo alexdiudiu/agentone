@@ -273,6 +273,8 @@ async function route(showLoading = true, soft = false) {
     else if (r === 'services') await renderServices();
     else if (r === 'sessions' && param) await renderSession(param);
     else if (r === 'sessions') await renderSessions();
+    else if (r === 'session-stores' && param) await renderSessionStore(param);
+    else if (r === 'session-stores') await renderSessionStores();
     else if (r === 'capabilities') await renderCapabilities();
     else if (r === 'images' && param) await renderImage(param);
     else if (r === 'images') await renderImages();
@@ -391,6 +393,7 @@ function statusBadge(s) {
 }
 function runtimeLabel(k) { return ({container:'Container', cube:'microVM', vm:'VM'}[k] || k || '-'); }
 function modeLabel(m) { return ({configured:'Managed 标准 Loop', byo:'BYO 单文件', byo_image:'BYO 镜像'}[m] || m || '-'); }
+function serviceModeLabel(m) { return ({service:'Agent as a Service', session:'Agent as a Session', worker:'Agent as a Worker'}[m] || m || '-'); }
 
 function lifecycleActions(kind, item) {
   if (item.state === 'DELETED') return '<span class="small muted">已删除</span>';
@@ -792,6 +795,11 @@ async function renderAgent(id) {
       ]);
       modal('部署服务', '<div class="field"><label for="service-name">服务名称</label>' +
         '<input class="input" id="service-name" value="生产服务"></div>' +
+        '<div class="field"><label for="service-mode">服务模式</label><select class="select" id="service-mode">' +
+        '<option value="service">Agent as a Service（首期）</option>' +
+        '<option value="session" disabled>Agent as a Session（v62）</option>' +
+        '<option value="worker" disabled>Agent as a Worker（v63）</option></select>' +
+        '<div class="hint">模式创建后固定；切换模式需新建服务。</div></div>' +
         serviceModelField(models.items || []) + memoryInstanceField(instances.items || []), '<button class="btn primary" id="deploy-service">部署</button>');
       $('#deploy-service').onclick = async () => {
         const name = $('#service-name').value.trim();
@@ -800,7 +808,9 @@ async function renderAgent(id) {
         button.disabled = true;
         try {
           const d = await post(`/api/agents/${id}/deployments`, {
-            publication_id: b.dataset.deploy, name, model_connection_id: $('#service-model').value || null,
+            publication_id: b.dataset.deploy, name,
+            service_mode: $('#service-mode')?.value || 'service',
+            model_connection_id: $('#service-model').value || null,
             memory_instance_id: $('#service-memory').value || null
           });
           closeModal();
@@ -833,7 +843,7 @@ async function renderServices() {
   const [{agents, byId}, deployments, sessions] = await Promise.all([loadAgentMaps(), get('/api/deployments'), get('/api/sessions')]);
   const ds = (deployments.items || []).filter(d => d.state !== 'DELETED');
   view.innerHTML = pageHead('智能体服务', '服务通过修订引用智能体版本，并提供稳定调用入口；运行实例按执行创建。', '<button class="btn" data-nav="agents">从智能体创建</button>') +
-    `<div class="card">${ds.length ? `<table class="table"><thead><tr><th>服务</th><th>智能体</th><th>当前修订</th><th>状态</th><th>操作</th></tr></thead><tbody>${ds.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(byId[d.agent_id]?.name || '-')}</td><td>r${d.generation}</td><td>${statusBadge(d.state)}</td><td><div class="actions"><button class="btn small" data-service="${d.id}">详情</button>${lifecycleActions('deployments', d)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有服务。先从智能体发布版本并创建服务。')}</div>`;
+    `<div class="card">${ds.length ? `<table class="table"><thead><tr><th>服务</th><th>智能体</th><th>模式</th><th>当前修订</th><th>状态</th><th>操作</th></tr></thead><tbody>${ds.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(byId[d.agent_id]?.name || '-')}</td><td>${esc(serviceModeLabel(d.service_mode))}</td><td>r${d.generation}</td><td>${statusBadge(d.state)}</td><td><div class="actions"><button class="btn small" data-service="${d.id}">详情</button>${lifecycleActions('deployments', d)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有服务。先从智能体发布版本并创建服务。')}</div>`;
   $$('[data-service]').forEach(b => b.onclick = () => nav('services', b.dataset.service));
   bindLifecycle(() => renderServices());
   bindNav();
@@ -893,7 +903,7 @@ async function renderService(id) {
       <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
       <div class="stat"><span>运行实例</span><b>—</b><small>实例状态尚未接入，不能据此判断空闲</small></div></div>
      <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
-     <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(activeVersion?.runtime_kind || d.runtime_kind || 'container'))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
+     <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>服务模式</dt><dd>${esc(serviceModeLabel(d.service_mode))}</dd><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(activeVersion?.runtime_kind || d.runtime_kind || 'container'))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
      <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">${r.id === previousRevision?.id ? '回退上一版' : '发布此版本'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
@@ -1002,6 +1012,33 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
   };
 }
 
+async function renderSessionStores() {
+  setCrumb('会话存储');
+  const data = await get('/api/session-stores');
+  const items = data.items || [];
+  view.innerHTML = pageHead('会话存储', '每个智能体服务拥有独立逻辑会话存储；按最终用户和会话进入管理，不在此平铺全部会话。', '') +
+    `<div class="card">${items.length ? `<table class="table"><thead><tr><th>存储</th><th>智能体服务</th><th>模式</th><th>最终用户</th><th>活动 / 总会话</th><th>创建</th><th></th></tr></thead><tbody>${items.map(s => `<tr><td><b>${esc(s.name)}</b><div class="tiny muted mono">${esc(s.id)}</div></td><td>${esc(s.deployment_name)}</td><td>${esc(serviceModeLabel(s.service_mode))}</td><td>${s.end_users}</td><td>${s.active_sessions} / ${s.total_sessions}</td><td>${new Date(s.created_at).toLocaleString()}</td><td><button class="btn small" data-store-open="${esc(s.id)}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有会话存储。创建智能体服务后自动生成。')}</div>`;
+  $$('[data-store-open]').forEach(b => b.onclick = () => nav('session-stores', b.dataset.storeOpen));
+}
+
+async function renderSessionStore(id) {
+  setCrumb('会话存储');
+  const [store, sessions] = await Promise.all([
+    get('/api/session-stores/' + id),
+    get('/api/session-stores/' + id + '/sessions').catch(() => ({items: []}))
+  ]);
+  const items = sessions.items || [];
+  view.innerHTML = pageHead(store.name, '该存储专属一个智能体服务；会话按最终用户和会话进入，不跨服务共享。',
+    `<button class="btn" id="store-back">返回列表</button><button class="btn" id="store-service">打开服务</button>`) +
+    `<div class="stats"><div class="stat"><span>智能体服务</span><b class="small" style="font-size:13px">${esc(store.deployment_name)}</b><small>${esc(serviceModeLabel(store.service_mode))}</small></div>
+      <div class="stat"><span>最终用户</span><b>${store.end_users}</b><small>共享边界</small></div>
+      <div class="stat"><span>活动会话</span><b>${store.active_sessions}</b><small>总 ${store.total_sessions}</small></div>
+      <div class="stat"><span>存储类型</span><b class="small" style="font-size:13px">${esc(store.store_type)}</b><small>逻辑专属</small></div></div>
+     <div class="card"><h2>会话</h2>${items.length ? `<table class="table"><thead><tr><th>会话</th><th>最终用户</th><th>项目</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody>${items.map(s => `<tr><td><b>${esc(s.title || '会话 ' + s.id.slice(0,6))}</b><div class="tiny muted">${esc(s.id.slice(0,8))}</div></td><td>${esc(s.end_user_id || '-')}</td><td>${esc(s.project_id || '-')}</td><td>${statusBadge(s.state)}</td><td>${new Date(s.created_at).toLocaleString()}</td><td><button class="btn small" data-session="${esc(s.id)}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('该存储还没有会话。')}</div>`;
+  $('#store-back').onclick = () => nav('session-stores');
+  $('#store-service').onclick = () => nav('services', store.deployment_id);
+  $$('[data-session]').forEach(b => b.onclick = () => nav('sessions', b.dataset.session));
+}
 async function renderSessions() {
   setCrumb('会话与执行');
   const [sessions, agents] = await Promise.all([get('/api/sessions'), loadAgentMaps()]);

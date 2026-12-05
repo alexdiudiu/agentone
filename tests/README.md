@@ -121,3 +121,9 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `v60_accept.py`：显式在预览 API Pod 内复用 `v59_accept.py` 的私有 fixture，验证内置模板、容量未生效、非管理员拒绝、两个 Turn 的 Code Runtime 复用与 invocation 幂等、Tool Session 模板固定、组件保护、关闭 Session 后 Tool Pod 消失。真实创建合成资源，必须显式运行并按 fixture 清理。
 - `console_resource_contracts.test.cjs`：控制台资源表单契约；验证 MCP 固定绑定保留、显式刷新、选择变化、旧绑定和输入不被修改。
 - `output/v60-20261205/` 保存本轮公开证据（无 token）；截图仅本地合成数据，不是新预览登录浏览器验收。
+
+## v60.5a 服务模式与会话存储（2026-12-05）
+
+- `test_session_store_pg.py`：服务创建时固定 `service_mode=service`，每个服务生成 1:1 逻辑专属 `session_store`；会话写入 `session_store_id`；同一用户两个服务不共享存储；`list_sessions(session_store_id=...)` 只返回本存储会话；`session`/`worker` 模式与 Project 在 v60.5a 明确拒绝。
+- 相关回归：`test_batch_a_product`、`test_batch_b_app_isolation`、`test_batch_service_revisions`、`test_release_tickets_pg` 在同一独立 `agentone_tool_test` 通过。
+- 本地分组 264 passed / 152 skipped；跳过不计数据库通过。
