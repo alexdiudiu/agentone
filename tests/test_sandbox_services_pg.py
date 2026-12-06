@@ -98,11 +98,22 @@ class SandboxServiceTests(unittest.TestCase):
         self.assertEqual(custom["versions"][0]["tools"], ["my_tool"])
         self.assertIsNone(custom["versions"][0]["template_version_id"])
 
+        custom_code = self.services.create(
+            self.owner, "custom-code", "custom",
+            image="registry.example.com/sandbox:code", tools=["code_run"])
+        self.assertTrue(custom_code["versions"][0]["execution_enabled"])
+        custom_code = self.services.publish(
+            self.owner, custom_code["id"], custom_code["versions"][0]["id"])
+        self.assertTrue(custom_code["versions"][0]["tool_version_id"])
+        custom_norm = self.caps.normalize(self.owner, {
+            "tool_version_ids": [custom_code["versions"][0]["tool_version_id"]]})
+        self.assertTrue(custom_norm["tools"]["code"])
+
         listed = {item["name"]: item for item in
                   self.services.list(self.owner)}
         self.assertEqual(set(listed), {"code-svc", "code-svc-2",
                                        "browser-svc", "aio-svc",
-                                       "custom-svc"})
+                                       "custom-svc", "custom-code"})
         self.assertEqual(listed["code-svc"]["latest_seq"], 1)
 
         again = self.services.create_version(self.owner, code["id"])

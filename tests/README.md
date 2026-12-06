@@ -167,3 +167,10 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - Agent 槽位选择一个 AIO 版本会展开为两个 Tool Version；同一工具仍不能重复绑定。
 - 旧单工具版本回填 `tool_version_ids=[tool_version_id]`，保持可绑定。
 - 预览候选 25：`sha256:b0ebeccf…`；`aio-demo2` 的 bindable 返回 2 个 tool version。
+
+## v60.5b 第七增量：自定义镜像 Code 协议（2026-12-06）
+
+- 自定义沙箱镜像默认暴露 `code_run`；发布后可被 Agent 槽位选择。
+- 契约：监听 8099，提供 `/health`、`/execute`、`/files`，使用 `AGENTONE_TOOL_TOKEN` 鉴权；首批只承诺 Code Tool 兼容。
+- 预览候选 26：`custom-demo2` 发布后 bindable 返回 1 个 Tool Version；`code_run` 工具。
+- 本地/ PG 回归保持；候选 26 待 UI 验证。

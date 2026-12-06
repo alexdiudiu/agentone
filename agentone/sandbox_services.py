@@ -83,6 +83,8 @@ def _bind_tools(con, owner, service_id, service_name, version_id, seq,
         return []
     kinds = {'code': ['code'], 'browser': ['browser'],
              'aio': ['code', 'browser']}.get(template, [])
+    if template == 'custom' and 'code_run' in (payload.get('tools') or []):
+        kinds = ['code']
     ids = []
     for kind in kinds:
         tool_id = 'sandbox-' + service_id + '-' + kind
@@ -141,9 +143,14 @@ class SandboxServiceStore:
             if not image:
                 raise LifecycleError('自定义镜像必须提供 image')
             tools = [str(t) for t in (tools or []) if str(t).strip()]
+            if not tools:
+                tools = ['code_run']
             resources = {}
             network = {}
-            execution_enabled = False
+            # The first custom-image contract is Code Tool compatible:
+            # /health, /execute, /files on port 8099. Other tools stay
+            # definition-only until a generic protocol is published.
+            execution_enabled = 'code_run' in tools
         else:
             if template_version is None:
                 raise LifecycleError('平台沙箱模板不可用')
@@ -291,7 +298,9 @@ class SandboxServiceStore:
                 payload = {
                     'execution_enabled': True, 'image': r[6],
                     'template_version_id': r[11],
-                    'resource_profile': r[9] or {}, 'network_policy': r[10] or {},
+                    'resource_profile': r[9] or {},
+                    'network_policy': r[10] or {},
+                    'tools': r[8] or [],
                 }
                 _bind_tools(con, r[5], r[1], r[3], r[0], r[2], r[4],
                             payload, r[12])
@@ -348,7 +357,8 @@ class SandboxServiceStore:
             payload = {'execution_enabled': bool(r[9]), 'image': r[4],
                        'template_version_id': r[3],
                        'resource_profile': r[7] or {},
-                       'network_policy': r[8] or {}}
+                       'network_policy': r[8] or {},
+                       'tools': r[6] or []}
             con.run("""UPDATE sandbox_service_versions SET state='ACTIVE'
                         WHERE id=:v""", v=version_id)
             _bind_tools(con, owner, service_id, r[12], version_id, r[1],
