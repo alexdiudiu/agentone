@@ -147,3 +147,9 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `normalize` 新增同类工具重复校验，后端拒绝重复绑定。
 - `test_sandbox_services_pg.py` 覆盖发布前后 bindable、重复工具拒绝、并发/名称/生命周期。
 - 预览候选 16：发布前后 bindable 实测通过；本地 264 passed / 155 skipped。
+
+## v60.5b 第四增量：内置 MCP 注册迁移（2026-12-05）
+
+- `test_mcp_builtin_pg.py`：平台内置 MCP 作为 `scope=builtin` 的注册服务出现；可被 `mcp_external` 绑定；内置服务禁止用户下线；调用走内部 `mcp_server` 而非外部 HTTP。
+- 预览候选 17：`/api/mcp/servers` 与 `/api/mcp/catalog` 均返回“平台内置 MCP”，工具 `runtime_info`、`workspace_rules`。
+- 本地分组 264 passed / 157 skipped；跳过不计数据库通过。

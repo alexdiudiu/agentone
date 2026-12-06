@@ -483,6 +483,9 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
   UNIQUE(owner_id, name)
 );
 CREATE INDEX IF NOT EXISTS mcp_servers_owner ON mcp_servers(owner_id, state);
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'tenant';
+ALTER TABLE mcp_servers ALTER COLUMN owner_id DROP NOT NULL;
+CREATE INDEX IF NOT EXISTS mcp_servers_builtin ON mcp_servers(scope, state);
 """
 
 
@@ -549,11 +552,12 @@ class CapabilityStore:
                        ON CONFLICT(id) DO NOTHING""",
                     i=MCP_SERVICE, n='AgentOne runtime docs',
                     h=MCP_CATALOG_SHA, t=json.dumps(list(MCP_TOOLS)))
+            self._seed_builtin_mcp(con)
             self._seed_builtin_tools(con)
             sandbox_templates.seed(con)
             sandbox_services.SandboxServiceStore(self.ledger).backfill(con)
             if config.MCP_TOOL_PROJECTION:
-                for item in con.run("SELECT id,owner_id FROM mcp_servers WHERE state='ACTIVE' AND tenant_id=:t ORDER BY owner_id,id",t=config.TENANT_ID):
+                for item in con.run("SELECT id,owner_id FROM mcp_servers WHERE state='ACTIVE' AND tenant_id=:t AND scope='tenant' ORDER BY owner_id,id",t=config.TENANT_ID):
                     mcp_projection.sync(con, item[1], self._mcp_row(con, item[1], item[0]))
             from . import memory_index
             con.run("""INSERT INTO memory_generations(
@@ -564,6 +568,27 @@ class CapabilityStore:
                        ON CONFLICT (collection) DO NOTHING""",
                     c=config.MEMORY_COLLECTION,
                     s=memory_index.embedding_source())
+
+    @staticmethod
+    def _seed_builtin_mcp(con):
+        from . import mcp_server
+        tools = [{'name': key, 'description': value.get('description') or '',
+                  'input_schema': value.get('inputSchema') or
+                  {'type': 'object', 'properties': {}}}
+                 for key, value in sorted(mcp_server.TOOLS.items())]
+        digest = hashlib.sha256(json.dumps(
+            tools, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        con.run("""INSERT INTO mcp_servers(
+                       id,owner_id,tenant_id,name,url,transport,scope,
+                       tools,catalog_sha256,state)
+                   VALUES('builtin-mcp-platform',NULL,:t,'平台内置 MCP',
+                          'builtin://platform','builtin','builtin',
+                          (:tools)::jsonb,:h,'ACTIVE')
+                   ON CONFLICT(id) DO UPDATE SET
+                       tools=EXCLUDED.tools,
+                       catalog_sha256=EXCLUDED.catalog_sha256,
+                       state='ACTIVE',updated_at=now()""",
+                t=config.TENANT_ID, tools=json.dumps(tools), h=digest)
 
     @staticmethod
     def _seed_builtin_tools(con):
@@ -2859,8 +2884,8 @@ class CapabilityStore:
         rows = con.run(
             """SELECT id,owner_id,name,url,transport,auth_ciphertext,
                       timeout_seconds,state,tools,catalog_sha256,last_error,
-                      last_refreshed_at,created_at
-                 FROM mcp_servers WHERE id=:i AND owner_id=:o""",
+                      last_refreshed_at,created_at,scope
+                 FROM mcp_servers WHERE id=:i AND (owner_id=:o OR scope='builtin')""",
             i=server_id, o=owner)
         if not rows:
             raise CapabilityError('MCP server not found')
@@ -2870,14 +2895,15 @@ class CapabilityStore:
                 'timeout_seconds': int(r[6]), 'state': r[7],
                 'tools': r[8] or [], 'catalog_sha256': r[9],
                 'last_error': r[10], 'last_refreshed_at': r[11],
-                'created_at': r[12]}
+                'created_at': r[12], 'scope': r[13]}
 
     @staticmethod
     def _mcp_public(row):
         return {key: row[key] for key in (
-            'id', 'name', 'url', 'transport', 'timeout_seconds', 'state',
-            'tools', 'catalog_sha256', 'last_error', 'last_refreshed_at',
-            'created_at')} | {'has_auth': bool(row.get('auth_ciphertext'))}
+            'id', 'name', 'url', 'transport', 'scope', 'timeout_seconds',
+            'state', 'tools', 'catalog_sha256', 'last_error',
+            'last_refreshed_at', 'created_at')} | {
+            'has_auth': bool(row.get('auth_ciphertext'))}
 
     @staticmethod
     def _mcp_headers(row):
@@ -2971,8 +2997,9 @@ class CapabilityStore:
             rows = con.run(
                 """SELECT id,owner_id,name,url,transport,auth_ciphertext,
                           timeout_seconds,state,tools,catalog_sha256,last_error,
-                          last_refreshed_at,created_at
-                     FROM mcp_servers WHERE owner_id=:o AND state!='DELETED'
+                          last_refreshed_at,created_at,scope
+                     FROM mcp_servers
+                    WHERE (owner_id=:o OR scope='builtin') AND state!='DELETED'
                     ORDER BY created_at DESC""", o=owner)
         out = []
         for r in rows:
@@ -2982,7 +3009,7 @@ class CapabilityStore:
                 'timeout_seconds': int(r[6]), 'state': r[7],
                 'tools': r[8] or [], 'catalog_sha256': r[9],
                 'last_error': r[10], 'last_refreshed_at': r[11],
-                'created_at': r[12]}))
+                'created_at': r[12], 'scope': r[13]}))
         return out
 
     def get_mcp_server(self, owner, server_id):
@@ -2995,6 +3022,8 @@ class CapabilityStore:
             row = self._mcp_row(con, owner, server_id)
         if row['state'] != 'ACTIVE':
             raise CapabilityError('MCP server is not active')
+        if row.get('scope') == 'builtin' or row.get('transport') == 'builtin':
+            return self._mcp_public(row)
         try:
             tools = mcp_external.fetch_catalog(
                 row['url'], self._mcp_headers(row), row['timeout_seconds'])
@@ -3026,6 +3055,9 @@ class CapabilityStore:
         if action not in ('offline', 'restore', 'delete'):
             raise CapabilityError('action must be offline, restore or delete')
         with self.ledger._tx() as con:
+            current = self._mcp_row(con, owner, server_id)
+            if current.get('scope') == 'builtin':
+                raise CapabilityError('平台内置 MCP 由平台维护')
             from .lifecycle import lock_owner
             lock_owner(con, owner)
             row = self._mcp_row(con, owner, server_id)
@@ -3051,15 +3083,16 @@ class CapabilityStore:
 
     def mcp_external_call(self, owner, server_id, tool, arguments,
                           *, turn_id=None, job_id=None, call_key=None, binding=None):
-        from . import mcp_external
-        if not config.MCP_EXTERNAL_ENABLED:
-            raise CapabilityError('external MCP is disabled at runtime')
+        from . import mcp_external, mcp as platform_mcp
         if not isinstance(arguments, dict):
             raise CapabilityError('MCP arguments must be an object')
         with self.ledger._tx() as con:
             row = self._mcp_row(con, owner, server_id)
         if row['state'] not in ('ACTIVE', 'OFFLINE'):
             raise CapabilityError('MCP server is not active')
+        if (row.get('transport') != 'builtin'
+                and not config.MCP_EXTERNAL_ENABLED):
+            raise CapabilityError('external MCP is disabled at runtime')
         from . import mcp_projection
         with self.ledger._tx() as con:
             try:
@@ -3122,10 +3155,13 @@ class CapabilityStore:
                 raise CapabilityError(
                     'external MCP call already started; outcome may be unknown')
         try:
-            result = mcp_external.call_tool(
-                row['url'], self._mcp_headers(row), tool, arguments,
-                row['timeout_seconds'])
-        except mcp_external.MCPExternalError as exc:
+            if row.get('transport') == 'builtin':
+                result = platform_mcp.call(tool, arguments)
+            else:
+                result = mcp_external.call_tool(
+                    row['url'], self._mcp_headers(row), tool, arguments,
+                    row['timeout_seconds'])
+        except (mcp_external.MCPExternalError, platform_mcp.MCPError) as exc:
             with self.ledger._tx() as con:
                 con.run("""UPDATE external_mcp_calls SET state='UNKNOWN',
                                error=:e,updated_at=now()
@@ -3240,7 +3276,7 @@ class CapabilityStore:
                 with self.ledger._tx() as con:
                     rows = con.run(
                         """SELECT name,state,tools FROM mcp_servers
-                            WHERE id=:i AND owner_id=:o""",
+                            WHERE id=:i AND (owner_id=:o OR scope='builtin')""",
                         i=server_id, o=owner)
                 if not rows or rows[0][1] != 'ACTIVE':
                     raise CapabilityError('external MCP server not active')
