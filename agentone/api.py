@@ -2226,7 +2226,7 @@ class Handler(BaseHTTPRequestHandler):
                 user["id"]) if server["state"] == "ACTIVE"]
             return self._send(200, {"items": items,
                                     "enabled": config.MCP_EXTERNAL_ENABLED})
-        match = re.match(r"^/api/mcp/servers/([0-9a-f-]+)$", self.path)
+        match = re.match(r"^/api/mcp/servers/([A-Za-z0-9_.:-]+)$", self.path)
         if match:
             try:
                 return self._send(200, self.capabilities.get_mcp_server(
@@ -4326,7 +4326,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(201, server)
             except CapabilityError as exc:
                 return self._send(400, {"error": str(exc)})
-        match = re.match(r"^/api/mcp/servers/([0-9a-f-]+)$", self.path)
+        match = re.match(r"^/api/mcp/servers/([A-Za-z0-9_.:-]+)$", self.path)
         if match:
             try:
                 body = self._body()
@@ -4340,7 +4340,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, server)
             except CapabilityError as exc:
                 return self._send(409, {"error": str(exc)})
-        match = re.match(r"^/api/mcp/servers/([0-9a-f-]+)/call$", self.path)
+        match = re.match(r"^/api/mcp/servers/([A-Za-z0-9_.:-]+)/call$", self.path)
         if match:
             body = self._body()
             try:
@@ -4354,7 +4354,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, value)
             except CapabilityError as exc:
                 return self._send(502, {"error": str(exc)})
-        match = re.match(r"^/api/mcp/servers/([0-9a-f-]+)/refresh$", self.path)
+        match = re.match(r"^/api/mcp/servers/([A-Za-z0-9_.:-]+)/refresh$", self.path)
         if match:
             try:
                 server = self.capabilities.refresh_mcp_server(
@@ -4366,7 +4366,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, server)
             except CapabilityError as exc:
                 return self._send(502, {"error": str(exc)})
-        match = re.match(r"^/api/mcp/servers/([0-9a-f-]+)/state$", self.path)
+        match = re.match(r"^/api/mcp/servers/([A-Za-z0-9_.:-]+)/state$", self.path)
         if match:
             body = self._body()
             try:
