@@ -286,6 +286,7 @@ async function route(showLoading = true, soft = false) {
     else if (r === 'tools') await renderTools();
     else if (r === 'sandbox-services' && param) await renderSandboxService(param);
     else if (r === 'sandbox-services') await renderSandboxServices();
+    else if (r === 'mcp' && param) await renderMcpServer(param);
     else if (r === 'mcp') await renderMcp();
     else if (r === 'apidocs') await renderApiDocs();
     else if (r === 'models') await renderModels();
@@ -600,6 +601,53 @@ async function renderAgent(id) {
   };
   const boundExternal = caps.mcp_external || [];
   let refreshMcpBinding = false;
+  let mcpSlots = boundExternal.length
+    ? boundExternal.map(b => ({server_id: b.server_id, tools: [...(b.tools || [])]}))
+    : [{server_id: '', tools: []}];
+  const renderMcpSlots = () => {
+    const host = $('#mcp-slots');
+    if (!host) return;
+    const used = index => new Set(mcpSlots
+      .filter((slot, i) => i !== index && slot.server_id)
+      .map(slot => slot.server_id));
+    host.innerHTML = mcpSlots.map((slot, index) => {
+      const blocked = used(index);
+      const current = mcpCatalog.find(s => s.id === slot.server_id);
+      const servers = mcpCatalog.filter(s => !blocked.has(s.id));
+      const missing = slot.server_id && !current;
+      const tools = (current?.tools || []);
+      return `<div class="card" style="padding:10px;margin-bottom:8px">
+        <div class="row" style="gap:8px;align-items:center">
+          <select class="select mcp-slot-server" data-index="${index}" style="flex:1;max-width:420px">
+            <option value="">选择 MCP 服务</option>
+            ${missing ? `<option value="${esc(slot.server_id)}" selected>已下线或不可用 · ${esc(slot.server_id.slice(0, 12))}</option>` : ''}
+            ${servers.map(s => `<option value="${esc(s.id)}" ${s.id === slot.server_id ? 'selected' : ''}>${esc(s.name)} · ${(s.tools || []).length} 个工具</option>`).join('')}
+          </select>
+          <button type="button" class="btn small" data-mcp-slot-remove="${index}" ${mcpSlots.length === 1 ? 'disabled' : ''}>移除</button>
+        </div>
+        ${current ? `<div class="row" style="margin-top:8px">${tools.map(t => `<label class="chip"><input type="checkbox" class="mcp-slot-tool" data-index="${index}" data-name="${esc(t.name)}" ${slot.tools.includes(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('') || '<span class="small muted">目录为空，请先在 MCP 页面刷新</span>'}</div>` : ''}
+      </div>`;
+    }).join('') + (mcpSlots.length < 3 ? '<div class="small muted">最多 3 个 MCP 服务槽位；同一服务不能在多个槽位重复选择。</div>' : '');
+    $$('.mcp-slot-server', host).forEach(sel => sel.onchange = () => {
+      const index = Number(sel.dataset.index);
+      mcpSlots[index] = {server_id: sel.value, tools: []};
+      renderMcpSlots();
+    });
+    $$('.mcp-slot-tool', host).forEach(box => box.onchange = () => {
+      const index = Number(box.dataset.index);
+      const slot = mcpSlots[index];
+      if (!slot) return;
+      if (box.checked) { if (!slot.tools.includes(box.dataset.name)) slot.tools.push(box.dataset.name); }
+      else slot.tools = slot.tools.filter(name => name !== box.dataset.name);
+    });
+    $$('[data-mcp-slot-remove]', host).forEach(btn => btn.onclick = () => {
+      mcpSlots.splice(Number(btn.dataset.mcpSlotRemove), 1);
+      if (!mcpSlots.length) mcpSlots = [{server_id: '', tools: []}];
+      renderMcpSlots();
+    });
+    const add = $('#mcp-add-slot');
+    if (add) add.disabled = mcpSlots.length >= 3 || mcpCatalog.length === 0;
+  };
   const approvalTools = (caps.approval || {}).tools || {};
   const memory = caps.memory || {};
   const mcp = caps.mcp || {};
@@ -631,7 +679,7 @@ async function renderAgent(id) {
           <div class="cap"><div><b>Memory</b><span>会话与长期记忆；按应用/最终用户隔离</span></div><div class="row"><label class="chip"><input type="checkbox" id="mem-session" ${memory.session?'checked':''}> 会话</label><label class="chip"><input type="checkbox" id="mem-long" ${memory.long_term?'checked':''}> 长期</label><label class="chip"><input type="checkbox" id="mem-auto" ${memory.auto_extract?'checked':''}> 自动抽取候选</label><label>抽取范围 <select class="select" id="mem-scope"><option value="long_term" ${memory.scope !== 'session'?'selected':''}>长期</option><option value="session" ${memory.scope === 'session'?'selected':''}>会话</option></select></label></div></div>
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
-          <div class="cap"><div><b>外部 MCP</b><span>发布固定工具版本与目录摘要；目录变化需显式刷新绑定。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
+          <div class="cap"><div><b>外部 MCP</b><span>按 MCP 槽位绑定；选择服务后勾选工具。目录变化可显式刷新。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div><div id="mcp-slots"></div><div class="row" style="margin-top:6px"><button type="button" class="btn small" id="mcp-add-slot">添加 MCP 槽位</button></div></div>
           <div class="cap"><div><b>沙箱执行能力</b><span>按槽位绑定；同一沙箱工具不能重复选择。</span></div><div id="sandbox-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="sandbox-add-slot">添加槽位</button></div><div class="small muted" style="margin-top:6px">${sandboxToolOptions.length > 2 ? '可选已发布的沙箱服务版本或内置工具。' : '尚未发布可执行的沙箱服务版本，当前可用内置 Code/Browser 工具。'}</div></div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
         </div>
@@ -664,6 +712,12 @@ async function renderAgent(id) {
         <div class="card" id="sec-debug"><h2>调试草稿</h2><p class="muted">保存当前配置并创建独立调试会话，验证指令、代码和能力绑定。</p><div class="notice">调试快照不会发布为正式版本，也不会切换现有服务。</div><div class="row" style="margin-top:20px"><button class="btn primary" id="tab-debug">保存并开始调试</button></div></div>
      </div>`;
   bindNav();
+  renderMcpSlots();
+  $('#mcp-add-slot')?.addEventListener('click', () => {
+    if (mcpSlots.length >= 3) return toast('最多 3 个 MCP 槽位');
+    mcpSlots.push({server_id: '', tools: []});
+    renderMcpSlots();
+  });
   renderSandboxSlots();
   $('#sandbox-add-slot')?.addEventListener('click', () => {
     if (sandboxSlotIds.length >= 4) return toast('最多 4 个沙箱槽位');
@@ -821,13 +875,10 @@ async function renderAgent(id) {
         skill_version_ids: $$('#skill-ids option:checked').map(x => x.value),
         knowledge_version_ids: $$('#kn-ids option:checked').map(x => x.value),
         mcp: mcpTools.length ? {service: options.mcp.id || 'runtime-docs-v1', tools: mcpTools} : {},
-        mcp_external: (() => {
-          const groups = {};
-          $$('.mcp-ext-tool').filter(x => x.checked).forEach(x => {
-            (groups[x.dataset.server] = groups[x.dataset.server] || []).push(x.value);
-          });
-          return Object.entries(groups).map(([server_id, tools]) => mcpBindingForSave(server_id, tools, boundExternal, refreshMcpBinding));
-        })(),
+        mcp_external: mcpSlots
+          .filter(slot => slot.server_id && slot.tools.length)
+          .map(slot => mcpBindingForSave(slot.server_id, slot.tools,
+                                         boundExternal, refreshMcpBinding)),
         tool_version_ids: sandboxPicked,
         tools: {code: sandboxTools.has('code_run'),
                 browser: sandboxTools.has('browser_open')},
@@ -1988,7 +2039,7 @@ async function renderMcp() {
        <div class="field"><label>超时秒数</label><input class="input" id="mcp-timeout" type="number" min="3" max="60" value="15"></div>
        <div class="field"><label>&nbsp;</label><button class="btn primary" id="mcp-create" ${data.enabled ? '' : 'disabled'}>注册</button></div>
      </div><div class="field" style="margin-top:8px"><label>认证 Header（JSON，可选）</label><textarea class="textarea" id="mcp-headers" placeholder='{"Authorization":"Bearer ..."}' style="min-height:70px"></textarea><div class="small muted">Header 加密存储，不会回显。内网地址需加入 AGENTONE_MCP_EGRESS_ALLOW。</div></div></div>
-     <div class="card"><h2>外部服务</h2>${servers.length ? `<table class="table"><thead><tr><th>名称</th><th>URL</th><th>工具</th><th>状态</th><th>最近错误</th><th></th></tr></thead><tbody>${servers.map(s => `<tr><td><b>${esc(s.name)}</b></td><td class="mono">${esc(s.url)}</td><td>${(s.tools||[]).length}</td><td>${statusBadge(s.state)}</td><td class="small muted">${esc((s.last_error||'').slice(0,80))}</td><td><div class="actions"><button class="btn small" data-mcp-tools="${s.id}">工具</button><button class="btn small" data-mcp-refresh="${s.id}" ${s.state==='ACTIVE'?'':'disabled'}>刷新</button>${componentActions('mcp',s)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有外部 MCP 服务。')}</div>`;
+     <div class="card"><h2>外部服务</h2>${servers.length ? `<table class="table"><thead><tr><th>名称</th><th>URL</th><th>工具</th><th>状态</th><th>最近错误</th><th></th></tr></thead><tbody>${servers.map(s => `<tr><td><button class="btn small ghost" data-mcp-open="${s.id}"><b>${esc(s.name)}</b></button></td><td class="mono">${esc(s.url)}</td><td><button class="btn small ghost" data-mcp-tools="${s.id}">${(s.tools||[]).length} 个工具</button></td><td>${statusBadge(s.state)}</td><td class="small muted">${esc((s.last_error||'').slice(0,80))}</td><td><div class="actions"><button class="btn small" data-mcp-tools="${s.id}">工具</button><button class="btn small" data-mcp-refresh="${s.id}" ${s.state==='ACTIVE'?'':'disabled'}>刷新</button>${componentActions('mcp',s)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有外部 MCP 服务。')}</div>`;
   bindComponentActions(async () => { await renderMcp(); attachTableTools(); enhanceResourceForms(); });
   $('#mcp-create').onclick = async () => {
     let headers = {};
@@ -2011,6 +2062,7 @@ async function renderMcp() {
     try { await post(`/api/mcp/servers/${b.dataset.mcpState}/state`, {action: b.dataset.action}); toast('已更新'); nav('mcp'); }
     catch (e) { toast(e.message); }
   });
+  $$('[data-mcp-open]').forEach(b => b.onclick = () => nav('mcp', b.dataset.mcpOpen));
   $$('[data-mcp-tools]').forEach(b => b.onclick = async () => {
     try {
       const s = await get(`/api/mcp/servers/${b.dataset.mcpTools}`);
@@ -2019,6 +2071,21 @@ async function renderMcp() {
   });
 }
 
+
+async function renderMcpServer(id) {
+  setCrumb('MCP');
+  const server = await get('/api/mcp/servers/' + id);
+  const tools = server.tools || [];
+  view.innerHTML = pageHead(server.name, 'MCP 服务详情与工具目录；工具绑定在 Agent 能力中按 MCP 槽位选择。',
+    `<button class="btn" id="mcp-back">返回列表</button><button class="btn" id="mcp-refresh">刷新目录</button>`) +
+    `<div class="stats"><div class="stat"><span>范围</span><b class="small" style="font-size:13px">${esc(server.scope === 'builtin' ? '平台内置' : '租户注册')}</b><small>${esc(server.transport)}</small></div><div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(server.state)}</b><small>${server.has_auth ? '有认证 Header' : '无认证 Header'}</small></div><div class="stat"><span>工具</span><b>${tools.length}</b><small>目录快照</small></div><div class="stat"><span>地址</span><b class="small" style="font-size:12px;word-break:break-all">${esc(server.url)}</b><small>接入地址</small></div></div>
+     <div class="card"><h2>工具目录</h2>${tools.length ? `<table class="table"><thead><tr><th>工具</th><th>说明</th><th>输入 Schema</th></tr></thead><tbody>${tools.map(t => `<tr><td class="mono">${esc(t.name)}</td><td>${esc(t.description || '-')}</td><td class="mono small">${esc(JSON.stringify(t.input_schema || t.inputSchema || {}))}</td></tr>`).join('')}</tbody></table>` : empty('目录为空，请刷新。')}</div>`;
+  $('#mcp-back').onclick = () => nav('mcp');
+  $('#mcp-refresh').onclick = async () => {
+    try { await post(`/api/mcp/servers/${id}/refresh`, {}); toast('目录已刷新'); await renderMcpServer(id); }
+    catch (e) { toast(e.message); }
+  };
+}
 
 async function renderApiDocs() {
   setCrumb('API 文档');

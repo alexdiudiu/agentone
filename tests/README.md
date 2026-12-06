@@ -153,3 +153,10 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `test_mcp_builtin_pg.py`：平台内置 MCP 作为 `scope=builtin` 的注册服务出现；可被 `mcp_external` 绑定；内置服务禁止用户下线；调用走内部 `mcp_server` 而非外部 HTTP。
 - 预览候选 17：`/api/mcp/servers` 与 `/api/mcp/catalog` 均返回“平台内置 MCP”，工具 `runtime_info`、`workspace_rules`。
 - 本地分组 264 passed / 157 skipped；跳过不计数据库通过。
+
+## v60.5b 第五增量：MCP 槽位与 Agent 表单收敛（2026-12-05）
+
+- Agent 外部 MCP 改为槽位：默认一个槽位，最多 3 个；选择 MCP 服务后带出工具勾选；同一服务不能重复槽位。
+- MCP 服务名可进入详情页查看工具目录；工具数单元格也可直接打开。
+- Agent 编辑页能力下拉宽度统一为最大 420px，单行下拉 36px，不再被旧的 `min-height:108px` 拉高。
+- 预览候选 19：`sha256:6bee03f9…`；本地契约测试通过。

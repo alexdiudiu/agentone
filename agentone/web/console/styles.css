@@ -184,7 +184,10 @@ footer.mockfoot{max-width:none;margin:0;padding:0 24px 24px;color:#94a3b8;font-s
 .agent-panel[hidden]{display:none}
 .agent-panel .card{padding:16px;min-width:0}
 .agent-panel .cap{display:grid;grid-template-columns:minmax(180px,1fr) minmax(260px,1fr);gap:24px;padding:18px 0;align-items:start}
-.agent-panel .cap .select{max-width:none!important;min-height:108px}
+.agent-panel .cap select{max-width:420px}
+.agent-panel .cap select[multiple]{width:100%;max-width:420px;min-height:108px}
+.agent-panel .cap select:not([multiple]){min-height:36px;height:36px}
+.agent-panel .cap .row{flex-wrap:wrap;row-gap:8px}
 .agent-panel .textarea{min-height:240px;line-height:1.7}
 
 /* Responsive */
