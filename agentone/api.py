@@ -1071,7 +1071,7 @@ class Handler(BaseHTTPRequestHandler):
                 k: service_version[k] for k in
                 ('resource_profile', 'network_policy', 'idle_ttl_seconds')}}
             policy = tool_gateway.resolve_policy(version, kind)
-            policy['image'] = service_version['image']
+            policy['image'] = version.get('image') or service_version['image']
             policy['sandbox_service_version_id'] = svid
             return policy
         tid = tool_session.get('sandbox_template_version_id') or version.get('sandbox_template_version_id')

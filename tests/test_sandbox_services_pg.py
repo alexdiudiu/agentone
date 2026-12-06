@@ -77,7 +77,19 @@ class SandboxServiceTests(unittest.TestCase):
         aio = self.services.create(self.owner, "aio-svc", "aio")
         self.assertEqual(set(aio["versions"][0]["tools"]),
                          {"code_run", "browser_open"})
-        self.assertFalse(aio["versions"][0]["execution_enabled"])
+        self.assertTrue(aio["versions"][0]["execution_enabled"])
+        aio = self.services.publish(
+            self.owner, aio["id"], aio["versions"][0]["id"])
+        self.assertEqual(len(aio["versions"][0]["tool_version_ids"]), 2)
+        self.assertEqual(len(aio["versions"][0]["tool_version_ids"]), 2)
+        normalized_aio = self.caps.normalize(self.owner, {
+            "tool_version_ids": aio["versions"][0]["tool_version_ids"]})
+        self.assertTrue(normalized_aio["tools"]["code"])
+        self.assertTrue(normalized_aio["tools"]["browser"])
+        with self.assertRaises(Exception):
+            self.caps.normalize(self.owner, {
+                "tool_version_ids": [tv_id] +
+                    aio["versions"][0]["tool_version_ids"]})
 
         custom = self.services.create(
             self.owner, "custom-svc", "custom",

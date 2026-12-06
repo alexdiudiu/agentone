@@ -544,15 +544,23 @@ async function renderAgent(id) {
   const boundToolIds = caps.tool_version_ids || [];
   const tools = caps.tools || {};
   const sandboxToolOptions = [
-    {id: 'builtin-code-v1', kind: 'code', label: '内置 Code 工具', tools: ['code_run']},
-    {id: 'builtin-browser-v1', kind: 'browser', label: '内置 Browser 工具', tools: ['browser_open']},
+    {id: 'builtin-code-v1', kind: 'code', label: '内置 Code 工具',
+     tools: ['code_run'], toolIds: ['builtin-code-v1']},
+    {id: 'builtin-browser-v1', kind: 'browser', label: '内置 Browser 工具',
+     tools: ['browser_open'], toolIds: ['builtin-browser-v1']},
     ...sandboxBindable.flatMap(s => s.versions
-      .filter(v => v.state === 'ACTIVE' && v.execution_enabled && v.tool_version_id)
-      .map(v => ({id: v.tool_version_id, kind: s.template,
-                  label: `${s.name} · v${v.seq}`, tools: v.tools || []})))
+      .filter(v => v.state === 'ACTIVE' && v.execution_enabled
+                && (v.tool_version_ids || []).length)
+      .map(v => ({id: v.id, kind: s.template,
+                  label: `${s.name} · v${v.seq}`,
+                  tools: v.tools || [],
+                  toolIds: v.tool_version_ids})))
   ];
   const sandboxOptionById = new Map(sandboxToolOptions.map(o => [o.id, o]));
-  let sandboxSlotIds = boundToolIds.filter(id => sandboxOptionById.has(id));
+  const boundToolSet = new Set(boundToolIds);
+  let sandboxSlotIds = sandboxToolOptions
+    .filter(o => (o.toolIds || []).some(id => boundToolSet.has(id)))
+    .map(o => o.id);
   if (!sandboxSlotIds.length) {
     if (tools.code) sandboxSlotIds.push('builtin-code-v1');
     if (tools.browser) sandboxSlotIds.push('builtin-browser-v1');
@@ -863,8 +871,10 @@ async function renderAgent(id) {
   const payload = () => {
     const mcpTools = $$('.mcp-tool').filter(x => x.checked).map(x => x.value);
     const sandboxPicked = $$('.sandbox-slot').map(x => x.value).filter(Boolean);
-    const sandboxTools = new Set(sandboxPicked.flatMap(
-      id => (sandboxOptionById.get(id) || {}).tools || []));
+    const sandboxOptionsPicked = sandboxPicked
+      .map(id => sandboxOptionById.get(id)).filter(Boolean);
+    const sandboxTools = new Set(sandboxOptionsPicked
+      .flatMap(o => o.tools || []));
     return {
       mode: mode.value, runtime_kind: $('#runtime').value,
       system_prompt: $('#system')?.value || '', source: $('#source')?.value || '',
@@ -879,7 +889,8 @@ async function renderAgent(id) {
           .filter(slot => slot.server_id && slot.tools.length)
           .map(slot => mcpBindingForSave(slot.server_id, slot.tools,
                                          boundExternal, refreshMcpBinding)),
-        tool_version_ids: sandboxPicked,
+        tool_version_ids: sandboxOptionsPicked
+          .flatMap(o => o.toolIds || [o.id]),
         tools: {code: sandboxTools.has('code_run'),
                 browser: sandboxTools.has('browser_open')},
         approval: {tools: {code: $('#appr-code').checked,

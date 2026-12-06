@@ -160,3 +160,10 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - MCP 服务名可进入详情页查看工具目录；工具数单元格也可直接打开。
 - Agent 编辑页能力下拉宽度统一为最大 420px，单行下拉 36px，不再被旧的 `min-height:108px` 拉高。
 - 预览候选 19：`sha256:6bee03f9…`；本地契约测试通过。
+
+## v60.5b 第六增量：AIO 组合工具（2026-12-05）
+
+- `aio` 模板发布后生成两个 Tool Version（code_run + browser_open），并记录 `tool_version_ids` 数组。
+- Agent 槽位选择一个 AIO 版本会展开为两个 Tool Version；同一工具仍不能重复绑定。
+- 旧单工具版本回填 `tool_version_ids=[tool_version_id]`，保持可绑定。
+- 预览候选 25：`sha256:b0ebeccf…`；`aio-demo2` 的 bindable 返回 2 个 tool version。
