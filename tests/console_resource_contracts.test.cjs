@@ -20,7 +20,8 @@ const boundAt=source.indexOf('const boundToolIds = caps.tool_version_ids',agentS
 assert(agentStart>=0 && capsAt>agentStart && boundAt>capsAt,
   'boundToolIds must be declared after caps');
 const toolsAt=source.indexOf('const tools = caps.tools',agentStart);
-const selectedAt=source.indexOf('const selectedToolIds',agentStart);
-assert(toolsAt>agentStart && selectedAt>toolsAt,
-  'selectedToolIds must be declared after tools');
+const optionAt=source.indexOf('const sandboxOptionById',agentStart);
+const slotAt=source.indexOf('let sandboxSlotIds',agentStart);
+assert(toolsAt>agentStart && optionAt>toolsAt && slotAt>optionAt,
+  'sandbox slot state must be declared after tools and options');
 console.log('PASS: preserve fixed MCP bindings, explicit refresh, selection changes, legacy bindings, immutable inputs; Agent caps declared before use');

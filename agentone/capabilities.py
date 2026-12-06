@@ -3279,18 +3279,33 @@ class CapabilityStore:
             raise CapabilityError('tool binding must be an object')
         tool_versions = []
         bound_kinds = set()
+        bound_tool_names = set()
         for vid in raw.get('tool_version_ids') or []:
             version = self.get_tool_version(owner, str(vid))
             if version['state'] != 'ACTIVE' or version.get('binding_state', 'ACTIVE') != 'ACTIVE':
                 raise CapabilityError('tool version is not active')
             if version['id'] not in tool_versions:
                 tool_versions.append(version['id'])
+            names = set()
             if version['tool_kind'] == 'code':
                 tools_raw = {**tools_raw, 'code': True}
                 bound_kinds.add('code')
+                names = {'code_run'}
             elif version['tool_kind'] == 'browser':
                 tools_raw = {**tools_raw, 'browser': True}
                 bound_kinds.add('browser')
+                names = {'browser_open'}
+            elif version.get('sandbox_service_version_id'):
+                from . import sandbox_services
+                with self.ledger._tx() as con:
+                    service_version = sandbox_services.version_by_id(
+                        con, version['sandbox_service_version_id'])
+                names = set(service_version.get('tools') or [])
+            duplicate = bound_tool_names & names
+            if duplicate:
+                raise CapabilityError(
+                    '同一沙箱工具不能重复绑定: ' + ', '.join(sorted(duplicate)))
+            bound_tool_names |= names
         for kind, (version_id, _label) in BUILTIN_TOOLS.items():
             if (bool(tools_raw.get(kind)) and kind not in bound_kinds
                     and version_id not in tool_versions):

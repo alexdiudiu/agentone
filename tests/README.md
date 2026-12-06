@@ -139,3 +139,11 @@ v59 工单恢复：`test_release_tickets_pg.py` 增加原子切换、提交后�
 - `test_sandbox_services_pg.py` 增加断言：code 服务版本生成 `tool_version_id`；`normalize` 接受该 Tool Version、不追加内置 `builtin-code-v1`，并置 `tools.code=true`。
 - 预览候选 11：`/api/sandbox-services/bindable` 返回 `code-demo` 与 `tv-c34966b4…`；Agent 能力绑定 UI 新增“沙箱服务版本”多选。
 - 09/10 启动挂起由 backfill 另开连接等待未提交 DDL 导致；11 改为使用 schema-init 同一连接。
+
+## v60.5b 第三增量：显式发布与槽位绑定（2026-12-05）
+
+- 沙箱服务 v1 默认 DRAFT；`publish` 后才生成可绑定 Tool Version 并进入 `/api/sandbox-services/bindable`。
+- Agent 能力绑定改为“槽位”模型：默认一个槽位，可添加最多 4 个；同一沙箱工具（code_run/browser_open 等）不能在多个槽位重复选择。
+- `normalize` 新增同类工具重复校验，后端拒绝重复绑定。
+- `test_sandbox_services_pg.py` 覆盖发布前后 bindable、重复工具拒绝、并发/名称/生命周期。
+- 预览候选 16：发布前后 bindable 实测通过；本地 264 passed / 155 skipped。

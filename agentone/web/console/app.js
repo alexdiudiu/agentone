@@ -543,18 +543,61 @@ async function renderAgent(id) {
   const boundToolIds = caps.tool_version_ids || [];
   const tools = caps.tools || {};
   const sandboxToolOptions = [
-    {id: 'builtin-code-v1', kind: 'code', label: '内置 Code 工具'},
-    {id: 'builtin-browser-v1', kind: 'browser', label: '内置 Browser 工具'},
+    {id: 'builtin-code-v1', kind: 'code', label: '内置 Code 工具', tools: ['code_run']},
+    {id: 'builtin-browser-v1', kind: 'browser', label: '内置 Browser 工具', tools: ['browser_open']},
     ...sandboxBindable.flatMap(s => s.versions
-      .filter(v => v.execution_enabled && v.tool_version_id)
+      .filter(v => v.state === 'ACTIVE' && v.execution_enabled && v.tool_version_id)
       .map(v => ({id: v.tool_version_id, kind: s.template,
-                  label: `${s.name} · v${v.seq} · ${(v.tools || []).join(',')}`})))
+                  label: `${s.name} · v${v.seq}`, tools: v.tools || []})))
   ];
-  const selectedToolIds = new Set(boundToolIds);
-  if (!selectedToolIds.size) {
-    if (tools.code) selectedToolIds.add('builtin-code-v1');
-    if (tools.browser) selectedToolIds.add('builtin-browser-v1');
+  const sandboxOptionById = new Map(sandboxToolOptions.map(o => [o.id, o]));
+  let sandboxSlotIds = boundToolIds.filter(id => sandboxOptionById.has(id));
+  if (!sandboxSlotIds.length) {
+    if (tools.code) sandboxSlotIds.push('builtin-code-v1');
+    if (tools.browser) sandboxSlotIds.push('builtin-browser-v1');
   }
+  if (!sandboxSlotIds.length) sandboxSlotIds = [''];
+  const renderSandboxSlots = () => {
+    const host = $('#sandbox-slots');
+    if (!host) return;
+    const used = index => {
+      const names = new Set();
+      sandboxSlotIds.forEach((id, i) => {
+        if (i === index || !id) return;
+        const option = sandboxOptionById.get(id);
+        (option?.tools || []).forEach(name => names.add(name));
+      });
+      return names;
+    };
+    host.innerHTML = sandboxSlotIds.map((id, index) => {
+      const blocked = used(index);
+      const current = sandboxOptionById.get(id);
+      const options = sandboxToolOptions.filter(o => {
+        if (o.id === id) return true;
+        return !(o.tools || []).some(name => blocked.has(name));
+      });
+      const missing = id && !current;
+      return `<div class="row" style="gap:8px;align-items:center;margin-bottom:8px">
+        <select class="select sandbox-slot" data-index="${index}" style="flex:1;max-width:520px">
+          <option value="">未启用</option>
+          ${missing ? `<option value="${esc(id)}" selected>已下线或不可用 · ${esc(id.slice(0, 12))}</option>` : ''}
+          ${options.map(o => `<option value="${esc(o.id)}" ${o.id === id ? 'selected' : ''}>${esc(o.label)} · ${esc((o.tools || []).join(','))}</option>`).join('')}
+        </select>
+        <button type="button" class="btn small" data-sandbox-remove="${index}" ${sandboxSlotIds.length === 1 ? 'disabled' : ''}>移除</button>
+      </div>`;
+    }).join('') + (sandboxSlotIds.length < 4 ? '<div class="small muted">可继续添加槽位；已选工具不会在其它槽位重复出现。</div>' : '');
+    $$('.sandbox-slot', host).forEach(sel => sel.onchange = () => {
+      sandboxSlotIds[Number(sel.dataset.index)] = sel.value;
+      renderSandboxSlots();
+    });
+    $$('[data-sandbox-remove]', host).forEach(btn => btn.onclick = () => {
+      sandboxSlotIds.splice(Number(btn.dataset.sandboxRemove), 1);
+      if (!sandboxSlotIds.length) sandboxSlotIds = [''];
+      renderSandboxSlots();
+    });
+    const add = $('#sandbox-add-slot');
+    if (add) add.disabled = sandboxSlotIds.length >= 4 || !sandboxToolOptions.length;
+  };
   const boundExternal = caps.mcp_external || [];
   let refreshMcpBinding = false;
   const approvalTools = (caps.approval || {}).tools || {};
@@ -589,7 +632,7 @@ async function renderAgent(id) {
           <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
           <div class="cap"><div><b>外部 MCP</b><span>发布固定工具版本与目录摘要；目录变化需显式刷新绑定。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div>${mcpCatalog.length ? mcpCatalog.map(s => { const picked = new Set((boundExternal.find(x => x.server_id === s.id) || {}).tools || []); return `<div class="listrow"><div><b>${esc(s.name)}</b><span>${(s.tools||[]).length} 个工具 · ${esc(s.url)}</span></div><div class="row">${(s.tools||[]).map(t => `<label class="chip"><input type="checkbox" class="mcp-ext-tool" data-server="${s.id}" value="${esc(t.name)}" ${picked.has(t.name) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}</div></div>`; }).join('') : '<span class="small muted">未注册外部 MCP 服务</span>'}</div>
-          <div class="cap"><div><b>沙箱执行能力</b><span>可多选；选择服务版本会替代内置对应工具。</span></div><div class="row">${sandboxToolOptions.map(o => `<label class="chip"><input type="checkbox" class="sandbox-binding" value="${esc(o.id)}" data-kind="${esc(o.kind)}" ${selectedToolIds.has(o.id)?'checked':''}> ${esc(o.label)}</label>`).join('')}</div><div class="small muted" style="margin-top:6px">${sandboxBindable.length ? '服务版本优先；内置工具仍可单独选择。' : '尚未创建可执行沙箱服务版本，当前可用内置 Code/Browser 工具。'}</div></div>
+          <div class="cap"><div><b>沙箱执行能力</b><span>按槽位绑定；同一沙箱工具不能重复选择。</span></div><div id="sandbox-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="sandbox-add-slot">添加槽位</button></div><div class="small muted" style="margin-top:6px">${sandboxToolOptions.length > 2 ? '可选已发布的沙箱服务版本或内置工具。' : '尚未发布可执行的沙箱服务版本，当前可用内置 Code/Browser 工具。'}</div></div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
         </div>
         <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
@@ -621,6 +664,12 @@ async function renderAgent(id) {
         <div class="card" id="sec-debug"><h2>调试草稿</h2><p class="muted">保存当前配置并创建独立调试会话，验证指令、代码和能力绑定。</p><div class="notice">调试快照不会发布为正式版本，也不会切换现有服务。</div><div class="row" style="margin-top:20px"><button class="btn primary" id="tab-debug">保存并开始调试</button></div></div>
      </div>`;
   bindNav();
+  renderSandboxSlots();
+  $('#sandbox-add-slot')?.addEventListener('click', () => {
+    if (sandboxSlotIds.length >= 4) return toast('最多 4 个沙箱槽位');
+    sandboxSlotIds.push('');
+    renderSandboxSlots();
+  });
   view.querySelector('.pagehead').classList.add('agent-editor-head');
   const tabMap = {basic:['sec-basic'], runtime:['sec-mode','sec-model','sec-loop'], capabilities:['sec-cap'], versions:['sec-versions'], services:['sec-services'], debug:['sec-debug']};
   const tabEls = $$('#agent-tabs [data-tab]');
@@ -759,6 +808,9 @@ async function renderAgent(id) {
   syncLoopMode();
   const payload = () => {
     const mcpTools = $$('.mcp-tool').filter(x => x.checked).map(x => x.value);
+    const sandboxPicked = $$('.sandbox-slot').map(x => x.value).filter(Boolean);
+    const sandboxTools = new Set(sandboxPicked.flatMap(
+      id => (sandboxOptionById.get(id) || {}).tools || []));
     return {
       mode: mode.value, runtime_kind: $('#runtime').value,
       system_prompt: $('#system')?.value || '', source: $('#source')?.value || '',
@@ -776,11 +828,9 @@ async function renderAgent(id) {
           });
           return Object.entries(groups).map(([server_id, tools]) => mcpBindingForSave(server_id, tools, boundExternal, refreshMcpBinding));
         })(),
-        tool_version_ids: $$('.sandbox-binding').filter(x => x.checked).map(x => x.value),
-        tools: (() => {
-          const kinds = new Set($$('.sandbox-binding').filter(x => x.checked).map(x => x.dataset.kind));
-          return {code: kinds.has('code'), browser: kinds.has('browser')};
-        })(),
+        tool_version_ids: sandboxPicked,
+        tools: {code: sandboxTools.has('code_run'),
+                browser: sandboxTools.has('browser_open')},
         approval: {tools: {code: $('#appr-code').checked,
                            browser: $('#appr-browser').checked,
                            mcp_external: $('#appr-mcp').checked}},
@@ -1651,12 +1701,16 @@ async function renderSandboxServices() {
 async function renderSandboxService(id) {
   setCrumb('沙箱服务');
   const svc = await get('/api/sandbox-services/' + id);
-  view.innerHTML = pageHead(svc.name, '沙箱服务的不可变版本与暴露工具；Agent 绑定在下一步接入。',
+  view.innerHTML = pageHead(svc.name, '沙箱服务的不可变版本与暴露工具；发布后可被 Agent 能力绑定选择。',
     `<button class="btn" id="sandbox-back">返回列表</button><button class="btn" id="sandbox-version">新增版本</button>`) +
     `<div class="stats"><div class="stat"><span>模板</span><b class="small" style="font-size:13px">${esc(sandboxTemplateLabel(svc.template))}</b><small>创建输入</small></div><div class="stat"><span>版本</span><b>${svc.versions.length}</b><small>不可变</small></div><div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(svc.state)}</b><small>服务生命周期</small></div><div class="stat"><span>执行接入</span><b class="small" style="font-size:13px">${svc.versions[0]?.execution_enabled ? '待绑定' : '仅定义'}</b><small>下一步</small></div></div>
-     <div class="card"><h2>版本</h2>${svc.versions.length ? `<table class="table"><thead><tr><th>版本</th><th>镜像</th><th>工具</th><th>执行</th><th>状态</th><th>创建</th></tr></thead><tbody>${svc.versions.map(v => `<tr><td>v${v.seq}</td><td class="mono">${esc((v.image || '-').slice(0,80))}</td><td>${(v.tools || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ') || '-'}</td><td>${v.execution_enabled ? '可执行（待绑定）' : '仅定义'}</td><td>${statusBadge(v.state)}</td><td>${new Date(v.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('还没有版本。')}</div>
+     <div class="card"><h2>版本</h2>${svc.versions.length ? `<table class="table"><thead><tr><th>版本</th><th>镜像</th><th>工具</th><th>执行</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody>${svc.versions.map(v => `<tr><td>v${v.seq}</td><td class="mono">${esc((v.image || '-').slice(0,80))}</td><td>${(v.tools || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ') || '-'}</td><td>${v.execution_enabled ? '可执行' : '仅定义'}</td><td>${statusBadge(v.state)}</td><td>${new Date(v.created_at).toLocaleString()}</td><td>${v.state === 'DRAFT' ? `<button class="btn small primary" data-sandbox-publish="${esc(v.id)}">发布</button>` : ''}</td></tr>`).join('')}</tbody></table>` : empty('还没有版本。')}</div>
      <div class="card" style="margin-top:16px"><h2>生命周期</h2><div class="row"><button class="btn ${svc.state === 'ACTIVE' ? 'danger' : 'primary'}" id="sandbox-lifecycle">${svc.state === 'ACTIVE' ? '下线' : '恢复'}</button></div><div class="small muted" style="margin-top:8px">下线阻止新版本/绑定；已有运行资源另行排空。</div></div>`;
   $('#sandbox-back').onclick = () => nav('sandbox-services');
+  $$('[data-sandbox-publish]').forEach(b => b.onclick = async () => {
+    try { await post(`/api/sandbox-services/${id}/versions/${b.dataset.sandboxPublish}/publish`, {}); toast('版本已发布，可被 Agent 选择'); await renderSandboxService(id); }
+    catch (e) { toast(e.message); }
+  });
   $('#sandbox-version').onclick = async () => {
     try { await post('/api/sandbox-services/' + id + '/versions', {}); toast('已新增不可变版本'); await renderSandboxService(id); }
     catch (e) { toast(e.message); }

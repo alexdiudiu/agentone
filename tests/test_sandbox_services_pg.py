@@ -48,6 +48,11 @@ class SandboxServiceTests(unittest.TestCase):
         self.assertEqual(code["versions"][0]["tools"], ["code_run"])
         self.assertTrue(code["versions"][0]["execution_enabled"])
         self.assertIn("code-tool", code["versions"][0]["image"])
+        self.assertEqual(code["versions"][0]["state"], "DRAFT")
+        self.assertIsNone(code["versions"][0]["tool_version_id"])
+        code = self.services.publish(
+            self.owner, code["id"], code["versions"][0]["id"])
+        self.assertEqual(code["versions"][0]["state"], "ACTIVE")
         tv_id = code["versions"][0]["tool_version_id"]
         self.assertTrue(tv_id)
         normalized = self.caps.normalize(self.owner, {
@@ -56,6 +61,14 @@ class SandboxServiceTests(unittest.TestCase):
         self.assertIn(tv_id, normalized["tool_version_ids"])
         self.assertNotIn("builtin-code-v1", normalized["tool_version_ids"])
         self.assertTrue(normalized["tools"]["code"])
+
+        second = self.services.create(self.owner, "code-svc-2", "code")
+        second = self.services.publish(
+            self.owner, second["id"], second["versions"][0]["id"])
+        second_tv = second["versions"][0]["tool_version_id"]
+        with self.assertRaises(Exception):
+            self.caps.normalize(self.owner, {
+                "tool_version_ids": [tv_id, second_tv]})
 
         browser = self.services.create(self.owner, "browser-svc", "browser")
         self.assertEqual(browser["versions"][0]["tools"], ["browser_open"])
@@ -75,8 +88,9 @@ class SandboxServiceTests(unittest.TestCase):
 
         listed = {item["name"]: item for item in
                   self.services.list(self.owner)}
-        self.assertEqual(set(listed), {"code-svc", "browser-svc",
-                                       "aio-svc", "custom-svc"})
+        self.assertEqual(set(listed), {"code-svc", "code-svc-2",
+                                       "browser-svc", "aio-svc",
+                                       "custom-svc"})
         self.assertEqual(listed["code-svc"]["latest_seq"], 1)
 
         again = self.services.create_version(self.owner, code["id"])

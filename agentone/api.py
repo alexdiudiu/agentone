@@ -3412,6 +3412,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(201, result)
             except LifecycleError as exc:
                 return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/sandbox-services/([A-Za-z0-9_.:-]+)/versions/([A-Za-z0-9_.:-]+)/publish$", self.path)
+        if match:
+            from .sandbox_services import SandboxServiceStore
+            try:
+                result = SandboxServiceStore(self.ledger).publish(
+                    user["id"], match.group(1), match.group(2))
+                self.product.audit(user["id"], user["username"],
+                                   "sandbox_service.publish",
+                                   "sandbox-service:" + match.group(1),
+                                   {"version": match.group(2)})
+                return self._send(200, result)
+            except LifecycleError as exc:
+                return self._send(409, {"error": str(exc)})
         match = re.match(r"^/api/sandbox-services/([A-Za-z0-9_.:-]+)/versions$", self.path)
         if match:
             from .sandbox_services import SandboxServiceStore

@@ -171,9 +171,9 @@ class SandboxServiceStore:
             con.run("""INSERT INTO sandbox_service_versions(
                            id,service_id,seq,runtime_kind,template_version_id,
                            image,image_digest,tools,resource_profile,
-                           network_policy,execution_enabled,checksum)
+                           network_policy,execution_enabled,checksum,state)
                        VALUES(:i,:s,1,:rk,:tv,:img,:dg,(:tools)::jsonb,
-                              (:rp)::jsonb,(:np)::jsonb,:ee,:c)""",
+                              (:rp)::jsonb,(:np)::jsonb,:ee,:c,'DRAFT')""",
                     i=vid, s=sid, rk=payload['runtime_kind'],
                     tv=payload['template_version_id'], img=payload['image'],
                     dg=payload['image_digest'],
@@ -181,8 +181,6 @@ class SandboxServiceStore:
                     rp=json.dumps(payload['resource_profile']),
                     np=json.dumps(payload['network_policy']),
                     ee=payload['execution_enabled'], c=checksum)
-            _bind_tool(con, owner, sid, name, vid, 1, template, payload,
-                       checksum)
         return self.get(owner, sid)
 
     def list(self, owner):
@@ -241,9 +239,9 @@ class SandboxServiceStore:
             con.run("""INSERT INTO sandbox_service_versions(
                            id,service_id,seq,runtime_kind,template_version_id,
                            image,image_digest,tools,resource_profile,
-                           network_policy,execution_enabled,checksum)
+                           network_policy,execution_enabled,checksum,state)
                        VALUES(:i,:s,:seq,:rk,:tv,:img,:dg,(:tools)::jsonb,
-                              (:rp)::jsonb,(:np)::jsonb,:ee,:c)""",
+                              (:rp)::jsonb,(:np)::jsonb,:ee,:c,'DRAFT')""",
                     i=vid, s=service_id, seq=seq, rk=payload['runtime_kind'],
                     tv=payload['template_version_id'], img=payload['image'],
                     dg=payload['image_digest'],
@@ -251,8 +249,6 @@ class SandboxServiceStore:
                     rp=json.dumps(payload['resource_profile']),
                     np=json.dumps(payload['network_policy']),
                     ee=payload['execution_enabled'], c=checksum)
-            _bind_tool(con, owner, service_id, service_name, vid, seq,
-                       template, payload, checksum)
         return self.get(owner, service_id)
 
     def backfill(self, con=None):
@@ -269,7 +265,7 @@ class SandboxServiceStore:
                           v.network_policy,v.template_version_id,v.checksum
                      FROM sandbox_service_versions v
                      JOIN sandbox_services s ON s.id=v.service_id
-                    WHERE v.execution_enabled=TRUE AND v.tool_version_id IS NULL""")
+                    WHERE v.execution_enabled=TRUE AND v.state='ACTIVE' AND v.tool_version_id IS NULL""")
             for r in rows:
                 payload = {
                     'execution_enabled': True, 'image': r[6],
@@ -287,7 +283,8 @@ class SandboxServiceStore:
         for service in self.list(owner):
             detail = self.get(owner, service['id'])
             versions = [v for v in detail['versions']
-                        if v['execution_enabled'] and v['tool_version_id']]
+                        if v['state'] == 'ACTIVE' and v['execution_enabled']
+                        and v['tool_version_id']]
             if versions:
                 result.append({'id': service['id'], 'name': service['name'],
                                'template': service['template'],
@@ -304,6 +301,38 @@ class SandboxServiceStore:
         if not rows:
             raise LifecycleError('沙箱服务版本不存在')
         return _version(rows[0])
+
+    def publish(self, owner, service_id, version_id):
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            rows = con.run(
+                """SELECT v.id,v.seq,v.runtime_kind,v.template_version_id,
+                          v.image,v.image_digest,v.tools,v.resource_profile,
+                          v.network_policy,v.execution_enabled,v.checksum,
+                          v.state,s.name,s.template,s.state
+                     FROM sandbox_service_versions v
+                     JOIN sandbox_services s ON s.id=v.service_id
+                    WHERE v.id=:v AND v.service_id=:sid AND s.owner_id=:o
+                    FOR UPDATE OF v,s""",
+                v=version_id, sid=service_id, o=owner)
+            if not rows:
+                raise LifecycleError('沙箱服务版本不存在')
+            r = rows[0]
+            if r[14] != 'ACTIVE':
+                raise LifecycleError('沙箱服务未启用')
+            if r[11] == 'ACTIVE':
+                return self.get(owner, service_id)
+            if r[11] != 'DRAFT':
+                raise LifecycleError('只有草稿版本可以发布')
+            payload = {'execution_enabled': bool(r[9]), 'image': r[4],
+                       'template_version_id': r[3],
+                       'resource_profile': r[7] or {},
+                       'network_policy': r[8] or {}}
+            con.run("""UPDATE sandbox_service_versions SET state='ACTIVE'
+                        WHERE id=:v""", v=version_id)
+            _bind_tool(con, owner, service_id, r[12], version_id, r[1],
+                       r[13], payload, r[10])
+        return self.get(owner, service_id)
 
     def transition(self, owner, service_id, action, expected_state=None):
         action = str(action or '')
