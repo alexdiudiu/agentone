@@ -20,6 +20,7 @@ log = logging.getLogger("agentone.memory_engine")
 
 EXTRACTOR = "mem0:2.1.0"
 SCOPE_FIELDS = ("owner_id", "application_id", "end_user_id", "agent_id",
+                "memory_instance_id", "deployment_id", "project_id",
                 "session_id", "scope")
 
 
@@ -39,6 +40,8 @@ def _scope_from(scope, payload):
         "end_user_id": scope.get("end_user_id", payload.get("end_user_id")),
         "agent_id": scope.get("agent_id") or payload.get("agent_id") or "",
         "memory_instance_id": scope.get("memory_instance_id"),
+        "deployment_id": scope.get("deployment_id") or payload.get("deployment_id"),
+        "project_id": scope.get("project_id") or payload.get("project_id"),
         "source_turn_id": scope.get("source_turn_id"),
         "session_id": scope.get("session_id", payload.get("session_id") or payload.get("run_id")),
         "scope": scope.get("scope") or payload.get("scope") or (
@@ -70,6 +73,10 @@ def _row_matches(row, scope):
     if (row.get("end_user_id") or None) != (scope.get("end_user_id") or None):
         return False
     if (row.get("session_id") or None) != (scope.get("session_id") or None):
+        return False
+    if (row.get("deployment_id") or None) != (scope.get("deployment_id") or None):
+        return False
+    if (row.get("project_id") or None) != (scope.get("project_id") or None):
         return False
     return row.get("scope") == scope["scope"]
 
@@ -235,6 +242,8 @@ class PgFactStore:
             "session_id": row.get("session_id"),
             "agent_id": row.get("agent_id"),
             "memory_instance_id": row.get("memory_instance_id"),
+            "deployment_id": row.get("deployment_id"),
+            "project_id": row.get("project_id"),
             "application_id": row.get("application_id"),
             "end_user_id": row.get("end_user_id"),
             "scope": row.get("scope"),
@@ -245,7 +254,8 @@ class PgFactStore:
     def _load_row(self, con, fact_id):
         rows = con.run(
             """SELECT id,owner_id,application_id,end_user_id,agent_id,session_id,
-                      scope,text,state,content_sha256,revision,supersedes,memory_instance_id
+                      scope,text,state,content_sha256,revision,supersedes,memory_instance_id,
+                      deployment_id,project_id
                  FROM memory_facts WHERE id=:i""", i=fact_id)
         if not rows:
             return None
@@ -253,7 +263,9 @@ class PgFactStore:
         return {"id": r[0], "owner_id": r[1], "application_id": r[2],
                 "end_user_id": r[3], "agent_id": r[4], "session_id": r[5],
                 "scope": r[6], "text": r[7], "state": r[8], "sha256": r[9],
-                "revision": r[10], "supersedes": r[11], "memory_instance_id": r[12]}
+                "revision": r[10], "supersedes": r[11],
+                "memory_instance_id": r[12], "deployment_id": r[13],
+                "project_id": r[14]}
 
     def _insert_row(self, pid, payload, scope):
         text = str(payload.get("data") or "")
@@ -265,14 +277,17 @@ class PgFactStore:
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
                        scope,text,state,source_turn_id,extractor,engine_id,
-                       content_sha256,index_state,revision,memory_instance_id,expires_at)
+                       content_sha256,index_state,revision,memory_instance_id,
+                       deployment_id,project_id,expires_at)
                    VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:m,
+                          :d,:pj,
                           CASE WHEN :sc='session' THEN now()+interval '7 days' ELSE NULL END)
                    ON CONFLICT (id) DO NOTHING""",
                 i=pid, o=scope["owner_id"], a=scope["application_id"],
                 u=scope["end_user_id"], g=scope["agent_id"],
                 s=scope["session_id"], sc=scope["scope"], t=text,
                 src=scope.get("source_turn_id"), m=scope.get("memory_instance_id"),
+                d=scope.get("deployment_id"), pj=scope.get("project_id"),
                 x=payload.get("extractor") or EXTRACTOR, e=pid, h=sha)
         return sha
 
@@ -302,6 +317,8 @@ class PgFactStore:
                 "end_user_id": scope["end_user_id"],
                 "agent_id": scope["agent_id"],
                 "memory_instance_id": scope.get("memory_instance_id"),
+                "deployment_id": scope.get("deployment_id"),
+                "project_id": scope.get("project_id"),
                 "session_id": scope["session_id"], "scope": scope["scope"],
                 "state": "CANDIDATE", "revision": 1})
             # Locator-only payload: the fact text stays in PostgreSQL.
@@ -319,6 +336,8 @@ class PgFactStore:
             {"key": "owner_id", "match": {"value": scope["owner_id"]}},
             {"key": "memory_instance_id" if scope.get("memory_instance_id") else "agent_id",
              "match": {"value": scope.get("memory_instance_id") or scope["agent_id"]}},
+            *([{"key": field, "match": {"value": scope[field]}} for field in
+               ("deployment_id", "project_id") if scope.get(field)]),
             {"key": "scope", "match": {"value": scope["scope"]}},
             {"key": "state", "match": {"any": ["ACTIVE", "CANDIDATE"]}},
         ]
@@ -379,19 +398,25 @@ class PgFactStore:
                 """INSERT INTO memory_facts(
                        id,owner_id,application_id,end_user_id,agent_id,session_id,
                        scope,text,state,source_turn_id,extractor,engine_id,
-                       content_sha256,index_state,revision,supersedes,memory_instance_id,expires_at)
+                       content_sha256,index_state,revision,supersedes,memory_instance_id,
+                       deployment_id,project_id,expires_at)
                    VALUES(:i,:o,:a,:u,:g,:s,:sc,:t,'CANDIDATE',:src,:x,:e,:h,'INDEXED',1,:sup,:m,
+                          :d,:pj,
                           CASE WHEN :sc='session' THEN now()+interval '7 days' ELSE NULL END)""",
                 i=new_id, o=old["owner_id"], a=old["application_id"],
                 u=old["end_user_id"], g=old["agent_id"], s=old["session_id"],
                 sc=old["scope"], t=text, x=EXTRACTOR, e=new_id, h=sha,
-                sup=old["id"], src=scope.get("source_turn_id"), m=scope.get("memory_instance_id"))
+                sup=old["id"], src=scope.get("source_turn_id"),
+                m=scope.get("memory_instance_id"),
+                d=old.get("deployment_id"), pj=old.get("project_id"))
         vector = vector or ai.embed([text])[0]
         point = self._row_payload({
             "text": text, "sha256": sha, "owner_id": old["owner_id"],
             "application_id": old["application_id"],
             "end_user_id": old["end_user_id"], "agent_id": old["agent_id"],
             "memory_instance_id": old.get("memory_instance_id"),
+            "deployment_id": old.get("deployment_id"),
+            "project_id": old.get("project_id"),
             "session_id": old["session_id"], "scope": old["scope"],
             "state": "CANDIDATE", "revision": 1})
         point.pop("data", None)
@@ -409,6 +434,8 @@ class PgFactStore:
                 "end_user_id": payload.get("end_user_id"),
                 "agent_id": payload.get("agent_id"),
                 "memory_instance_id": payload.get("memory_instance_id"),
+                "deployment_id": payload.get("deployment_id"),
+                "project_id": payload.get("project_id"),
                 "session_id": payload.get("session_id"),
                 "scope": payload.get("scope"), "text": payload.get("data"),
                 "sha256": payload.get("hash"), "state": payload.get("state"),
@@ -438,7 +465,8 @@ class PgFactStore:
         if not scope.get("memory_instance_id"):
             clauses.append("agent_id=:g")
             params["g"] = scope["agent_id"]
-        for field in ("application_id", "end_user_id", "session_id", "memory_instance_id"):
+        for field in ("application_id", "end_user_id", "session_id", "memory_instance_id",
+                      "deployment_id", "project_id"):
             value = scope.get(field)
             if value is None:
                 clauses.append("%s IS NULL" % field)
@@ -507,15 +535,20 @@ def build_engine(ledger, scope=None, guard=None, llm=None):
 
 def extract(ledger, messages, owner, agent_id, session_id=None,
             application_id=None, end_user_id=None, scope="long_term",
-            guard=None, memory_instance_id=None, source_turn_id=None, llm=None):
+            guard=None, memory_instance_id=None, source_turn_id=None, llm=None,
+            deployment_id=None, project_id=None):
     """Run Mem0 extraction; new facts land as CANDIDATE in PostgreSQL."""
     scope_ctx = {"owner_id": owner, "agent_id": agent_id,
                  "session_id": session_id, "application_id": application_id,
                  "end_user_id": end_user_id, "scope": scope,
-                 "memory_instance_id": memory_instance_id, "source_turn_id": source_turn_id}
+                 "memory_instance_id": memory_instance_id,
+                 "deployment_id": deployment_id, "project_id": project_id,
+                 "source_turn_id": source_turn_id}
     engine = build_engine(ledger, scope=scope_ctx, guard=guard, llm=llm)
     metadata = {"application_id": application_id,
                 "end_user_id": end_user_id,
+                "deployment_id": deployment_id,
+                "project_id": project_id,
                 "scope": scope}
     return engine.add(
         messages, user_id=owner, agent_id=agent_id,

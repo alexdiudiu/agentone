@@ -1,5 +1,6 @@
 """Worker and reconciler for the Phase 1 platform."""
 import json
+import hashlib
 import logging
 import math
 import os
@@ -14,7 +15,7 @@ from provider.task_ledger import (
     SUCCEEDED, FAILED, CANCELLED,
 )
 
-from . import config, knowledge_index, memory_engine, memory_index, workload_token
+from . import config, knowledge_index, memory_engine, memory_index, workload_token, startup
 from .lease import LeaseLost
 from .product import ProductStore
 from . import admission_worker, auto_resume, container_pool, workspace_staging, warm_pool
@@ -94,7 +95,9 @@ class MemoryGatewayLLM:
     def generate_response(self, messages, response_format=None):
         token = workload_token.issue(
             config.WORKLOAD_KEY, self.job["tenant"], self.payload["agent_id"],
-            self.job["id"], ttl=90, resources=("memory_model",))
+            self.job["id"], ttl=90, resources=("memory_model",),
+            identity_id=self.payload.get("identity_id"),
+            service_id=self.payload.get("deployment_id"))
         claims = workload_token.verify(config.WORKLOAD_KEY, token)
         claims.update(worker=self.worker, fence=self.job["fence_token"])
         token = workload_token.sign(config.WORKLOAD_KEY, claims)
@@ -235,6 +238,8 @@ class Worker:
                 end_user_id=payload.get("end_user_id"),
                 scope=payload.get("scope") or "long_term", guard=guard,
                 source_turn_id=turn["id"], memory_instance_id=payload.get("memory_instance_id"),
+                deployment_id=payload.get("deployment_id"),
+                project_id=payload.get("project_id"),
                 llm=(MemoryGatewayLLM(job, payload, self.worker_id)
                      if payload.get("memory_instance_id") else None))
             return {"memories": result if isinstance(result, list) else result}
@@ -311,7 +316,9 @@ class Worker:
             resources=("objects", "files", "tools"),
             application_id=payload.get("application_id"),
             end_user_id=payload.get("end_user_id"),
-            fence=job.get("fence_token"))
+            fence=job.get("fence_token"),
+            identity_id=payload.get("identity_id"),
+            service_id=payload.get("deployment_id"))
         url = (config.DATA_API_URL_MICROVM
                if payload.get("runtime_kind") == "cube" else config.DATA_API_URL)
         return {"data_token": token, "data_prefix": prefix, "data_url": url}
@@ -433,6 +440,15 @@ class Worker:
             create_spec = dict(payload)
             create_spec["fence"] = fence
             create_spec["job_id"] = job_id
+            runtime_cfg = payload.get("runtime_config") or {}
+            create_spec["resources"] = runtime_cfg.get("resources") or {}
+            max_seconds = (runtime_cfg.get("lifecycle") or {}).get("max_seconds")
+            if max_seconds:
+                create_spec["max_seconds"] = int(max_seconds)
+            if runtime_cfg.get("network_mode") in ("vpc", "both"):
+                vpc_id = (runtime_cfg.get("network_config") or {}).get("vpc_id")
+                if vpc_id:
+                    create_spec["vpc_id"] = vpc_id
             create_spec.update(self._data_credentials(job, payload))
             command = payload.get("command", "")
             if payload.get("kind") == "agent_turn":
@@ -465,8 +481,15 @@ class Worker:
                                  and payload.get("kind") == "agent_turn"
                                  and container_pool.enabled())
             if container_profile:
+                # Pool profile comes from the job payload (set by enqueue_turn
+                # from the service revision's runtime_config.pool.profile), so
+                # register, queue attribution and claim all share one contract.
+                # Previously this hashed the (empty) resources object, which
+                # never matched the 'default' profile pods registered via the
+                # pool runner.
+                profile = payload.get("pool_profile") or "default"
                 assigned = container_pool.ContainerPool(self.ledger).assign(
-                    job_id, self.worker_id, fence)
+                    job_id, self.worker_id, fence, profile=profile)
                 if assigned:
                     ref = assigned["pod"]
                     pool_hit = True
@@ -1159,6 +1182,94 @@ def _maintain_derived_state(ledger):
         time.sleep(60)
 
 
+def _session_idle_loop(ledger):
+    from .product import ProductStore
+    product = ProductStore(ledger)
+    while True:
+        try:
+            closed = product.expire_idle_sessions()
+            if closed:
+                log.info("idle sessions reclaimed: %s", closed)
+        except Exception:
+            log.exception("session idle reclaim failed")
+        time.sleep(300)
+
+
+def _weighted_desired(budget, profiles, pending_by_profile, weights):
+    """Floor-weighted, conserving integer pool-target allocation.
+
+    A profile's share is its pending count weighted by its configured weight,
+    scaled so the floors sum to at most the total budget; the rounding
+    remainder is handed to the busiest profiles first so no target is ever
+    silently lost to floor rounding.  Setting weights lets an operator bias a
+    profile (the v64d 'weight' field now participates instead of being echoed).
+
+    Returns a dict profile -> desired (0..budget) that always sums to budget
+    when there is any pending work, or zeros for a fully idle pool.
+    """
+    active = [p for p in profiles if int(pending_by_profile.get(p, 0)) > 0]
+    base = {p: 0 for p in profiles}  # idle profiles get a zero target
+    if not active:
+        return base
+    weighted = {}
+    total_weight = 0
+    for p in active:
+        w = max(1, int(weights.get(p, 1)))
+        weighted[p] = w * int(pending_by_profile.get(p, 0))
+        total_weight += weighted[p]
+    used = 0
+    for p in active:
+        base[p] = (weighted[p] * budget) // total_weight
+        used += base[p]
+    remainder = budget - used
+    if remainder > 0:
+        order = sorted(
+            active,
+            key=lambda p: (
+                (weighted[p] * budget) % total_weight / total_weight, p),
+            reverse=True)
+        for i in range(remainder):
+            base[order[i % len(order)]] += 1
+    return base
+
+
+def _pool_sizer(ledger):
+    from . import container_pool
+
+    pool = container_pool.ContainerPool(ledger)
+    while True:
+        try:
+            pending_by_profile = pool.profile_pending() or {"default": 0}
+            targets = pool.targets()
+            profiles = set(pending_by_profile) | {p["profile"] for p in targets}
+            profiles.add("default")
+            weights = {p["profile"]: int(p["weight"]) for p in targets}
+            budget = pool.desired(int(sum(pending_by_profile.values())))
+            desired_by_profile = _weighted_desired(
+                budget, profiles, pending_by_profile, weights)
+            for profile in sorted(profiles):
+                pending = int(pending_by_profile.get(profile, 0))
+                pool.set_target(profile, desired_by_profile[profile],
+                                pool.ready_count(profile), pending,
+                                weight=weights.get(profile, 1))
+        except Exception:
+            log.exception("pool sizer failed")
+        time.sleep(30)
+
+
+def _memory_retention_loop(ledger):
+    from .capabilities import CapabilityStore
+    caps = CapabilityStore(ledger)
+    while True:
+        try:
+            expired = caps.expire_retained()
+            if expired.get("facts") or expired.get("items"):
+                log.info("memory retention expired %s", expired)
+        except Exception:
+            log.exception("memory retention pass failed")
+        time.sleep(3600)
+
+
 def reconcile_loop(ledger, adapter_factory=None):
     log.info("reconciler started")
     pool_manager = warm_pool.CubePoolManager(ledger, get_runtime)
@@ -1167,6 +1278,12 @@ def reconcile_loop(ledger, adapter_factory=None):
                      name="derived-state-maintenance", daemon=True).start()
     threading.Thread(target=auto_resume.loop, args=(ledger,),
                      name="auto-resume", daemon=True).start()
+    threading.Thread(target=_memory_retention_loop, args=(ledger,),
+                     name="memory-retention", daemon=True).start()
+    threading.Thread(target=_session_idle_loop, args=(ledger,),
+                     name="session-idle", daemon=True).start()
+    threading.Thread(target=_pool_sizer, args=(ledger,),
+                     name="pool-sizer", daemon=True).start()
     last_sweep = 0
     while True:
         try:
@@ -1196,12 +1313,16 @@ def main(argv=None):
     argv = argv or sys.argv
     role = argv[1] if len(argv) > 1 else os.environ.get("AGENTONE_ROLE", "worker")
     ledger = Ledger(config.DB_DSN)
-    ledger.init_schema()
-    # Product tables reference platform_users/platform_agents; create the
-    # identity tables first so a worker that starts before the API does not
-    # fail on a missing FK target.
-    PlatformStore(ledger).init()
-    ProductStore(ledger).init()
+
+    def init_database():
+        ledger.init_schema()
+        # Product tables reference platform_users/platform_agents; create the
+        # identity tables first so a worker that starts before the API does
+        # not fail on a missing FK target.
+        PlatformStore(ledger).init()
+        ProductStore(ledger).init()
+
+    startup.run_startup(ledger, [init_database])
     if role == "reconciler":
         reconcile_loop(ledger)
     else:

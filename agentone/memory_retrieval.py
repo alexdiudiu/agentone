@@ -45,7 +45,8 @@ def scope_sql(ctx):
     clauses = ["owner_id=:owner", "state='ACTIVE'", "scope=:scope"]
     params = {"owner": ctx["owner_id"],
               "scope": "session" if ctx.get("session_id") else "long_term"}
-    for field in ("application_id", "end_user_id", "session_id", "memory_instance_id"):
+    for field in ("application_id", "end_user_id", "session_id", "memory_instance_id",
+                  "deployment_id", "project_id"):
         clauses.append(field + " IS NOT DISTINCT FROM CAST(:" + field + " AS TEXT)")
         params[field] = ctx.get(field)
     if not ctx.get("memory_instance_id"):
@@ -104,7 +105,8 @@ def retrieve(ledger, ctx, query, limit=6):
                 {"key": "scope", "match": {"value": params["scope"]}}]
         identity = "memory_instance_id" if ctx.get("memory_instance_id") else "agent_id"
         must.append({"key": identity, "match": {"value": ctx[identity]}})
-        for field in ("application_id", "end_user_id", "session_id"):
+        for field in ("application_id", "end_user_id", "session_id",
+                      "deployment_id", "project_id"):
             if ctx.get(field) is not None:
                 must.append({"key": field, "match": {"value": ctx[field]}})
         try:

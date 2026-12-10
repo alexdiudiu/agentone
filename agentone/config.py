@@ -20,6 +20,17 @@ def _seconds(name, default):
         return default
 
 
+def _price(name, default):
+    """USD per 1M tokens for the cost-estimate view; 0 = 未配置单价."""
+    try:
+        value = float(os.environ.get(name, default))
+        if math.isfinite(value) and value >= 0:
+            return value
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
 CLAIM_IDLE_SECONDS = _seconds("AGENTONE_CLAIM_IDLE_SECONDS", 0.2)
 CONTAINER_POLL_SECONDS = _seconds("AGENTONE_CONTAINER_POLL_SECONDS", 0.5)
 
@@ -218,3 +229,8 @@ TOOL_CONSUMER_ENABLED = os.environ.get(
 # v60 compatibility switches; capacity configuration does not drive a pool yet.
 SANDBOX_TEMPLATES = os.environ.get('AGENTONE_SANDBOX_TEMPLATES', '').lower() in ('1','true','yes','on')
 MCP_TOOL_PROJECTION = os.environ.get('AGENTONE_MCP_TOOL_PROJECTION', '').lower() in ('1','true','yes','on')
+
+# v64d: estimated cost view. Unit prices are USD per 1M tokens; 0 disables the
+# estimate (billing/账单 remains out of scope and is deliberately not billed).
+MODEL_PRICE_INPUT_1M = _price("AGENTONE_MODEL_PRICE_INPUT_1M", 0.0)
+MODEL_PRICE_OUTPUT_1M = _price("AGENTONE_MODEL_PRICE_OUTPUT_1M", 0.0)

@@ -26,14 +26,24 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
     version = product.get_version(owner, session["version_id"])
     if not version:
         raise ProductError("session version missing")
+    # A session pins the service revision it was created against.  Use that
+    # revision's runtime configuration as the single source of truth for the
+    # effective runtime kind / image / network etc., so a publish or edit
+    # after session creation never changes how the old session is scheduled.
+    # (Previously this read the deployment's *current* generation config and
+    # the raw agent-version runtime kind, which drifted after release.)
+    runtime_cfg = _session_runtime_config(product, session)
+    effective_kind = runtime_cfg.get("runtime_kind") or version["runtime_kind"] or "container"
     byo_image = version.get("mode") == "byo_image"
     payload = {
         "kind": "byo_image_turn" if byo_image else "agent_turn",
         "agent_id": agent["id"],
         "session_id": session["id"],
+        "deployment_id": session.get("deployment_id"),
+        "identity_id": session.get("identity_id"),
         "turn_id": turn_id,
         "version_id": version["id"],
-        "runtime_kind": version["runtime_kind"],
+        "runtime_kind": effective_kind,
         "application_id": session.get("application_id"),
         "end_user_id": session.get("end_user_id"),
         "data_prefix": session_prefix(
@@ -42,13 +52,23 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
     }
     if request_id:
         payload["request_id"] = request_id
-    payload["deadline_at"] = int(time.time()) + config.TASK_TIMEOUT_SECONDS
+    payload["runtime_config"] = runtime_cfg
+    pool_profile = (runtime_cfg.get("pool") or {}).get("profile", "default")
+    if pool_profile and isinstance(pool_profile, str):
+        payload["pool_profile"] = pool_profile[:64]
+    if runtime_cfg.get("session_affinity") and session.get("id"):
+        payload["affinity_session"] = session["id"]
+    max_seconds = ((runtime_cfg.get("lifecycle") or {}).get("max_seconds"))
+    budget = int(max_seconds) if max_seconds else config.TASK_TIMEOUT_SECONDS
+    payload["deadline_at"] = int(time.time()) + min(config.TASK_TIMEOUT_SECONDS, budget)
     if version["mode"] == "configured":
         timeout = normalize_loop(
             (version.get("capabilities") or {}).get("loop")).get("timeout_seconds")
         if timeout is not None:
             payload["hard_deadline_at"] = int(
-                time.time()) + min(timeout, config.TASK_TIMEOUT_SECONDS)
+                time.time()) + min(timeout, config.TASK_TIMEOUT_SECONDS, budget)
+    elif max_seconds:
+        payload["hard_deadline_at"] = int(time.time()) + budget
 
     spec = agent.get("spec") or {}
     if isinstance(spec, str):
@@ -61,18 +81,27 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
     if byo_image:
         payload["image"] = version.get("image_ref")
         payload["image_digest"] = version.get("image_digest")
-    elif version["runtime_kind"] == "container":
+    elif effective_kind == "container":
         payload["image"] = config.AGENT_IMAGE
     else:
-        if version["runtime_kind"] == "cube" and spec.get("template"):
-            payload["template"] = spec["template"]
-        if version["runtime_kind"] == "vm" and spec.get("image"):
-            payload["image"] = spec["image"]
+        # For cube/vm the runtime image/template comes from the pinned
+        # service revision first, falling back to the agent spec.
+        if effective_kind == "cube":
+            template = runtime_cfg.get("template") or spec.get("template")
+            if template:
+                payload["template"] = template
+        if effective_kind == "vm":
+            image = runtime_cfg.get("image_ref") or spec.get("image")
+            if image:
+                payload["image"] = image
+            digest = runtime_cfg.get("image_digest") or version.get("image_digest")
+            if digest:
+                payload["image_digest"] = digest
     job_id = ledger.enqueue("agent_turn", payload,
                             idempotency_key=turn_id, tenant=owner)
     product.attach_turn_job(turn_id, job_id)
     product.create_execution({"id": turn_id}, job_id,
-                             version["runtime_kind"], version["id"])
+                             effective_kind, version["id"])
     product.record_usage(owner, "turn", 1, "turn",
                          agent_id=agent["id"], session_id=session["id"],
                          execution_id=job_id,
@@ -83,3 +112,25 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
                   application_id=session.get("application_id"),
                   end_user_id=session.get("end_user_id"))
     return job_id
+
+
+def _session_runtime_config(product, session):
+    """Runtime config of the session's pinned service revision.
+
+    Falls back to the deployment's current revision config for legacy
+    sessions (create_session before service_revision_id pinning), then to an
+    empty dict.  Never uses the deployment's *current* config when the
+    session has a pinned revision.
+    """
+    cfg = session.get("runtime_config")
+    if isinstance(cfg, dict) and cfg:
+        return cfg
+    deployment_id = session.get("deployment_id")
+    if deployment_id:
+        try:
+            cfg = product.deployment_runtime_config(deployment_id)
+        except Exception:
+            cfg = {}
+        if isinstance(cfg, dict) and cfg:
+            return cfg
+    return {}

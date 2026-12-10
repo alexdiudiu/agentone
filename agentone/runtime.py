@@ -150,6 +150,8 @@ class ContainerRuntime:
             labels["agentone.io/vpc"] = str(spec["vpc_id"])
             annotations["k8s.v1.cni.cncf.io/networks"] = (
                 "%s/vpc-%s" % (self.namespace, spec["vpc_id"]))
+        if spec.get("affinity_session"):
+            labels["agentone.io/affinity"] = str(spec["affinity_session"])
         if spec.get("agent_id"):
             labels["agentone.io/agent"] = str(spec["agent_id"])
         is_code_tool = spec.get("tool_kind") == "code"
@@ -205,7 +207,8 @@ class ContainerRuntime:
                 active_deadline_seconds=(
                     (config.BROWSER_TOOL_TIMEOUT_SECONDS + 60
                      if is_browser_tool else config.CODE_TOOL_TIMEOUT_SECONDS + 60)
-                    if is_sandbox_tool else config.TASK_TIMEOUT_SECONDS + 300),
+                    if is_sandbox_tool
+                    else int(spec.get("max_seconds") or config.TASK_TIMEOUT_SECONDS) + 60),
                 volumes=volumes,
                 containers=[
                     self._client.V1Container(
@@ -221,12 +224,18 @@ class ContainerRuntime:
                         ],
                         volume_mounts=mounts,
                         resources=self._client.V1ResourceRequirements(
-                            requests=({"cpu": "300m", "memory": "512Mi"}
-                                      if is_browser_tool
-                                      else {"cpu": "100m", "memory": "64Mi"}),
-                            limits=({"cpu": "1", "memory": "1Gi"}
-                                    if is_browser_tool
-                                    else {"cpu": "1", "memory": "512Mi"}),
+                            requests=(
+                                {"cpu": "300m", "memory": "512Mi"}
+                                if is_browser_tool
+                                else {
+                                    "cpu": (spec.get("resources") or {}).get("cpu") or "100m",
+                                    "memory": (spec.get("resources") or {}).get("memory") or "64Mi"}),
+                            limits=(
+                                {"cpu": "1", "memory": "1Gi"}
+                                if is_browser_tool
+                                else {
+                                    "cpu": (spec.get("resources") or {}).get("cpu") or "1",
+                                    "memory": (spec.get("resources") or {}).get("memory") or "512Mi"}),
                         ),
                         security_context=(
                             self._client.V1SecurityContext(

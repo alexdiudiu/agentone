@@ -259,7 +259,7 @@ async function route(showLoading = true, soft = false) {
   clearTimeout(sessionPoll);
   if (!soft) closeModal();
   const {route: r, param} = activeRoute();
-  setNav(r);
+  setNav(r === 'sessions' ? 'session-stores' : r);
   const before = view.innerHTML;
   // Hold on to the live nodes so a failed navigation can restore the page
   // with its event handlers, not just a copy of the markup.
@@ -269,10 +269,11 @@ async function route(showLoading = true, soft = false) {
     if (r === 'overview') await renderOverview();
     else if (r === 'agents' && param) await renderAgent(param);
     else if (r === 'agents') await renderAgents();
+    else if (r === 'services' && param === 'new') await renderCreateService();
     else if (r === 'services' && param) await renderService(param);
     else if (r === 'services') await renderServices();
     else if (r === 'sessions' && param) await renderSession(param);
-    else if (r === 'sessions') await renderSessions();
+    else if (r === 'sessions') await renderSessionStores();
     else if (r === 'session-stores' && param) await renderSessionStore(param);
     else if (r === 'session-stores') await renderSessionStores();
     else if (r === 'capabilities') await renderCapabilities();
@@ -286,10 +287,13 @@ async function route(showLoading = true, soft = false) {
     else if (r === 'tools') await renderTools();
     else if (r === 'sandbox-services' && param) await renderSandboxService(param);
     else if (r === 'sandbox-services') await renderSandboxServices();
+    else if (r === 'vpcs') await renderVpcs();
+    else if (r === 'projects' && param) await renderProject(param);
     else if (r === 'mcp' && param) await renderMcpServer(param);
     else if (r === 'mcp') await renderMcp();
     else if (r === 'apidocs') await renderApiDocs();
     else if (r === 'models') await renderModels();
+    else if (r === 'memory' && param) await renderMemoryInstance(param);
     else if (r === 'memory') await renderMemory();
     else if (r === 'app-experience' && param) await renderAppExperience(param);
     else if (r === 'apps' && param) await renderApp(param);
@@ -658,6 +662,16 @@ async function renderAgent(id) {
   };
   const approvalTools = (caps.approval || {}).tools || {};
   const memory = caps.memory || {};
+  const slots = caps.slot_policy || {};
+  const sandboxKinds = slots.sandbox_kinds || [];
+  const supports = {
+    mcp: (slots.mcp_max ?? 0) > 0 || (caps.mcp_external || []).length > 0,
+    sandbox: (slots.sandbox_max ?? 0) > 0 || (caps.tool_version_ids || []).length > 0,
+    knowledge: (slots.knowledge_max ?? 0) > 0 || (caps.knowledge_version_ids || []).length > 0,
+    skills: (slots.skill_max ?? 0) > 0 || (caps.skill_version_ids || []).length > 0,
+    code: sandboxKinds.includes('code') || !!((caps.tools || {}).code),
+    browser: sandboxKinds.includes('browser') || !!((caps.tools || {}).browser)
+  };
   const mcp = caps.mcp || {};
   const loop = caps.loop || {};
   const skillIds = caps.skill_version_ids || [];
@@ -685,10 +699,20 @@ async function renderAgent(id) {
         </div>
         <div class="card" id="sec-cap"><h2>能力绑定</h2>
           <div class="cap"><div><b>Memory</b><span>会话与长期记忆；按应用/最终用户隔离</span></div><div class="row"><label class="chip"><input type="checkbox" id="mem-session" ${memory.session?'checked':''}> 会话</label><label class="chip"><input type="checkbox" id="mem-long" ${memory.long_term?'checked':''}> 长期</label><label class="chip"><input type="checkbox" id="mem-auto" ${memory.auto_extract?'checked':''}> 自动抽取候选</label><label>抽取范围 <select class="select" id="mem-scope"><option value="long_term" ${memory.scope !== 'session'?'selected':''}>长期</option><option value="session" ${memory.scope === 'session'?'selected':''}>会话</option></select></label></div></div>
-          <div class="cap"><div><b>Skills</b><span>选择已发布技能版本</span></div><select class="select" id="skill-ids" multiple size="4" style="max-width:260px">${options.skills.map(o => `<option value="${o.id}" ${skillIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
-          <div class="cap"><div><b>Knowledge</b><span>选择知识版本</span></div><select class="select" id="kn-ids" multiple size="4" style="max-width:260px">${options.knowledge.map(o => `<option value="${o.id}" ${knIds.includes(o.id)?'selected':''}>${esc(o.label)}</option>`).join('')}</select></div>
-          <div class="cap"><div><b>外部 MCP</b><span>按 MCP 槽位绑定；选择服务后勾选工具。目录变化可显式刷新。</span><span class="badge" id="mcp-binding-status">${boundExternal.length ? boundExternal.every(b=>b.catalog_sha256 && b.tool_version_ids?.length) ? '已固定' : '包含未固定的历史绑定' : '未绑定'}</span>${boundExternal.length ? '<button type="button" class="btn small" id="refresh-mcp-bindings">按当前目录刷新绑定</button>' : ''}</div><div id="mcp-slots"></div><div class="row" style="margin-top:6px"><button type="button" class="btn small" id="mcp-add-slot">添加 MCP 槽位</button></div></div>
-          <div class="cap"><div><b>沙箱执行能力</b><span>按槽位绑定；同一沙箱工具不能重复选择。</span></div><div id="sandbox-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="sandbox-add-slot">添加槽位</button></div><div class="small muted" style="margin-top:6px">${sandboxToolOptions.length > 2 ? '可选已发布的沙箱服务版本或内置工具。' : '尚未发布可执行的沙箱服务版本，当前可用内置 Code/Browser 工具。'}</div></div>
+          <div class="cap"><div><b>能力支持</b><span>智能体只声明是否支持；具体 MCP、沙箱、知识库、技能版本在创建服务时绑定。</span></div>
+            <div class="row" style="margin-bottom:10px">
+              <label class="chip"><input type="checkbox" id="sup-mcp" ${supports.mcp?'checked':''}> 支持 MCP</label>
+              <label class="chip"><input type="checkbox" id="sup-sandbox" ${supports.sandbox?'checked':''}> 支持沙箱工具</label>
+              <label class="chip"><input type="checkbox" id="sup-knowledge" ${supports.knowledge?'checked':''}> 知识库</label>
+              <label class="chip"><input type="checkbox" id="sup-skills" ${supports.skills?'checked':''}> 技能</label>
+            </div>
+            <div class="formgrid">
+              <div class="field"><label for="slot-sandbox-max">沙箱工具上限</label><input class="input" id="slot-sandbox-max" type="number" min="0" max="20" value="${esc(slots.sandbox_max ?? (supports.sandbox ? 4 : 0))}"></div>
+              <div class="field"><label for="slot-mcp-max">MCP 服务上限</label><input class="input" id="slot-mcp-max" type="number" min="0" max="10" value="${esc(slots.mcp_max ?? (supports.mcp ? 3 : 0))}"></div>
+              <div class="field"><label for="slot-knowledge-max">知识库版本上限</label><input class="input" id="slot-knowledge-max" type="number" min="0" max="50" value="${esc(slots.knowledge_max ?? (supports.knowledge ? 10 : 0))}"></div>
+              <div class="field"><label for="slot-skill-max">技能版本上限</label><input class="input" id="slot-skill-max" type="number" min="0" max="100" value="${esc(slots.skill_max ?? (supports.skills ? 20 : 0))}"></div>
+            </div>
+          </div>
           <div class="cap"><div><b>工具审批</b><span>调用前等待人工批准（会话页审批）</span></div><div class="row"><label class="chip"><input type="checkbox" id="appr-code" ${approvalTools.code?'checked':''}> 代码工具</label><label class="chip"><input type="checkbox" id="appr-browser" ${approvalTools.browser?'checked':''}> Browser</label><label class="chip"><input type="checkbox" id="appr-mcp" ${approvalTools.mcp_external?'checked':''}> 外部 MCP</label></div></div>
         </div>
         <div class="card" id="sec-model"><h2>模型与策略</h2><dl class="kv"><dt>模型连接</dt><dd>平台统一连接（只读）</dd><dt>网络策略</dt><dd>平台统一受控出口（只读）</dd><dt>数据范围</dt><dd>会话工作区；按 owner/应用/最终用户隔离</dd></dl><div class="notice" style="margin-top:10px">模型连接和网络策略是平台级配置，不是每个版本独立可编辑的字段。</div></div>
@@ -868,6 +892,23 @@ async function renderAgent(id) {
     ...(kind === 'subagents' ? {max_steps: Number(row.querySelector('.p-steps').value || 3)} : {}),
   })).filter(item => item.name);
   syncLoopMode();
+  const syncSupportToggles = () => {
+    const pairs = [['sup-sandbox', 'slot-sandbox-max', 4],
+                   ['sup-mcp', 'slot-mcp-max', 3],
+                   ['sup-knowledge', 'slot-knowledge-max', 10],
+                   ['sup-skills', 'slot-skill-max', 20]];
+    pairs.forEach(([checkId, inputId, fallback]) => {
+      const check = $('#' + checkId), input = $('#' + inputId);
+      if (!check || !input) return;
+      input.disabled = !check.checked;
+      if (!check.checked) input.value = 0;
+      else if (Number(input.value) === 0) input.value = fallback;
+    });
+  };
+  [ 'sup-sandbox', 'sup-mcp', 'sup-knowledge', 'sup-skills' ].forEach(id => {
+    const el = $('#' + id); if (el) el.onchange = syncSupportToggles;
+  });
+  syncSupportToggles();
   const payload = () => {
     const mcpTools = $$('.mcp-tool').filter(x => x.checked).map(x => x.value);
     const sandboxPicked = $$('.sandbox-slot').map(x => x.value).filter(Boolean);
@@ -882,17 +923,17 @@ async function renderAgent(id) {
       capabilities: {
         memory: {session: $('#mem-session').checked, long_term: $('#mem-long').checked,
                  auto_extract: $('#mem-auto').checked, scope: $('#mem-scope').value},
-        skill_version_ids: $$('#skill-ids option:checked').map(x => x.value),
-        knowledge_version_ids: $$('#kn-ids option:checked').map(x => x.value),
-        mcp: mcpTools.length ? {service: options.mcp.id || 'runtime-docs-v1', tools: mcpTools} : {},
-        mcp_external: mcpSlots
-          .filter(slot => slot.server_id && slot.tools.length)
-          .map(slot => mcpBindingForSave(slot.server_id, slot.tools,
-                                         boundExternal, refreshMcpBinding)),
-        tool_version_ids: sandboxOptionsPicked
-          .flatMap(o => o.toolIds || [o.id]),
-        tools: {code: sandboxTools.has('code_run'),
-                browser: sandboxTools.has('browser_open')},
+        skill_version_ids: [],
+        knowledge_version_ids: [],
+        mcp: {},
+        mcp_external: [],
+        tool_version_ids: [],
+        tools: {code: false, browser: false},
+        slot_policy: {
+          sandbox_max: $('#sup-sandbox').checked ? Number($('#slot-sandbox-max').value || 0) : 0,
+          mcp_max: $('#sup-mcp').checked ? Number($('#slot-mcp-max').value || 0) : 0,
+          knowledge_max: $('#sup-knowledge').checked ? Number($('#slot-knowledge-max').value || 0) : 0,
+          skill_max: $('#sup-skills').checked ? Number($('#slot-skill-max').value || 0) : 0},
         approval: {tools: {code: $('#appr-code').checked,
                            browser: $('#appr-browser').checked,
                            mcp_external: $('#appr-mcp').checked}},
@@ -921,38 +962,10 @@ async function renderAgent(id) {
     try { await post(`/api/agents/${id}/publications`, {version_id: b.dataset.publish}); toast('已发布'); nav('agents', id); }
     catch (e) { toast(e.message); }
   });
-  $$('[data-deploy]').forEach(b => b.onclick = async () => {
-    try {
-      const [models, instances] = await Promise.all([
-        get('/api/model-connections'), get('/api/memory-instances')
-      ]);
-      modal('部署服务', '<div class="field"><label for="service-name">服务名称</label>' +
-        '<input class="input" id="service-name" value="生产服务"></div>' +
-        '<div class="field"><label for="service-mode">服务模式</label><select class="select" id="service-mode">' +
-        '<option value="service">Agent as a Service（首期）</option>' +
-        '<option value="session" disabled>Agent as a Session（v62）</option>' +
-        '<option value="worker" disabled>Agent as a Worker（v63）</option></select>' +
-        '<div class="hint">模式创建后固定；切换模式需新建服务。</div></div>' +
-        serviceModelField(models.items || []) + memoryInstanceField(instances.items || []), '<button class="btn primary" id="deploy-service">部署</button>');
-      $('#deploy-service').onclick = async () => {
-        const name = $('#service-name').value.trim();
-        if (!name) return toast('请输入服务名称');
-        const button = $('#deploy-service');
-        button.disabled = true;
-        try {
-          const d = await post(`/api/agents/${id}/deployments`, {
-            publication_id: b.dataset.deploy, name,
-            service_mode: $('#service-mode')?.value || 'service',
-            model_connection_id: $('#service-model').value || null,
-            memory_instance_id: $('#service-memory').value || null
-          });
-          closeModal();
-          toast('服务已创建');
-          nav('services', d.id);
-        } catch (e) { toast(e.message); }
-        finally { button.disabled = false; }
-      };
-    } catch (e) { toast(e.message); }
+  $$('[data-deploy]').forEach(b => b.onclick = () => {
+    window.__serviceAgent = id;
+    window.__servicePublication = b.dataset.deploy;
+    nav('services', 'new');
   });
   $$('[data-service]').forEach(b => b.onclick = () => nav('services', b.dataset.service));
   $$('[data-session]').forEach(b => b.onclick = async () => {
@@ -971,18 +984,221 @@ async function renderAgent(id) {
   if ($('#tab-debug')) $('#tab-debug').onclick = doDebug;
 }
 
+async function renderVpcs() {
+  setCrumb('VPC 网络');
+  const data = await get('/api/vpcs').catch(() => ({items: []}));
+  const items = data.items || [];
+  view.innerHTML = pageHead('VPC 网络', '为服务提供 VPC 内网地址；VPC 由平台分配 VLAN 与网段，服务可在运行配置中选择。', '') +
+    `<div class="card" style="margin-bottom:16px"><h2>创建 VPC</h2><div class="formgrid">
+       <div class="field"><label for="vpc-name">名称</label><input class="input" id="vpc-name" placeholder="例如：prod-net"></div>
+     </div><div class="row" style="margin-top:10px"><button class="btn primary" id="vpc-create">创建 VPC</button><span class="small muted">创建后等待节点就绪；服务运行配置中可直接选择。</span></div></div>
+     <div class="card"><h2>VPC 列表</h2>${items.length ? `<table class="table"><thead><tr><th>名称</th><th>VLAN</th><th>网段</th><th>网关</th><th>就绪节点</th><th>状态</th><th>创建</th></tr></thead><tbody>${items.map(v => `<tr><td><b>${esc(v.name || v.id)}</b><div class="tiny muted mono">${esc(v.id)}</div></td><td>${v.vlan}</td><td class="mono">${esc(v.cidr)}</td><td class="mono">${esc(v.gateway)}</td><td>${v.ready_nodes ?? 0}</td><td>${statusBadge(v.state)}</td><td>${new Date(v.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('还没有 VPC。先创建一个，服务运行配置中即可选择。')}</div>`;
+  $('#vpc-create').onclick = async () => {
+    const name = $('#vpc-name').value.trim();
+    if (!name) return toast('请输入 VPC 名称');
+    const button = $('#vpc-create'); button.disabled = true;
+    try {
+      await post('/api/vpcs', {name});
+      toast('VPC 已创建');
+      await renderVpcs();
+    } catch (e) { toast(e.message); button.disabled = false; }
+  };
+}
+
+async function renderProject(id) {
+  setCrumb('项目');
+  const project = await get('/api/projects/' + id);
+  const filesResp = await get('/api/projects/' + id + '/files').catch(() => ({items: []}));
+  const projectFiles = filesResp.items || [];
+  view.innerHTML = pageHead(project.name, 'Session 模式项目：同一项目、同一最终用户的长期记忆共享；会话按项目分组。',
+    '<button class="btn" id="project-back">返回服务</button>') +
+    `<div class="stats">
+      <div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(project.state)}</b><small>${esc(project.service_mode)}</small></div>
+      <div class="stat"><span>会话</span><b>${(project.sessions || []).length}</b><small>按项目分组</small></div>
+      <div class="stat"><span>外部引用</span><b class="small" style="font-size:12px">${esc(project.external_ref || '-')}</b><small>${esc(project.deployment_name)}</small></div>
+    </div>
+    <div class="card"><h2>会话</h2>${(project.sessions || []).length ? `<table class="table"><thead><tr><th>会话</th><th>最终用户</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody>${project.sessions.map(s => `<tr><td><b>${esc(s.title || '会话 ' + String(s.id).slice(0, 6))}</b></td><td>${esc(s.end_user_id || '-')}</td><td>${statusBadge(s.state)}</td><td>${new Date(s.created_at).toLocaleString()}</td><td><button class="btn small" data-project-session="${esc(s.id)}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('该项目还没有会话。')}</div>
+    <div class="card"><h2>共享文件</h2><div class="small muted" style="margin-bottom:8px">项目级共享文件，作为只读上下文进入项目内每个会话的轮次。</div>
+      <div class="row" style="margin-bottom:10px"><input class="input" id="project-file-name" placeholder="文件名" style="max-width:240px"><input type="file" id="project-file-input"><button class="btn primary" id="project-file-upload">上传</button></div>
+      ${projectFiles.length ? `<table class="table"><thead><tr><th>文件</th><th>大小</th><th>更新</th></tr></thead><tbody>${projectFiles.map(f => `<tr><td class="mono">${esc(f.name)}${f.artifact ? ' <span class="tag">产物</span>' : ''}</td><td>${f.bytes}</td><td>${new Date(f.updated_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('还没有项目级共享文件。')}</div>
+    <div class="card"><h2>会话工作文件</h2><div class="small muted" style="margin-bottom:8px">各会话持久化的工作区文件；跨 Turn 保留，工具会话复用运行环境。</div>${(project.workspace || []).length ? `<table class="table"><thead><tr><th>会话</th><th>文件</th><th>大小</th></tr></thead><tbody>${project.workspace.map(w => w.files.length ? w.files.map((f, i) => `<tr><td>${i === 0 ? esc(w.title || String(w.session_id).slice(0, 8)) : ''}</td><td class="mono">${esc(f.name)}${f.artifact ? ' <span class="tag">产物</span>' : ''}</td><td>${f.bytes}</td></tr>`).join('') : '').filter(Boolean).join('')}</tbody></table>` : empty('项目会话还没有持久文件。')}</div>`;
+  $('#project-back').onclick = () => nav('services', project.deployment_id);
+  $$('[data-project-session]').forEach(b => b.onclick = () => nav('sessions', b.dataset.projectSession));
+  $('#project-file-upload').onclick = async () => {
+    const fileInput = $('#project-file-input');
+    const name = $('#project-file-name').value.trim() || (fileInput.files[0] ? fileInput.files[0].name : '');
+    if (!name || !fileInput.files.length) return toast('请选择文件和文件名');
+    if (fileInput.files[0].size > 8 * 1024 * 1024) return toast('文件超过 8MB');
+    const raw = await fileInput.files[0].arrayBuffer();
+    const b64 = btoa(String.fromCharCode(...new Uint8Array(raw)));
+    try {
+      await post(`/api/projects/${id}/files`, {name, content_b64: b64});
+      toast('已上传项目共享文件');
+      await renderProject(id);
+    } catch (e) { toast(e.message); }
+  };
+}
+
+async function renderCreateService() {
+  setCrumb('智能体服务');
+  const [opts, maps] = await Promise.all([loadRuntimeBindOptions(), loadAgentMaps()]);
+  const agents = (maps.agents || []).filter(a => (a.state || 'ACTIVE') === 'ACTIVE');
+  const modelOptions = opts.models.filter(m => m.state === 'ACTIVE' && m.model_kind !== 'embedding');
+  const images = opts.images || [];
+  view.innerHTML = pageHead('创建服务', '服务是部署单元：选择逻辑来源、运行载体、接入方式，再绑定模型、记忆与具体资源。',
+    '<button class="btn" id="svc-cancel">返回服务列表</button>') +
+    `<div class="card"><form id="service-create-form">
+      <div class="formgrid">
+        <div class="field"><label for="svc-source">逻辑来源</label><select class="select" id="svc-source"><option value="harness">已发布智能体（Harness）</option><option value="custom">自定义运行时镜像</option></select></div>
+        <div class="field"><label for="svc-name">服务名称</label><input class="input" id="svc-name" placeholder="例如：生产服务"></div>
+        <div class="field"><label for="svc-mode">服务模式</label><select class="select" id="svc-mode"><option value="service">Agent as a Service</option><option value="session">Agent as a Session</option><option value="worker">Agent as a Worker</option></select><div class="hint">模式创建后固定；切换需新建服务。</div></div>
+      </div>
+      <div id="svc-agent-fields"><div class="formgrid">
+        <div class="field"><label for="svc-agent">智能体</label><select class="select" id="svc-agent"><option value="">请选择智能体</option>${agents.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="svc-publication">已发布版本</label><select class="select" id="svc-publication" disabled><option value="">先选择智能体</option></select></div>
+      </div></div>
+      <div id="svc-custom-fields" class="hidden"><div class="formgrid">
+        <div class="field"><label for="svc-image">运行镜像</label><select class="select" id="svc-image"><option value="">请选择镜像版本</option>${images.map(v => `<option value="${esc(v.id)}">${esc(v.repository_name || v.namespace || '镜像')} · ${esc((v.digest || '').slice(0, 12))}</option>`).join('')}</select><div class="hint">只显示扫描通过、已批准且运行时可用的镜像。${opts.imageDeployEnabled ? '' : '目录镜像拉取通道尚未启用，当前仅 allowlist 镜像可用。'}</div></div>
+      </div></div>
+      <h3 style="margin-top:16px">运行载体</h3>
+      <div class="formgrid">
+        <div class="field"><label for="svc-runtime-kind">运行实例类型</label><select class="select" id="svc-runtime-kind"><option value="container">Container</option><option value="cube">microVM</option><option value="vm">VM</option></select></div>
+        <div class="field"><label>接入方式</label><div class="row"><label class="chip"><input type="checkbox" id="svc-proto-http" checked> HTTP</label><label class="chip"><input type="checkbox" id="svc-proto-mcp"> MCP</label><label class="chip"><input type="checkbox" id="svc-proto-a2a"> A2A</label><label class="chip"><input type="checkbox" id="svc-proto-agui"> AG-UI</label></div></div>
+        <div class="field"><label for="svc-network">网络</label><select class="select" id="svc-network"><option value="public">公网 / 平台入口</option><option value="vpc">VPC 内网</option><option value="both">公网 + VPC</option></select></div>
+        <div class="field hidden" id="svc-vpc-field"><label for="svc-vpc">VPC</label><select class="select" id="svc-vpc"><option value="">请选择 VPC</option>${(opts.vpcs || []).map(v => `<option value="${esc(v.id)}">${esc(v.name || v.id)} · ${esc(v.cidr || '')}</option>`).join('')}</select></div>
+        <div class="field"><label for="svc-idle">空闲超时（秒）</label><input class="input" id="svc-idle" type="number" min="60" max="604800" placeholder="平台默认"></div>
+        <div class="field"><label for="svc-max">最长运行（秒）</label><input class="input" id="svc-max" type="number" min="60" max="604800" placeholder="平台默认"></div>
+        <div class="field"><label for="svc-cpu">CPU</label><input class="input" id="svc-cpu" placeholder="例如 1"></div>
+        <div class="field"><label for="svc-mem">内存</label><input class="input" id="svc-mem" placeholder="例如 2Gi"></div>
+        <div class="field"><label>会话亲和</label><label class="checkline"><input type="checkbox" id="svc-affinity"> Session 模式下轮次复用预热池/工作区（best-effort）</label></div>
+      </div>
+      <div class="small muted" style="margin-top:6px">HTTP/MCP/A2A/AG-UI 为平台入口协议；生命周期与 CPU/内存对 Container 运行生效。</div>
+      <h3 style="margin-top:16px">资源绑定</h3>
+      <div class="formgrid">
+        ${serviceModelField(modelOptions, null, true)}
+        ${backupModelField(modelOptions)}
+        ${memoryInstanceField(opts.instances)}
+      </div>
+      <div id="svc-bindings">${capabilityOverrideFields(opts, {})}</div>
+      ${modelOptions.length ? '' : '<div class="notice warn">模型网关没有 ACTIVE 连接，无法创建服务；请先到“模型网关”创建并测试连接。</div>'}
+      <div class="row" style="margin-top:12px"><button type="button" class="btn primary" id="svc-create" ${modelOptions.length ? '' : 'disabled'}>创建服务</button><span class="small muted">接入方式与运行载体在服务创建时固定；变更生成新修订。</span></div>
+    </form></div>`;
+  $('#svc-cancel').onclick = () => nav('services');
+  $('#service-create-form').onsubmit = event => event.preventDefault();
+  bindOverrideToggle();
+  bindServiceBindingSlots(opts, {});
+  let publicationCaps = {};
+  const loadPublications = async agentId => {
+    const select = $('#svc-publication');
+    select.disabled = !agentId;
+    publicationCaps = {};
+    if (!agentId) { select.innerHTML = '<option value="">先选择智能体</option>'; return; }
+    const [pubsResp, versionsResp] = await Promise.all([
+      get('/api/agents/' + agentId + '/publications').catch(() => ({items: []})),
+      get('/api/agents/' + agentId + '/versions').catch(() => ({items: []}))
+    ]);
+    const versions = new Map((versionsResp.items || []).map(v => [v.id, v]));
+    const items = (pubsResp.items || []).filter(p => p.state === 'ONLINE');
+    for (const p of items) {
+      const version = versions.get(p.version_id);
+      publicationCaps[p.id] = version?.capabilities || {};
+    }
+    select.innerHTML = items.length
+      ? items.map(p => `<option value="${esc(p.id)}">v${p.version_seq || '?'} · 已发布</option>`).join('')
+      : '<option value="">该智能体还没有 ONLINE 发布版本</option>';
+    select.onchange = () => {
+      renderServiceBindings($('#svc-bindings'), opts,
+        publicationCaps[select.value] || {});
+    };
+    select.onchange();
+  };
+  $('#svc-source').onchange = () => {
+    const custom = $('#svc-source').value === 'custom';
+    $('#svc-agent-fields').classList.toggle('hidden', custom);
+    $('#svc-custom-fields').classList.toggle('hidden', !custom);
+    const kind = $('#svc-runtime-kind');
+    if (kind) { kind.value = custom ? 'container' : kind.value; kind.disabled = custom; }
+    if (custom) renderServiceBindings($('#svc-bindings'), opts, {});
+  };
+  $('#svc-network').onchange = () => {
+    $('#svc-vpc-field').classList.toggle('hidden', !['vpc','both'].includes($('#svc-network').value));
+  };
+  $('#svc-agent').onchange = () => loadPublications($('#svc-agent').value);
+  if (window.__serviceAgent) {
+    const pending = window.__serviceAgent;
+    window.__serviceAgent = null;
+    const pendingPublication = window.__servicePublication;
+    window.__servicePublication = null;
+    if ($('#svc-agent').querySelector(`option[value="${CSS.escape(pending)}"]`)) {
+      $('#svc-agent').value = pending;
+      await loadPublications(pending);
+      if (pendingPublication) $('#svc-publication').value = pendingPublication;
+    }
+  }
+  $('#svc-create').onclick = async () => {
+    const source = $('#svc-source').value;
+    const name = $('#svc-name').value.trim();
+    const model = $('#service-model').value;
+    if (!name) return toast('请输入服务名称');
+    if (!model) return toast('请选择模型网关连接');
+    if ($('#service-backup-model').value === model) return toast('备用模型不能与主模型相同');
+    if (['vpc','both'].includes($('#svc-network').value) && !$('#svc-vpc').value) return toast('请选择 VPC');
+    const runtime_config = {
+      runtime_kind: $('#svc-runtime-kind').value,
+      protocols: ['http','mcp','a2a','agui'].filter(p => $('#svc-proto-' + p)?.checked),
+      primary_protocol: $('#svc-proto-http')?.checked ? 'http' : (['mcp','a2a','agui'].find(p => $('#svc-proto-' + p)?.checked) || 'http'),
+      network_mode: $('#svc-network').value,
+      network_config: ['vpc','both'].includes($('#svc-network').value)
+        ? {vpc_id: $('#svc-vpc').value} : {},
+      session_affinity: $('#svc-affinity').checked,
+      lifecycle: {
+        idle_seconds: $('#svc-idle').value ? Number($('#svc-idle').value) : null,
+        max_seconds: $('#svc-max').value ? Number($('#svc-max').value) : null},
+      resources: {
+        ...($('#svc-cpu').value ? {cpu: $('#svc-cpu').value} : {}),
+        ...($('#svc-mem').value ? {memory: $('#svc-mem').value} : {})}
+    };
+    const body = {source, name, service_mode: $('#svc-mode').value,
+                  model_connection_id: model,
+                  backup_model_connection_id: $('#service-backup-model').value || null,
+                  memory_instance_id: $('#service-memory').value || null,
+                  memory_policy: memoryPolicyFromForm(),
+                  capability_bindings: capabilityBindingsFromForm(opts),
+                  runtime_config};
+    if (source === 'harness') {
+      const publication = $('#svc-publication').value;
+      if (!publication) return toast('请选择 ONLINE 发布版本');
+      body.agent_id = $('#svc-agent').value;
+      body.publication_id = publication;
+    } else {
+      const image = images.find(v => v.id === $('#svc-image').value);
+      if (!image) return toast('请选择运行镜像');
+      runtime_config.image_ref = registryHost() + '/' + image.namespace;
+      runtime_config.image_digest = image.digest;
+    }
+    const button = $('#svc-create'); button.disabled = true;
+    try {
+      const created = await post('/api/services', body);
+      toast('服务已创建');
+      nav('services', created.id);
+    } catch (e) { toast(e.message); }
+    finally { button.disabled = false; }
+  };
+}
+
 async function renderServices() {
   setCrumb('智能体服务');
   const [{agents, byId}, deployments, sessions] = await Promise.all([loadAgentMaps(), get('/api/deployments'), get('/api/sessions')]);
   const ds = (deployments.items || []).filter(d => d.state !== 'DELETED');
-  view.innerHTML = pageHead('智能体服务', '服务通过修订引用智能体版本，并提供稳定调用入口；运行实例按执行创建。', '<button class="btn" data-nav="agents">从智能体创建</button>') +
-    `<div class="card">${ds.length ? `<table class="table"><thead><tr><th>服务</th><th>智能体</th><th>模式</th><th>当前修订</th><th>状态</th><th>操作</th></tr></thead><tbody>${ds.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(byId[d.agent_id]?.name || '-')}</td><td>${esc(serviceModeLabel(d.service_mode))}</td><td>r${d.generation}</td><td>${statusBadge(d.state)}</td><td><div class="actions"><button class="btn small" data-service="${d.id}">详情</button>${lifecycleActions('deployments', d)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有服务。先从智能体发布版本并创建服务。')}</div>`;
+  view.innerHTML = pageHead('智能体服务', '服务通过修订引用智能体版本，并绑定模型、记忆与具体工具资源。', '<button class="btn primary" id="create-service">创建服务</button>') +
+    `<div class="card">${ds.length ? `<table class="table"><thead><tr><th>服务</th><th>智能体</th><th>模式</th><th>当前修订</th><th>状态</th><th>操作</th></tr></thead><tbody>${ds.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(byId[d.agent_id]?.name || '-')}</td><td>${esc(serviceModeLabel(d.service_mode))}</td><td>r${d.generation}</td><td>${statusBadge(d.state)}</td><td><div class="actions"><button class="btn small" data-service="${d.id}">详情</button>${lifecycleActions('deployments', d)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有服务。点击“创建服务”，可从已发布智能体创建，也可以独立创建。')}</div>`;
   $$('[data-service]').forEach(b => b.onclick = () => nav('services', b.dataset.service));
+  $('#create-service').onclick = () => nav('services', 'new');
   bindLifecycle(() => renderServices());
   bindNav();
 }
 
-function serviceModelField(models, selected = null) {
+function serviceModelField(models, selected = null, required = false) {
   const active = models.filter(model => model.state === 'ACTIVE' && model.model_kind !== 'embedding');
   const unavailable = selected && !active.some(model => model.id === selected);
   const options = active.map(model =>
@@ -990,28 +1206,293 @@ function serviceModelField(models, selected = null) {
   ).join('');
   return `<div class="field"><label for="service-model">推理模型</label>
     <select class="select" id="service-model">
-      <option value="">平台默认模型</option>
+      ${required ? '<option value="">请选择模型网关连接</option>' : '<option value="">平台默认模型（历史兼容）</option>'}
       ${unavailable ? '<option value="' + esc(selected) + '" selected>当前连接不可用</option>' : ''}
       ${options}
-    </select></div>`;
+    </select>${required && !active.length ? '<div class="hint">模型网关还没有 ACTIVE 连接，请先到“模型网关”创建。</div>' : ''}</div>`;
 }
 
-function memoryInstanceField(instances, selected = null) {
+function backupModelField(models, selected = null) {
+  const active = models.filter(model => model.state === 'ACTIVE' && model.model_kind !== 'embedding');
+  return `<div class="field"><label for="service-backup-model">备用模型</label>
+    <select class="select" id="service-backup-model"><option value="">无备用</option>
+      ${active.map(model => `<option value="${esc(model.id)}" ${model.id === selected ? 'selected' : ''}>${esc(model.name)} · ${esc(model.model)}</option>`).join('')}
+    </select><div class="hint">主模型调用失败时受控切换一次；流式调用不切换。</div></div>`;
+}
+
+function memoryInstanceField(instances, selected = null, policy = {}, preferDefault = true) {
+  const chosen = selected || (preferDefault ? ((instances.find(item => item.is_default) || {}).id || '') : '');
+  const available = instances.filter(item =>
+    item.deployment_id == null || item.deployment_id === '' || item.id === chosen);
   return `<div class="field"><label for="service-memory">Memory 实例</label>
     <select class="select" id="service-memory"><option value="">不绑定实例</option>
-    ${instances.map(instance => `<option value="${esc(instance.id)}" ${instance.id === selected ? 'selected' : ''}>${esc(instance.name)} · ${esc(instance.engine)}</option>`).join('')}
-    </select></div>`;
+    ${available.map(instance => `<option value="${esc(instance.id)}" ${instance.id === chosen ? 'selected' : ''}>${esc(instance.name)} · ${esc(instance.engine)}${instance.is_default ? ' · 默认' : ''}</option>`).join('')}
+    </select><div class="hint">一个实例只能绑定一个服务；已绑定的实例不会出现在其它服务的选择里。如需新实例，请先在“记忆”模块创建。</div></div>
+    <div class="field"><label for="service-memory-retention">保留天数覆盖</label>
+    <input class="input" id="service-memory-retention" type="number" min="0" max="3650" value="${policy.retention_days ?? ''}" placeholder="留空=实例默认"></div>`;
+}
+
+function memoryPolicyFromForm() {
+  const instance = $('#service-memory')?.value;
+  if (!instance) return null;
+  const raw = $('#service-memory-retention')?.value;
+  return {namespace: 'service',
+          retention_days: raw === '' || raw == null ? null : Number(raw)};
+}
+
+async function loadRuntimeBindOptions() {
+  const [models, instances, options, mcp, sandbox, images, vpcs] = await Promise.all([
+    get('/api/model-connections'), get('/api/memory-instances'),
+    capabilityOptions(), get('/api/mcp/catalog').catch(() => ({items: []})),
+    get('/api/sandbox-services/bindable').catch(() => ({items: []})),
+    get('/api/images/deployable').catch(() => ({items: [], deploy_enabled: false})),
+    get('/api/vpcs').catch(() => ({items: []}))
+  ]);
+  return {models: models.items || [], instances: instances.items || [],
+          options, mcp: mcp.items || [], sandbox: sandbox.items || [],
+          images: images.items || [], imageDeployEnabled: images.deploy_enabled === true,
+          vpcs: vpcs.items || []};
+}
+
+function sandboxChoices(opts) {
+  return [
+    {id: 'builtin-code-v1', label: '内置 Code 工具', tool_version_ids: ['builtin-code-v1'], tools: ['code_run']},
+    {id: 'builtin-browser-v1', label: '内置 Browser 工具', tool_version_ids: ['builtin-browser-v1'], tools: ['browser_open']},
+    ...(opts.sandbox || []).flatMap(service =>
+      (service.versions || []).filter(v => v.state === 'ACTIVE' && (v.tool_version_ids || []).length)
+        .map(v => ({id: v.id, label: `${service.name} · v${v.seq}`,
+                    tool_version_ids: v.tool_version_ids || [], tools: v.tools || []})))
+  ];
+}
+
+let serviceBindingSeed = {};
+
+function capabilityOverrideFields(opts, bindings = {}) {
+  return `<fieldset class="runtime-bindings"><legend>本服务绑定</legend>
+    <div class="small muted" style="margin-bottom:8px">这些是本次部署实际使用的资源；创建服务时默认带入智能体版本的绑定，之后由本服务独立维护。</div>
+    <div class="field"><label>沙箱工具</label><div id="svc-sandbox-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-sandbox-add">添加槽位</button></div><div class="hint">每个槽位选择一个沙箱服务版本或内置工具；同一工具不能重复。</div></div>
+    <div class="field"><label>MCP 服务与工具</label><div id="svc-mcp-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-mcp-add">添加 MCP 槽位</button></div><div class="hint">每个槽位选择一个 MCP 服务并勾选工具；最多 3 个服务。</div></div>
+    <div class="field"><label>知识库版本</label><div id="svc-knowledge-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-knowledge-add">添加槽位</button></div><div class="hint">每个槽位选择一个知识库版本；同一版本不能重复。</div></div>
+    <div class="field"><label>技能版本</label><div id="svc-skill-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-skill-add">添加槽位</button></div><div class="hint">每个槽位选择一个技能版本；同一版本不能重复。</div></div>
+  </fieldset>`;
+}
+
+function renderServiceBindings(target, opts, bindings = {}) {
+  target.innerHTML = capabilityOverrideFields(opts, bindings);
+  bindServiceBindingSlots(opts, bindings);
+}
+
+function bindServiceBindingSlots(opts, bindings = {}) {
+  serviceBindingSeed = bindings || {};
+  const choices = sandboxChoices(opts);
+  const toolIds = new Set(bindings.tool_version_ids || []);
+  let sandboxSlots = choices.filter(choice =>
+    choice.tool_version_ids.some(id => toolIds.has(id))).map(choice => choice.id);
+  if (!sandboxSlots.length) sandboxSlots = [''];
+  const seedMcp = bindings.mcp_external || [];
+  let mcpSlots = seedMcp.length
+    ? seedMcp.map(b => ({server_id: b.server_id, tools: [...(b.tools || [])]}))
+    : [{server_id: '', tools: []}];
+  const knowledgeChoices = opts.options.knowledge || [];
+  const skillChoices = opts.options.skills || [];
+  let knowledgeSlots = (bindings.knowledge_version_ids || [])
+    .filter(id => knowledgeChoices.some(item => item.id === id));
+  let skillSlots = (bindings.skill_version_ids || [])
+    .filter(id => skillChoices.some(item => item.id === id));
+  if (!knowledgeSlots.length) knowledgeSlots = [''];
+  if (!skillSlots.length) skillSlots = [''];
+
+  const renderSandbox = () => {
+    const host = $('#svc-sandbox-slots'); if (!host) return;
+    const used = index => {
+      const names = new Set();
+      sandboxSlots.forEach((id, i) => {
+        if (i === index || !id) return;
+        const choice = choices.find(c => c.id === id);
+        (choice?.tools || []).forEach(name => names.add(name));
+      });
+      return names;
+    };
+    host.innerHTML = sandboxSlots.map((id, index) => {
+      const blocked = used(index);
+      const current = choices.find(c => c.id === id);
+      const options = choices.filter(c => c.id === id ||
+        !(c.tools || []).some(name => blocked.has(name)));
+      return `<div class="row" style="gap:8px;align-items:center;margin-bottom:8px">
+        <select class="select svc-sandbox-slot" data-index="${index}" style="flex:1;max-width:520px">
+          <option value="">未启用</option>
+          ${id && !current ? `<option value="${esc(id)}" selected>已下线或不可用</option>` : ''}
+          ${options.map(c => `<option value="${esc(c.id)}" ${c.id === id ? 'selected' : ''}>${esc(c.label)} · ${esc((c.tools || []).join(','))}</option>`).join('')}
+        </select>
+        <button type="button" class="btn small" data-sandbox-remove="${index}" ${sandboxSlots.length === 1 ? 'disabled' : ''}>移除</button>
+      </div>`;
+    }).join('');
+    $$('.svc-sandbox-slot', host).forEach(select => select.onchange = () => {
+      sandboxSlots[Number(select.dataset.index)] = select.value;
+      renderSandbox();
+    });
+    $$('[data-sandbox-remove]', host).forEach(button => button.onclick = () => {
+      sandboxSlots.splice(Number(button.dataset.sandboxRemove), 1);
+      if (!sandboxSlots.length) sandboxSlots = [''];
+      renderSandbox();
+    });
+    const add = $('#svc-sandbox-add');
+    if (add) add.disabled = sandboxSlots.length >= 4;
+  };
+
+  const renderMcp = () => {
+    const host = $('#svc-mcp-slots'); if (!host) return;
+    const usedServers = index => new Set(mcpSlots
+      .filter((slot, i) => i !== index && slot.server_id)
+      .map(slot => slot.server_id));
+    host.innerHTML = mcpSlots.map((slot, index) => {
+      const blocked = usedServers(index);
+      const servers = (opts.mcp || []).filter(server =>
+        server.id === slot.server_id || !blocked.has(server.id));
+      const current = (opts.mcp || []).find(server => server.id === slot.server_id);
+      const tools = (current?.tools || []).map(tool =>
+        `<label class="chip"><input type="checkbox" class="svc-mcp-tool" data-index="${index}" value="${esc(tool.name)}" ${slot.tools.includes(tool.name) ? 'checked' : ''}> ${esc(tool.name)}</label>`).join('');
+      return `<div class="card svc-mcp-slot" data-index="${index}" style="margin-bottom:8px;padding:10px">
+        <div class="row" style="gap:8px;align-items:center">
+          <select class="select svc-mcp-server" data-index="${index}" style="flex:1;max-width:360px">
+            <option value="">选择 MCP 服务</option>
+            ${servers.map(server => `<option value="${esc(server.id)}" ${server.id === slot.server_id ? 'selected' : ''}>${esc(server.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn small" data-mcp-remove="${index}" ${mcpSlots.length === 1 ? 'disabled' : ''}>移除</button>
+        </div>
+        ${slot.server_id ? `<div class="row" style="margin-top:8px;gap:6px">${tools || '<span class="small muted">该服务没有可绑定工具</span>'}</div>` : ''}
+      </div>`;
+    }).join('');
+    $$('.svc-mcp-server', host).forEach(select => select.onchange = () => {
+      mcpSlots[Number(select.dataset.index)] = {server_id: select.value, tools: []};
+      renderMcp();
+    });
+    $$('.svc-mcp-tool', host).forEach(box => box.onchange = () => {
+      const slot = mcpSlots[Number(box.dataset.index)];
+      if (box.checked && !slot.tools.includes(box.value)) slot.tools.push(box.value);
+      if (!box.checked) slot.tools = slot.tools.filter(name => name !== box.value);
+    });
+    $$('[data-mcp-remove]', host).forEach(button => button.onclick = () => {
+      mcpSlots.splice(Number(button.dataset.mcpRemove), 1);
+      if (!mcpSlots.length) mcpSlots = [{server_id: '', tools: []}];
+      renderMcp();
+    });
+    const add = $('#svc-mcp-add');
+    if (add) add.disabled = mcpSlots.length >= 3 || mcpSlots.length >= (opts.mcp || []).length;
+  };
+
+  const renderVersionSlots = (hostId, slots, choices, addId, max) => {
+    const host = $('#' + hostId); if (!host) return;
+    const kind = hostId === 'svc-knowledge-slots' ? 'knowledge' : 'skill';
+    host.innerHTML = slots.map((id, index) => {
+      const used = new Set(slots.filter((_, i) => i !== index).filter(Boolean));
+      const options = choices.filter(item => item.id === id || !used.has(item.id));
+      return `<div class="row" style="gap:8px;align-items:center;margin-bottom:8px">
+        <select class="select svc-version-slot svc-${kind}-slot" data-index="${index}" data-kind="${kind}" style="flex:1;max-width:520px">
+          <option value="">未启用</option>
+          ${id && !choices.some(item => item.id === id) ? '<option value="" selected>已删除或不可用</option>' : ''}
+          ${options.map(item => `<option value="${esc(item.id)}" ${item.id === id ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
+        </select>
+        <button type="button" class="btn small" data-version-remove="${index}" data-kind="${kind}" ${slots.length === 1 ? 'disabled' : ''}>移除</button>
+      </div>`;
+    }).join('');
+    $$('.svc-' + kind + '-slot', host).forEach(select => select.onchange = () => {
+      const i = Number(select.dataset.index);
+      if (kind === 'knowledge') knowledgeSlots[i] = select.value;
+      else skillSlots[i] = select.value;
+      renderVersionSlots(hostId, kind === 'knowledge' ? knowledgeSlots : skillSlots, choices, addId, max);
+    });
+    $$('[data-version-remove]', host).forEach(button => button.onclick = () => {
+      if (button.dataset.kind !== kind) return;
+      const i = Number(button.dataset.versionRemove);
+      if (kind === 'knowledge') { knowledgeSlots.splice(i, 1); if (!knowledgeSlots.length) knowledgeSlots = ['']; }
+      else { skillSlots.splice(i, 1); if (!skillSlots.length) skillSlots = ['']; }
+      renderVersionSlots(hostId, kind === 'knowledge' ? knowledgeSlots : skillSlots, choices, addId, max);
+    });
+    const add = $('#' + addId);
+    const slotsNow = kind === 'knowledge' ? knowledgeSlots : skillSlots;
+    if (add) add.disabled = !choices.length || slotsNow.length >= Math.min(max, choices.length);
+  };
+
+  renderSandbox();
+  renderMcp();
+  renderVersionSlots('svc-knowledge-slots', knowledgeSlots, knowledgeChoices, 'svc-knowledge-add', 10);
+  renderVersionSlots('svc-skill-slots', skillSlots, skillChoices, 'svc-skill-add', 20);
+  $('#svc-sandbox-add')?.addEventListener('click', () => {
+    if (sandboxSlots.length >= 4) return toast('最多 4 个沙箱槽位');
+    sandboxSlots.push('');
+    renderSandbox();
+  });
+  $('#svc-mcp-add')?.addEventListener('click', () => {
+    if (mcpSlots.length >= 3) return toast('最多 3 个 MCP 槽位');
+    mcpSlots.push({server_id: '', tools: []});
+    renderMcp();
+  });
+  $('#svc-knowledge-add')?.addEventListener('click', () => {
+    if (knowledgeSlots.length >= 10) return toast('最多 10 个知识库槽位');
+    knowledgeSlots.push('');
+    renderVersionSlots('svc-knowledge-slots', knowledgeSlots, knowledgeChoices, 'svc-knowledge-add', 10);
+  });
+  $('#svc-skill-add')?.addEventListener('click', () => {
+    if (skillSlots.length >= 20) return toast('最多 20 个技能槽位');
+    skillSlots.push('');
+    renderVersionSlots('svc-skill-slots', skillSlots, skillChoices, 'svc-skill-add', 20);
+  });
+}
+
+function capabilityBindingsFromForm(opts) {
+  const choices = sandboxChoices(opts);
+  const sandboxIds = $$('#svc-sandbox-slots .svc-sandbox-slot').map(select => select.value).filter(Boolean);
+  const versions = choices.filter(choice => sandboxIds.includes(choice.id));
+  const toolIds = [...new Set(versions.flatMap(version => version.tool_version_ids || []))];
+  const tools = {code: false, browser: false};
+  versions.forEach(version => (version.tools || []).forEach(tool => {
+    if (tool === 'code_run') tools.code = true;
+    if (tool === 'browser_open') tools.browser = true;
+  }));
+  const mcp = [];
+  $$('#svc-mcp-slots .svc-mcp-slot').forEach((slotEl, index) => {
+    const serverId = $('.svc-mcp-server', slotEl)?.value;
+    if (!serverId) return;
+    const selected = $$('.svc-mcp-tool', slotEl).filter(box => box.checked).map(box => box.value);
+    if (!selected.length) return;
+    const seed = (serviceBindingSeed.mcp_external || []).find(item => item.server_id === serverId) || {};
+    const binding = {server_id: serverId, tools: selected};
+    if (seed.catalog_sha256) binding.catalog_sha256 = seed.catalog_sha256;
+    if (seed.tool_version_ids) binding.tool_version_ids = seed.tool_version_ids;
+    mcp.push(binding);
+  });
+  return {
+    mcp_external: mcp,
+    tool_version_ids: toolIds,
+    tools,
+    knowledge_version_ids: [...new Set($$('#svc-knowledge-slots .svc-knowledge-slot')
+      .map(select => select.value).filter(Boolean))],
+    skill_version_ids: [...new Set($$('#svc-skill-slots .svc-skill-slot')
+      .map(select => select.value).filter(Boolean))]
+  };
+}
+
+function bindOverrideToggle() {
+  if (!$('#svc-override')) return;
+  $('#svc-override').onchange = () => {
+    $('#svc-override-fields').classList.toggle('hidden', !$('#svc-override').checked);
+  };
 }
 
 async function renderService(id) {
   setCrumb('智能体服务');
-  const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp] = await Promise.all([
+  const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp, identityResp, projectsResp] = await Promise.all([
     get('/api/deployments/' + id), get('/api/deployments/' + id + '/revisions'),
     get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
     get('/api/deployments/' + id + '/admission').catch(() => ({unavailable: true, policy: {}, metrics: null})),
     get('/api/deployments/' + id + '/releases').catch(() => ({items: [], unavailable: true})),
-    get('/api/deployments/' + id + '/candidate').catch(() => ({candidate:null,unavailable:true}))
+    get('/api/deployments/' + id + '/candidate').catch(() => ({candidate:null,unavailable:true})),
+    get('/api/deployments/' + id + '/identity').catch(() => ({unavailable: true})),
+    get('/api/deployments/' + id + '/projects').catch(() => ({items: []}))
   ]);
+  const identity = identityResp.unavailable ? null : identityResp;
+  const projects = projectsResp.items || [];
   const candidate = candidateResp.candidate || null;
   const releases = releasesResp.items || [];
   const admissionUnavailable = admission.unavailable || !admission.policy;
@@ -1029,6 +1510,11 @@ async function renderService(id) {
   const serviceSessions = (sessions.items || []).filter(s => s.deployment_id === id);
   const activeSessions = serviceSessions.filter(s => s.state === 'ACTIVE');
   const current = revs[0] || null;
+  const serviceCaps = {...(activeVersion?.capabilities || {}), ...(current?.capability_bindings || {})};
+  const runtimeCfg = current?.runtime_config || {};
+  const currentModel = (models.items || []).find(m => m.id === current?.model_connection_id);
+  const currentBackup = (models.items || []).find(m => m.id === current?.backup_model_connection_id);
+  const currentMemory = (instances.items || []).find(m => m.id === current?.memory_instance_id);
   view.innerHTML = pageHead(d.name, '服务拥有修订历史，引用智能体版本并提供稳定 Endpoint；不是版本的从属对象。',
     `<button class="btn" id="back-services">返回列表</button>${lifecycleActions('deployments', d)}<button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本或模型</button>`) +
     `<div class="stats"><div class="stat"><span>当前修订</span><b>r${d.generation}</b><small>绑定 v${current?.version_seq || '?'}</small></div>
@@ -1037,12 +1523,35 @@ async function renderService(id) {
       <div class="stat"><span>运行实例</span><b>—</b><small>实例状态尚未接入，不能据此判断空闲</small></div></div>
      <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
      <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>服务模式</dt><dd>${esc(serviceModeLabel(d.service_mode))}</dd><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(activeVersion?.runtime_kind || d.runtime_kind || 'container'))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
+     <div class="card" style="margin-bottom:16px"><h2>运行配置</h2>
+       <div class="stats">
+         <div class="stat"><span>推理模型</span><b class="small" style="font-size:13px">${esc(currentModel?.name || '平台默认（历史兼容）')}</b><small>${currentBackup ? '备用 ' + esc(currentBackup.name) : '无备用'}</small></div>
+         <div class="stat"><span>Memory 实例</span><b class="small" style="font-size:13px">${esc(currentMemory?.name || '未绑定')}</b><small>${esc(current?.memory_policy?.namespace === 'owner' ? '同 owner 共享' : '按服务隔离')}</small></div>
+         <div class="stat"><span>沙箱工具</span><b>${(serviceCaps.tool_version_ids || []).length}</b><small>具体版本</small></div>
+         <div class="stat"><span>MCP</span><b>${(serviceCaps.mcp_external || []).length}</b><small>服务</small></div>
+         <div class="stat"><span>知识库</span><b>${(serviceCaps.knowledge_version_ids || []).length}</b><small>版本</small></div>
+         <div class="stat"><span>技能</span><b>${(serviceCaps.skill_version_ids || []).length}</b><small>版本</small></div>
+         <div class="stat"><span>接入方式</span><b class="small" style="font-size:13px">${esc((runtimeCfg.protocols || [runtimeCfg.protocol || 'http']).map(p => p.toUpperCase()).join(' + '))}</b><small>${esc((runtimeCfg.runtime_kind || 'container'))} · ${esc(current?.source_type === 'custom' ? '自定义运行时' : 'Harness')}</small></div>
+         <div class="stat"><span>运行镜像</span><b class="small" style="font-size:12px;word-break:break-all">${esc(runtimeCfg.image_ref || '平台运行时')}</b><small>${esc(runtimeCfg.network_mode || 'public')}</small></div>
+       </div>
+       <div class="row" style="margin-top:10px"><button class="btn primary" id="edit-runtime">修改运行配置</button><span class="small muted">模型、记忆与具体资源绑定都写入新修订；已有会话保持原修订。</span></div>
+     </div>
+     <div class="card" style="margin-bottom:16px"><h2>Agent 身份</h2>
+       ${identity ? `<div class="stats">
+         <div class="stat"><span>身份 ID</span><b class="small mono" style="font-size:12px">${esc(identity.id)}</b><small>稳定身份</small></div>
+         <div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(identity.state)}</b><small>短时凭证绑定</small></div>
+         <div class="stat"><span>模型</span><b>${identity.scopes?.model ? '✓' : '—'}</b><small>出口能力</small></div>
+         <div class="stat"><span>工具</span><b>${identity.scopes?.mcp || 0} / ${identity.scopes?.sandbox || 0}</b><small>MCP / 沙箱</small></div>
+         <div class="stat"><span>内容</span><b>${identity.scopes?.knowledge || 0} / ${identity.scopes?.skills || 0}</b><small>知识库 / 技能</small></div>
+       </div><div class="row" style="margin-top:10px">${identity.state === 'ACTIVE' ? '<button class="btn danger" id="identity-disable">禁用身份</button>' : '<button class="btn primary" id="identity-restore">恢复身份</button>'}<span class="small muted">禁用后新签发的短时凭证立即失效；已有运行中任务按租约继续。</span></div>` : '<div class="notice warn">该服务创建于身份功能之前，尚无稳定 Agent 身份。<button class="btn small" id="identity-create" style="margin-left:8px">补建身份</button></div>'}
+     </div>
+     ${d.service_mode === 'session' ? `<div class="card" style="margin-bottom:16px"><h2>项目</h2><div class="small muted" style="margin-bottom:8px">Session 模式服务以项目分组会话；同一项目、同一最终用户的长期记忆共享。</div>${projects.length ? `<table class="table"><thead><tr><th>项目</th><th>外部引用</th><th>状态</th><th>创建</th></tr></thead><tbody>${projects.map(p => `<tr><td><b>${esc(p.name)}</b><div class="tiny muted mono">${esc(p.id)}</div></td><td>${esc(p.external_ref || '-')}</td><td>${statusBadge(p.state)}</td><td>${new Date(p.created_at).toLocaleString()}</td><td><button class="btn small" data-project-open="${esc(p.id)}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有项目。')}<div class="row" style="margin-top:10px"><input class="input" id="project-name" placeholder="项目名称" style="max-width:240px"><button class="btn primary" id="project-create">创建项目</button></div></div>` : ''}
      <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">${r.id === previousRevision?.id ? '回退上一版' : '发布此版本'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
 X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => esc(a.name)).join('、') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
      <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}${t.state==='RUNNING'?` <button class="btn small" data-cancel-release="${esc(t.id)}">取消发布</button>`:''}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
-     <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div></div>
+     <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div><div id="worker-jobs-box" class="hidden" style="margin-top:12px"></div></div>
      <div class="card" style="margin-top:16px"><h2>伸缩与准入</h2>
        ${admissionUnavailable ? '<div class="notice warn" role="alert">准入策略读取失败，当前状态未知，暂不可编辑。请刷新重试。</div>' : ''}
        <p class="small muted">只限制在途轮次和等待队列；不启用自动扩缩。策略默认关闭，关闭时保持原有行为。</p>
@@ -1070,7 +1579,26 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
   $('#switch').disabled = d.state !== 'ACTIVE';
   bindLifecycle((kind, resource, action) => action === 'delete' ? nav('services') : renderService(id));
   $('#back-services').onclick = () => nav('services');
-  $('#new-session').onclick = async () => { try { const s = await post(`/api/deployments/${id}/sessions`, {title: '服务会话'}); nav('sessions', s.id); } catch (e) { toast(e.message); } };
+  $$('[data-project-open]').forEach(b => b.onclick = () => nav('projects', b.dataset.projectOpen));
+  if ($('#project-create')) $('#project-create').onclick = async () => {
+    const name = $('#project-name').value.trim();
+    if (!name) return toast('请输入项目名称');
+    try { await post(`/api/deployments/${id}/projects`, {name}); toast('项目已创建'); await renderService(id); }
+    catch (e) { toast(e.message); }
+  };
+  $('#new-session').onclick = async () => {
+    try {
+      if (d.service_mode === 'session') {
+        modal('新建会话', `<div class="field"><label for="new-session-title">标题</label><input class="input" id="new-session-title" value="服务会话"></div><div class="field"><label for="new-session-project">项目</label><select class="select" id="new-session-project"><option value="">不指定项目</option>${projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>`, '<button class="btn primary" id="do-new-session">创建</button>');
+        $('#do-new-session').onclick = async () => {
+          try { const s = await post(`/api/deployments/${id}/sessions`, {title: $('#new-session-title').value || '服务会话', project_id: $('#new-session-project').value || null}); closeModal(); nav('sessions', s.id); }
+          catch (e) { toast(e.message); }
+        };
+        return;
+      }
+      const s = await post(`/api/deployments/${id}/sessions`, {title: '服务会话'}); nav('sessions', s.id);
+    } catch (e) { toast(e.message); }
+  };
   $('#adm-save').onclick = async () => {
     try {
       const result = await post(`/api/deployments/${id}/admission`, {
@@ -1084,12 +1612,24 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
       await renderService(id);
     } catch (e) { toast(e.message); }
   };
+  if (d.service_mode === 'worker') {
+    const box = $('#worker-jobs-box');
+    if (box) {
+      box.classList.remove('hidden');
+      get(`/api/deployments/${id}/worker-jobs`).then(resp => {
+        const jobs = resp.items || [];
+        box.innerHTML = `<h3 style="margin-top:8px">Worker 任务队列</h3>${jobs.length ? `<table class="table"><thead><tr><th>轮次</th><th>输入</th><th>状态</th><th>Job</th><th>创建</th><th>错误</th></tr></thead><tbody>${jobs.map(j => `<tr><td>#${j.seq}</td><td>${esc(String(j.input || '').slice(0, 40))}</td><td>${statusBadge(j.state)}</td><td class="mono">${esc(String(j.job_id || '').slice(0, 8))}</td><td>${new Date(j.created_at).toLocaleString()}</td><td class="small muted">${esc((j.error || '').slice(0, 60))}</td></tr>`).join('')}</tbody></table>` : empty('还没有 Worker 任务。')}`;
+      }).catch(() => {});
+    }
+  }
   detailTabs([{label: '概览', indexes: [0, 1, 2]},
-              {label: '修订与入口', indexes: [3]},
-              {label: '发布记录', indexes: [4]},
-              {label: '运行实例', indexes: [5]},
-              {label: '伸缩与准入', indexes: [6]},
-              {label: '候选版本', indexes: [7]}]);
+              {label: '运行配置', indexes: [3]},
+              {label: 'Agent 身份', indexes: [4]},
+              {label: '修订与入口', indexes: [5]},
+              {label: '发布记录', indexes: [6]},
+              {label: '运行实例', indexes: [7]},
+              {label: '伸缩与准入', indexes: [8]},
+              {label: '候选版本', indexes: [9]}]);
   const reviewRelease = async (body, commit) => {
     try {
       const report = await post(`/api/deployments/${id}/validate`, body);
@@ -1098,10 +1638,12 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
       if(button) button.onclick=async()=>{button.disabled=true;try{await commit(report.generation);closeModal();toast('服务修订已写入');nav('services',id);}catch(e){button.disabled=false;toast(e.message);}};
     } catch(e) {toast(e.message);}
   };
-  const switchTo = async (pub, gen, modelConnection, memoryInstance) => {
+  const switchTo = async (pub, gen, modelConnection, memoryInstance, memoryPolicy) => {
     const reason = prompt('发布说明（可选）', gen ? `发布历史修订 r${gen}` : '发布新版本');
     if (reason === null) return;
-    const body={publication_id:pub,model_connection_id:modelConnection,memory_instance_id:memoryInstance};
+    const body={publication_id:pub,model_connection_id:modelConnection,
+                memory_instance_id:memoryInstance,
+                memory_policy: memoryInstance ? (memoryPolicy || null) : null};
     await reviewRelease(body,generation=>post(`/api/deployments/${id}`,{...body,action:'switch',reason,expected_generation:generation}));
   };
   $$('[data-cancel-release]').forEach(b=>b.onclick=async()=>{try{await post(`/api/releases/${b.dataset.cancelRelease}/cancel`,{});toast('未切换的发布已取消');await renderService(id);}catch(e){toast(e.message);}});
@@ -1118,7 +1660,7 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
     const revision = revs.find(r => r.generation === Number(b.dataset.gen));
     if (!revision) return;
     if (revision.id !== previousRevision?.id) {
-      switchTo(revision.publication_id, revision.generation, revision.model_connection_id ?? null, revision.memory_instance_id ?? null);
+      switchTo(revision.publication_id, revision.generation, revision.model_connection_id ?? null, revision.memory_instance_id ?? null, revision.memory_policy || {});
       return;
     }
     const reason = prompt('回退说明（可选）：恢复上一修订的版本、模型和 Memory 绑定；不恢复组件数据。', `回退到 r${revision.generation}`);
@@ -1127,6 +1669,83 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
       .then(() => { toast('回退修订已写入'); nav('services', id); })
       .catch(e => toast(e.message));
   });
+  if ($('#identity-create')) $('#identity-create').onclick = async () => {
+    try { await post(`/api/deployments/${id}/identity`, {}); toast('已补建 Agent 身份'); await renderService(id); }
+    catch (e) { toast(e.message); }
+  };
+  if ($('#identity-disable')) $('#identity-disable').onclick = async () => {
+    try { await post(`/api/deployments/${id}/identity/lifecycle`, {action: 'disable'}); toast('身份已禁用'); await renderService(id); }
+    catch (e) { toast(e.message); }
+  };
+  if ($('#identity-restore')) $('#identity-restore').onclick = async () => {
+    try { await post(`/api/deployments/${id}/identity/lifecycle`, {action: 'restore'}); toast('身份已恢复'); await renderService(id); }
+    catch (e) { toast(e.message); }
+  };
+  $('#edit-runtime').onclick = async () => {
+    const opts = await loadRuntimeBindOptions();
+    const runtimeFields = `<div class="formgrid">
+      <div class="field"><label for="rt-runtime-kind">运行实例类型</label><select class="select" id="rt-runtime-kind" ${current?.source_type==='custom'?'disabled':''}><option value="container" ${(runtimeCfg.runtime_kind||'container')==='container'?'selected':''}>Container</option><option value="cube" ${runtimeCfg.runtime_kind==='cube'?'selected':''}>microVM</option><option value="vm" ${runtimeCfg.runtime_kind==='vm'?'selected':''}>VM</option></select></div>
+      <div class="field"><label>接入方式</label><div class="row">${['http','mcp','a2a','agui'].map(p => `<label class="chip"><input type="checkbox" id="rt-proto-${p}" ${((runtimeCfg.protocols||[runtimeCfg.protocol||'http']).includes(p))?'checked':''}> ${p.toUpperCase()}</label>`).join('')}</div></div>
+      <div class="field"><label for="rt-network">网络</label><select class="select" id="rt-network"><option value="public" ${(runtimeCfg.network_mode||'public')==='public'?'selected':''}>公网 / 平台入口</option><option value="vpc" ${runtimeCfg.network_mode==='vpc'?'selected':''}>VPC 内网</option><option value="both" ${runtimeCfg.network_mode==='both'?'selected':''}>公网 + VPC</option></select></div>
+      <div class="field"><label for="rt-vpc">VPC</label><select class="select" id="rt-vpc"><option value="">请选择 VPC</option>${(opts.vpcs || []).map(v => `<option value="${esc(v.id)}" ${(runtimeCfg.network_config||{}).vpc_id === v.id ? 'selected' : ''}>${esc(v.name || v.id)} · ${esc(v.cidr || '')}</option>`).join('')}</select></div>
+      <div class="field"><label for="rt-idle">空闲超时（秒）</label><input class="input" id="rt-idle" type="number" min="60" max="604800" value="${esc((runtimeCfg.lifecycle||{}).idle_seconds ?? '')}"></div>
+      <div class="field"><label for="rt-max">最长运行（秒）</label><input class="input" id="rt-max" type="number" min="60" max="604800" value="${esc((runtimeCfg.lifecycle||{}).max_seconds ?? '')}"></div>
+      <div class="field"><label for="rt-cpu">CPU</label><input class="input" id="rt-cpu" value="${esc((runtimeCfg.resources||{}).cpu || '')}"></div>
+      <div class="field"><label for="rt-mem">内存</label><input class="input" id="rt-mem" value="${esc((runtimeCfg.resources||{}).memory || '')}"></div>
+      <div class="field"><label>会话亲和</label><label class="checkline"><input type="checkbox" id="rt-affinity" ${runtimeCfg.session_affinity?'checked':''}> Session 模式下轮次复用预热池/工作区（best-effort）</label></div>
+    </div><div class="small muted">生命周期与 CPU/内存当前对 Container 运行生效；microVM/VM 与网络策略在后续版本。</div>`;
+    modal('修改运行配置',
+      runtimeFields +
+      serviceModelField(opts.models, current?.model_connection_id, true) +
+      backupModelField(opts.models, current?.backup_model_connection_id) +
+      memoryInstanceField(opts.instances, current?.memory_instance_id, current?.memory_policy || {}, false) +
+      capabilityOverrideFields(opts, serviceCaps),
+      '<button class="btn primary" id="save-runtime">保存并生成新修订</button>');
+    bindOverrideToggle();
+    bindServiceBindingSlots(opts, serviceCaps);
+    $('#rt-network').onchange = () => {
+      const vpc = ['vpc','both'].includes($('#rt-network').value);
+      $('#rt-vpc').disabled = !vpc;
+      if (!vpc) $('#rt-vpc').value = '';
+    };
+    $('#rt-network').onchange();
+    $('#save-runtime').onclick = async () => {
+      const model = $('#service-model').value;
+      if (!model) return toast('请选择模型网关连接');
+      if ($('#service-backup-model').value === model) return toast('备用模型不能与主模型相同');
+      if (!['http','mcp','a2a','agui'].some(p => $('#rt-proto-' + p)?.checked)) return toast('至少选择一种接入方式');
+      if (['vpc','both'].includes($('#rt-network').value) && !$('#rt-vpc').value) return toast('请选择 VPC');
+      const button = $('#save-runtime'); button.disabled = true;
+      try {
+        await post(`/api/deployments/${id}/runtime-binding`, {
+          model_connection_id: model,
+          backup_model_connection_id: $('#service-backup-model').value || null,
+          memory_instance_id: $('#service-memory').value || null,
+          memory_policy: memoryPolicyFromForm(),
+          capability_bindings: capabilityBindingsFromForm(opts),
+          source_type: current?.source_type || 'harness',
+          runtime_config: {
+            ...runtimeCfg,
+            runtime_kind: $('#rt-runtime-kind').value,
+            protocols: ['http','mcp','a2a','agui'].filter(p => $('#rt-proto-' + p)?.checked),
+            primary_protocol: $('#rt-proto-http')?.checked ? 'http' : (['mcp','a2a','agui'].find(p => $('#rt-proto-' + p)?.checked) || 'http'),
+            network_mode: $('#rt-network').value,
+            network_config: ['vpc','both'].includes($('#rt-network').value)
+              ? {vpc_id: $('#rt-vpc').value} : {},
+            session_affinity: $('#rt-affinity').checked,
+            lifecycle: {
+              idle_seconds: $('#rt-idle').value ? Number($('#rt-idle').value) : null,
+              max_seconds: $('#rt-max').value ? Number($('#rt-max').value) : null},
+            resources: {
+              ...(($('#rt-cpu').value) ? {cpu: $('#rt-cpu').value} : {}),
+              ...(($('#rt-mem').value) ? {memory: $('#rt-mem').value} : {})}
+          }
+        });
+        closeModal(); toast('运行配置已写入新修订');
+        await renderService(id);
+      } catch (e) { toast(e.message); button.disabled = false; }
+    };
+  };
   $('#switch').onclick = () => {
     const pubs = (publications.items || []).filter(p => p.state === 'ONLINE');
     if (!pubs.length) return toast('没有可切换的 ONLINE 发布');
@@ -1140,8 +1759,8 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
       const selected = list.find(pub => pub.id === d.publication_id) || latest;
       return `<option value="${selected.id}" ${selected.id === d.publication_id ? 'selected' : ''}>v${seq}${list.length > 1 ? ` · ${list.length} 条发布记录` : ''}</option>`;
     }).join('');
-    modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本和模型。</div></div>${serviceModelField(models.items || [], current?.model_connection_id)}${memoryInstanceField(instances.items || [], current?.memory_instance_id)}`, '<button class="btn primary" id="do-switch">确认切换</button>');
-    $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; const connection = $('#service-model').value || null; const memory = $('#service-memory').value || null; closeModal(); switchTo(pub, null, connection, memory); };
+    modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本和模型。</div></div>${serviceModelField(models.items || [], current?.model_connection_id)}${memoryInstanceField(instances.items || [], current?.memory_instance_id, current?.memory_policy || {}, false)}`, '<button class="btn primary" id="do-switch">确认切换</button>');
+    $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; const connection = $('#service-model').value || null; const memory = $('#service-memory').value || null; const policy = memoryPolicyFromForm(); closeModal(); switchTo(pub, null, connection, memory, policy); };
   };
 }
 
@@ -1184,7 +1803,7 @@ async function renderSessions() {
 }
 
 async function renderSession(id) {
-  setCrumb('会话与执行');
+  setCrumb('会话');
   const session = await get('/api/sessions/' + id);
   const [turns, files, versions, approvals, toolSessions] = await Promise.all([
     get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files'),
@@ -1195,14 +1814,17 @@ async function renderSession(id) {
   const ts = turns.items || [];
   const versionSeq = (versions.items || []).find(v => v.id === session.version_id)?.seq;
   const fs = files.items || [];
-  view.innerHTML = pageHead('会话 ' + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : '开发者会话'}`,
-    `<button class="btn" id="back-sessions">返回列表</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
+  view.innerHTML = pageHead((session.debug ? '调试会话 ' : '会话 ') + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : (session.debug ? '调试 Harness' : '开发者会话')}`,
+    `<button class="btn" id="back-sessions">${session.debug ? '返回智能体' : '返回会话存储'}</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
+    (session.debug ? `<div class="notice" style="margin-bottom:12px"><b>调试会话</b>由智能体调试临时创建，不占用智能体服务的会话存储；关闭后可随时从智能体重新发起。</div>` : '') +
     `<div class="grid g2"><div class="card"><h2>轮次</h2>${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>待审批工具调用</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}${['FAILED','CANCELLED'].includes(t.state) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>
       <div class="card" style="margin-top:16px"><h2>工具会话</h2><div class="small muted" style="margin-bottom:8px">Code/Browser 工具版本与调用记录；按工具版本复用独立运行环境；关闭工具会话后释放运行环境，已回写文件保留。</div>${(toolSessions.items || []).length ? `<table class="table"><thead><tr><th>工具版本</th><th>类型</th><th>状态</th><th>调用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${toolSessions.items.map(t => `<tr><td class="mono">${esc(t.tool_version_id)}</td><td>${esc(t.tool_kind || '-')}</td><td>${statusBadge(t.state)}</td><td>${t.invocation_count}</td><td>${new Date(t.last_used_at).toLocaleString()}</td><td><div class="actions"><button class="btn small" data-ts-invocations="${t.id}">调用记录</button>${t.state === 'ACTIVE' ? `<button class="btn small danger" data-ts-close="${t.id}">关闭</button>` : ''}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有工具会话。</div>'}</div>`;
-  $('#back-sessions').onclick = () => nav('sessions');
+  $('#back-sessions').onclick = () => session.debug
+    ? nav('agents', session.agent_id)
+    : (session.session_store_id ? nav('session-stores', session.session_store_id) : nav('sessions'));
   $('#send-turn').disabled = session.state !== 'ACTIVE';
   if ($('#close-session')) $('#close-session').onclick = () => {
     modal('关闭会话', '<p>关闭后不能继续发送消息，历史记录和文件保留。有活动轮次时请先取消或等待完成。</p><div id="close-error" class="notice warn hidden" role="alert"></div>', '<button class="btn danger" id="confirm-close">确认关闭会话</button>');
@@ -2201,36 +2823,18 @@ async function renderModels() {
 async function renderMemory() {
   setCrumb('记忆');
   const [models, instances] = await Promise.all([get('/api/model-connections'), get('/api/memory-instances')]);
-  const memItems = (await get('/api/memory?limit=50')).items || [];
-  const memFacts = (await get('/api/memory/facts?state=CANDIDATE&limit=50')).items || [];
-  const changes = (await get('/api/memory/changes?state=PENDING&limit=50')).items || [];
-  view.innerHTML = pageHead('记忆', '管理实例、显式记忆和抽取候选。', '') +
-    `<div class="grid"><div class="card" style="grid-column:1/-1"><h2>Memory 实例</h2>
-        <div class="formgrid"><div class="field"><label for="mi-name">名称</label><input class="input" id="mi-name"></div>
+  view.innerHTML = pageHead('记忆', 'Memory 实例资源管理：创建、绑定服务、保留策略与生命周期；记忆数据管理进入实例详情。', '') +
+    `<div class="card"><h2>Memory 实例</h2>
+       <div class="small muted" style="margin-bottom:10px">实例是存储与计费边界；每个实例只能绑定一个服务。</div>
+       <div class="formgrid"><div class="field"><label for="mi-name">名称</label><input class="input" id="mi-name"></div>
         <div class="field"><label for="mi-engine">引擎</label><select class="select" id="mi-engine"><option value="mem0">Mem0</option><option value="explicit">显式记忆</option></select></div>
-        <div class="field"><label for="mi-model">抽取模型</label><select class="select" id="mi-model"><option value="">请选择</option>${(models.items || []).filter(m => m.state === 'ACTIVE' && m.model_kind !== 'embedding').map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div></div>
+        <div class="field"><label for="mi-model">抽取模型</label><select class="select" id="mi-model"><option value="">请选择</option>${(models.items || []).filter(m => m.state === 'ACTIVE' && m.model_kind !== 'embedding').map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="mi-description">说明</label><input class="input" id="mi-description" placeholder="用途、数据边界"></div>
+        <div class="field"><label for="mi-retention">保留天数</label><input class="input" id="mi-retention" type="number" min="0" max="3650" placeholder="留空=实例默认"></div>
+        <div class="field"><label for="mi-default">默认实例</label><label class="checkline"><input type="checkbox" id="mi-default"> 新服务默认选中</label></div></div>
         <button class="btn primary" id="mi-create">创建实例</button>
-        ${(instances.items || []).map(m => `<div class="listrow"><div><b>${esc(m.name)}</b><span>${esc(m.engine)}${m.model_connection_id ? ' · ' + esc((models.items || []).find(c => c.id === m.model_connection_id)?.name || '连接不可用') : (m.engine === 'mem0' ? ' · 抽取已暂停' : '')}</span></div><div class="actions">${statusBadge(m.state || 'ACTIVE')}${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}${componentActions('memory-instances', {...m,state:m.state || 'ACTIVE'})}</div></div>`).join('')}
-      </div>
-      <div class="card" style="grid-column:1/-1"><h2>Memory</h2><div class="row between"><b>显式记忆</b><span class="small muted">值默认隐藏；显示动作写入审计</span></div>${memItems.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>智能体</th><th>作用域</th><th>键</th><th>修订</th><th>操作</th></tr></thead><tbody>${memItems.map(m=>`<tr><td>${esc(String(m.agent_id||'').slice(0,8))}</td><td>${esc(m.scope)}</td><td>${esc(m.key)}</td><td>r${m.revision}</td><td><div class="actions"><button class="btn small" data-mem-reveal="${esc(m.id)}">显示</button><button class="btn small danger" data-mem-delete="${esc(m.id)}" data-agent="${esc(m.agent_id)}" data-scope="${esc(m.scope)}" data-key="${esc(m.key)}" data-rev="${m.revision}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无显式记忆。</div>'}
-        <div class="row between" style="margin-top:16px"><b>抽取候选</b><span class="small muted">默认不自动接受；接受后才参与检索</span></div>${memFacts.length ? `<table class="table" style="margin-top:8px"><thead><tr><th>摘要</th><th>置信度</th><th>操作</th></tr></thead><tbody>${memFacts.map(f=>`<tr><td>${f.supersedes ? '更新提案 · ' : '新增提案 · '}${esc(f.preview || '')}${f.supersedes ? `<div class="small muted">替代事实 ${esc(f.supersedes)}</div>` : ''}${f.near_duplicate_of ? `<div class="small muted">与事实 ${esc(String(f.near_duplicate_of).slice(0,8))} 近似（${Number(f.near_duplicate_score).toFixed(2)}），接受前请确认</div>` : ''}<div class="small muted">${esc((instances.items || []).find(m => m.id === f.memory_instance_id)?.name || '历史记忆')}</div></td><td>${f.confidence == null ? '-' : Number(f.confidence).toFixed(2)}</td><td><div class="actions"><button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button><button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">暂无候选。</div>'}</div></div>`;
-  const changePanel = document.createElement('section');
-  changePanel.className = 'card';
-  changePanel.innerHTML = '<h2>删除提案</h2>' + (changes.length ? changes.map(change =>
-    `<div class="listrow"><div><b>${esc(change.action === 'delete' ? '删除事实' : change.action)}</b><span>${esc(change.current_text || change.fact_id)}</span></div>
-    <div class="actions"><button class="btn small danger" data-change-accept="${esc(change.id)}">接受删除</button>
-    <button class="btn small" data-change-reject="${esc(change.id)}">拒绝</button></div></div>`).join('') : '<p class="small muted">暂无删除提案。</p>');
-  view.append(changePanel);
-  const decideChange = async (button, action) => {
-    button.disabled = true;
-    try {
-      const id = button.dataset.changeAccept || button.dataset.changeReject;
-      await post(`/api/memory/changes/${id}/${action}`, {});
-      await renderMemory(); attachTableTools(); enhanceResourceForms();
-    } catch (error) { toast(error.message); button.disabled = false; }
-  };
-  $$('[data-change-accept]').forEach(button => button.onclick = () => decideChange(button, 'accept'));
-  $$('[data-change-reject]').forEach(button => button.onclick = () => decideChange(button, 'reject'));
+        <table class="table" style="margin-top:14px"><thead><tr><th>实例</th><th>引擎</th><th>绑定服务</th><th>事实</th><th>状态</th><th>操作</th></tr></thead><tbody>${(instances.items || []).map(m => `<tr><td><b>${esc(m.name)}</b>${m.is_default ? ' <span class="tag">默认</span>' : ''}</td><td>${esc(m.engine)}</td><td>${esc(m.deployment_name || '未绑定')}</td><td>${m.active_facts || 0}</td><td>${statusBadge(m.state || 'ACTIVE')}</td><td><div class="actions"><button class="btn small" data-mi-open="${esc(m.id)}">详情</button>${!m.is_default && (m.state || 'ACTIVE') === 'ACTIVE' ? `<button class="btn small" data-mi-default="${esc(m.id)}">设为默认</button>` : ''}${m.engine === 'mem0' ? `<button class="btn small" data-mi-bind="${esc(m.id)}">换绑抽取模型</button>` : ''}${componentActions('memory-instances', {...m,state:m.state || 'ACTIVE'})}</div></td></tr>`).join('')}</tbody></table>
+     </div>`;
   bindComponentActions(async () => { await renderMemory(); attachTableTools(); enhanceResourceForms(); });
   $('#mi-engine').onchange = () => { const explicit = $('#mi-engine').value === 'explicit'; $('#mi-model').disabled = explicit; $('#mi-model').required = !explicit; $('#mi-model').closest('.field').classList.toggle('hidden', explicit); };
   $('#mi-engine').onchange();
@@ -2240,18 +2844,26 @@ async function renderMemory() {
     button.disabled = true;
     try {
       await post('/api/memory-instances', {name: $('#mi-name').value, engine,
-        model_connection_id: engine === 'mem0' ? $('#mi-model').value || null : null});
+        model_connection_id: engine === 'mem0' ? $('#mi-model').value || null : null,
+        description: $('#mi-description').value,
+        retention_days: $('#mi-retention').value === '' ? null : Number($('#mi-retention').value),
+        is_default: $('#mi-default').checked});
       closeModal(); toast('实例已创建');
       await renderMemory(); attachTableTools(); enhanceResourceForms();
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
   };
+  $$('[data-mi-open]').forEach(button => button.onclick = () => nav('memory', button.dataset.miOpen));
+  $$('[data-mi-default]').forEach(button => button.onclick = async () => {
+    try { await post(`/api/memory-instances/${button.dataset.miDefault}/default`, {is_default: true}); toast('已设为默认实例'); await renderMemory(); }
+    catch (e) { toast(e.message); }
+  });
   $$('[data-mi-bind]').forEach(button => button.onclick = () => {
     const instance = (instances.items || []).find(item => item.id === button.dataset.miBind);
     if (!instance) return;
     const choices = (models.items || []).filter(item => item.state === 'ACTIVE' && item.model_kind !== 'embedding');
-    const options = choices.map(item =>
-      `<option value="${esc(item.id)}" ${item.id === instance.model_connection_id ? 'selected' : ''}>${esc(item.name)}</option>`
+    const options = choices.map(itemOverride =>
+      `<option value="${esc(itemOverride.id)}" ${itemOverride.id === instance.model_connection_id ? 'selected' : ''}>${esc(itemOverride.name)}</option>`
     ).join('');
     modal('更换抽取模型', `<label for="mi-new-model">抽取模型</label>
       <select class="select" id="mi-new-model"><option value="">解绑并暂停抽取</option>${options}</select>
@@ -2270,39 +2882,94 @@ async function renderMemory() {
       finally { save.disabled = false; }
     };
   });
-  $$('[data-mem-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'item',id:b.dataset.memReveal});modal('记忆内容',`<pre class="codebox">${esc(r.value)}</pre>`)}catch(e){toast(e.message)}});
-  $$('[data-fact-reveal]').forEach(b=>b.onclick=async()=>{try{const r=await post('/api/memory/reveal',{target:'fact',id:b.dataset.factReveal});modal('记忆事实',`<pre class="codebox">${esc(r.text)}</pre>`)}catch(e){toast(e.message)}});
-  $$('[data-mem-delete]').forEach(b=>b.onclick=()=>{
-    const {agent,scope,key,rev}=b.dataset;
-    const itemId=b.dataset.memDelete;
-    modal('删除记忆',`<p>删除 <b>${esc(key)}</b>（${esc(scope)}，修订 r${rev}）？删除后不能恢复。</p>`,`<button class="btn danger" id="mem-del-confirm">删除</button>`);
-    $('#mem-del-confirm').onclick=async()=>{try{await api('/api/memory',{method:'DELETE',body:JSON.stringify({id:itemId,expected_revision:Number(rev)})});closeModal();toast('已删除');nav('memory')}catch(e){toast(e.message)}};
+}
+
+async function renderMemoryInstance(id) {
+  setCrumb('记忆');
+  const [m, models, factsResp, itemsResp, changesResp] = await Promise.all([
+    get('/api/memory-instances/' + id), get('/api/model-connections'),
+    get('/api/memory/facts?state=CANDIDATE&memory_instance_id=' + id + '&limit=20').catch(() => ({items: []})),
+    get('/api/memory?memory_instance_id=' + id + '&limit=20').catch(() => ({items: []})),
+    get('/api/memory/changes?state=PENDING&limit=20').catch(() => ({items: []}))
+  ]);
+  const model = (models.items || []).find(c => c.id === m.model_connection_id);
+  const binding = (m.bindings || [])[0];
+  const facts = factsResp.items || [];
+  const items = itemsResp.items || [];
+  const changes = (changesResp.items || []).filter(c => c.memory_instance_id === id);
+  view.innerHTML = pageHead(m.name, '实例详情：数据管理、最终用户与绑定服务。',
+    `<button class="btn" id="mi-back">返回列表</button><button class="btn" id="mi-make-default">设为默认</button>${componentActions('memory-instances', {...m,state:m.state || 'ACTIVE'})}`) +
+    `<div class="stats">
+      <div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(m.state)}</b><small>${esc(m.engine)}</small></div>
+      <div class="stat"><span>绑定服务</span><b class="small" style="font-size:13px">${esc(binding?.deployment_name || '未绑定')}</b><small>${binding ? esc(serviceModeLabel(binding.service_mode)) : ''}</small></div>
+      <div class="stat"><span>活跃事实</span><b>${m.facts_active}</b><small>候选 ${m.facts_candidate}</small></div>
+      <div class="stat"><span>最终用户</span><b>${m.end_users}</b><small>长期记忆 actor</small></div>
+      <div class="stat"><span>显式条目</span><b>${m.items_active}</b><small>会话/长期键</small></div>
+      <div class="stat"><span>保留</span><b class="small" style="font-size:13px">${m.retention_days == null ? '实例默认' : m.retention_days + ' 天'}</b><small>抽取模型 ${esc(model?.name || '-')}</small></div>
+    </div>
+    <div class="card"><h2>说明</h2><p>${esc(m.description || '未填写说明。')}</p></div>
+    <div class="grid g2">
+      <div class="card"><h2>抽取候选</h2><div class="small muted" style="margin-bottom:8px">候选事实默认不自动接受；接受后才参与检索。</div>${facts.length ? facts.map(f => `<div class="listrow"><div>${f.supersedes ? '更新提案 · ' : '新增提案 · '}${esc(f.preview || '')}${f.near_duplicate_of ? `<div class="small muted">与事实 ${esc(String(f.near_duplicate_of).slice(0,8))} 近似</div>` : ''}</div><div class="actions">${f.revision ? `<button class="btn small" data-fact-reveal="${esc(f.id)}">显示</button>` : ''}<button class="btn small primary" data-fact-accept="${esc(f.id)}">接受</button><button class="btn small danger" data-fact-reject="${esc(f.id)}">拒绝</button></div></div>`).join('') : empty('暂无候选。')}</div>
+      <div class="card"><h2>显式记忆</h2>${items.length ? items.map(x => `<div class="listrow"><div><b>${esc(x.key)}</b><span>${esc(x.scope)} · r${x.revision}</span></div><div class="actions"><button class="btn small" data-item-reveal="${esc(x.id)}">显示</button><button class="btn small danger" data-item-delete="${esc(x.id)}" data-rev="${x.revision}">删除</button></div></div>`).join('') : empty('暂无显式记忆。')}</div>
+    </div>
+    <div class="card" style="margin-top:16px"><h2>删除提案</h2>${changes.length ? changes.map(c => `<div class="listrow"><div><b>${esc(c.action === 'delete' ? '删除事实' : c.action)}</b><span>${esc(c.current_text || c.fact_id)}</span></div><div class="actions"><button class="btn small danger" data-change-accept="${esc(c.id)}">接受删除</button><button class="btn small" data-change-reject="${esc(c.id)}">拒绝</button></div></div>`).join('') : empty('暂无删除提案。')}</div>
+    <div class="card" style="margin-top:16px"><h2>最终用户</h2><div class="small muted" style="margin-bottom:8px">按最终用户查看长期记忆并执行数据删除；删除会清空该用户的记忆事实与条目，并写入审计。</div>${(m.end_user_list || []).length ? `<table class="table"><thead><tr><th>最终用户</th><th>活跃事实</th><th>最近写入</th><th></th></tr></thead><tbody>${m.end_user_list.map(u => `<tr><td class="mono">${esc(u.end_user_id)}</td><td>${u.facts}</td><td>${u.last_fact_at ? new Date(u.last_fact_at).toLocaleString() : '-'}</td><td><button class="btn small danger" data-mi-purge="${esc(u.end_user_id)}">删除该用户记忆</button></td></tr>`).join('')}</tbody></table>` : empty('还没有按最终用户写入记忆。')}</div>`;
+  $('#mi-back').onclick = () => nav('memory');
+  $('#mi-make-default').onclick = async () => {
+    try { await post(`/api/memory-instances/${id}/default`, {is_default: true}); toast('已设为默认实例'); await renderMemoryInstance(id); }
+    catch (e) { toast(e.message); }
+  };
+  $$('[data-mi-purge]').forEach(b => b.onclick = () => {
+    const endUser = b.dataset.miPurge;
+    modal('删除最终用户记忆', `<p>将删除最终用户 <b class="mono">${esc(endUser)}</b> 在实例 <b>${esc(m.name)}</b> 下的全部记忆事实与条目。</p><p class="small muted">删除后不可恢复；会写入审计。已有会话不会被关闭，但后续检索不再返回这些记忆。</p>`, `<button class="btn danger" id="mi-purge-confirm">确认删除</button>`);
+    $('#mi-purge-confirm').onclick = async () => {
+      const button = $('#mi-purge-confirm'); button.disabled = true;
+      try {
+        const result = await post(`/api/memory-instances/${id}/end-users/purge`, {end_user_id: endUser});
+        closeModal(); toast(`已删除 ${result.facts} 条事实、${result.items} 条条目`);
+        await renderMemoryInstance(id);
+      } catch (e) { toast(e.message); button.disabled = false; }
+    };
   });
-  const decide=(id,action)=>async()=>{try{await post(`/api/memory/facts/${id}/${action}`,{});toast(action==='accept'?'已接受':'已拒绝');nav('memory')}catch(e){toast(e.message)}};
-  $$('[data-fact-accept]').forEach(b=>b.onclick=decide(b.dataset.factAccept,'accept'));
-  $$('[data-fact-reject]').forEach(b=>b.onclick=decide(b.dataset.factReject,'reject'));
+  bindComponentActions(async () => { await renderMemoryInstance(id); });
 }
 
 async function renderUsage() {
   setCrumb('用量与审计');
-  const [u, modelUsage, quotas, notes, ops] = await Promise.all([
+  const [u, modelUsage, quotas, notes, ops, serviceUsage] = await Promise.all([
     get('/api/usage'), get('/api/usage/models'), get('/api/quotas'),
     get('/api/notifications'), get('/api/ops/overview'),
+    get('/api/usage/services'),
   ]);
   const totals = u.totals || {};
+  const serviceRows = serviceUsage.items || [];
   const labels = {agents: '智能体数', versions_per_agent: '每智能体版本数',
     sessions_per_agent: '每智能体会话数', turns_per_session: '每会话轮次',
     files_per_session: '每会话文件数', session_bytes: '每会话文件字节',
-    application_turns_per_minute: '应用每分钟轮次'};
+    application_turns_per_minute: '应用每分钟轮次',
+    mcp_turns_per_minute: 'MCP 每分钟轮次',
+    a2a_turns_per_minute: 'A2A 每分钟轮次',
+    agui_turns_per_minute: 'AG-UI 每分钟轮次',
+    project_files: '项目共享文件数',
+    project_bytes: '项目共享空间字节'};
   const usage = quotas.usage || {};
   const jobs = ops.jobs || {};
   const failed = ops.failed || [];
   const pool = (ops.pool || []).map(x => `${x.state}:${x.count}`).join(' · ') || '-';
-  view.innerHTML = pageHead('用量与审计', '真实用量、配额、运行观测与通知；未接入计费/账单。', '') +
+  const pricing = serviceUsage.pricing || {};
+  const priced = !!(pricing.input_per_1m || pricing.output_per_1m);
+  const fmtCost = v => v == null ? '-' : `$${Number(v).toFixed(4)}`;
+  const costNote = priced
+    ? `（估算：输入 $${pricing.input_per_1m}/1M · 输出 $${pricing.output_per_1m}/1M）`
+    : '（未配置单价，仅统计 Token）';
+  const poolTargetRows = (ops.pool_targets || []).map(t =>
+      `<dt>池目标 ${t.profile !== 'default' ? esc(t.profile.slice(0,12)) : ''}</dt><dd class="mono">desired=${t.desired} · ready=${t.ready} · pending=${t.pending} · weight=${t.weight}</dd>`).join('');
+  view.innerHTML = pageHead('用量与审计', '真实用量、配额、运行观测与通知' + (priced ? '；启用单价估算（非账单）。' : '；未配置单价，未接入计费/账单。'), '') +
     `<div class="stats">${Object.entries(totals).map(([k,v])=>`<div class="stat"><span>${esc(k)}</span><b>${v}</b><small>平台计数</small></div>`).join('') || `<div class="stat"><span>暂无用量</span><b>0</b><small>还没有执行记录</small></div>`}</div>
+     <div class="card"><h2>按服务用量 <span class="small muted">${costNote}</span></h2>${serviceRows.length ? `<table class="table"><thead><tr><th>服务</th><th>模式</th><th>轮次</th><th>模型调用</th><th>输入 Tokens</th><th>输出 Tokens</th>${priced ? '<th>估算成本</th>' : ''}</tr></thead><tbody>${serviceRows.map(s=>`<tr><td><b>${esc(s.name)}</b><div class="tiny muted mono">${esc(String(s.deployment_id||'').slice(0,8))}</div></td><td>${esc(s.service_mode)}</td><td>${s.turns}</td><td>${s.model_calls}</td><td>${s.input_tokens}</td><td>${s.output_tokens}</td>${priced ? `<td>${fmtCost(s.estimated_cost)}</td>` : ''}</tr>`).join('')}</tbody></table>` : empty('还没有服务用量记录。')}</div>
      <div class="grid g2">
        <div class="card"><h2>配额</h2><table class="table"><thead><tr><th>项目</th><th>当前上限</th><th>默认 / 范围</th><th>设置</th></tr></thead><tbody>${(quotas.items||[]).map(item => `<tr><td>${esc(labels[item.key] || item.key)}${usage[item.key] !== undefined ? ` <span class="small muted">已用 ${usage[item.key]}</span>` : ''}</td><td>${item.limit}${item.override ? ' <span class="tag">自定义</span>' : ''}</td><td class="small muted">${item.default} · ${item.min}-${item.max}</td><td><input class="input" type="number" min="${item.min}" max="${item.max}" value="${item.limit}" data-quota="${esc(item.key)}" style="max-width:120px"></td></tr>`).join('')}</tbody></table><div class="row" style="margin-top:10px"><button class="btn primary" id="quota-save">保存配额</button><span class="small muted">保存后立即生效；等于默认值时移除自定义。</span></div></div>
-       <div class="card"><h2>运行观测</h2><dl class="kv"><dt>活动轮次</dt><dd>${ops.active_turns ?? 0}</dd><dt>队列</dt><dd class="mono">${esc(Object.entries(jobs).map(([k,v])=>`${k}:${v}`).join(' · ') || '-')}</dd><dt>释放待处理</dt><dd>${ops.release_pending ?? 0}</dd><dt>运行实例条目</dt><dd>${ops.runtime_entries ?? 0}</dd><dt>容器池</dt><dd class="mono">${esc(pool)}</dd></dl>
+       <div class="card"><h2>运行观测</h2><dl class="kv"><dt>活动轮次</dt><dd>${ops.active_turns ?? 0}</dd><dt>队列</dt><dd class="mono">${esc(Object.entries(jobs).map(([k,v])=>`${k}:${v}`).join(' · ') || '-')}</dd><dt>释放待处理</dt><dd>${ops.release_pending ?? 0}</dd><dt>运行实例条目</dt><dd>${ops.runtime_entries ?? 0}</dd><dt>容器池</dt><dd class="mono">${esc(pool)}</dd>${(ops.pool_by_profile || []).length ? `<dt>池按 profile</dt><dd class="mono">${esc(ops.pool_by_profile.map(x => `${x.profile.slice(0,8)}:${x.state}=${x.count}`).join(' · '))}</dd>` : ''}${poolTargetRows ? `<dt>池目标(队列驱动·公平)</dt>` + '' : ''}${poolTargetRows}</dl>
          <h2 style="margin-top:18px">最近失败任务</h2>${failed.length ? `<table class="table"><thead><tr><th>类型</th><th>尝试</th><th>错误</th><th>时间</th></tr></thead><tbody>${failed.map(j => `<tr><td>${esc(j.kind)}<div class="tiny muted mono">${esc(String(j.id).slice(0,8))}</div></td><td>${j.attempts}</td><td class="small muted">${esc((j.error||'').slice(0,80))}</td><td>${new Date(j.updated_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">无失败任务。</div>'}</div>
      </div>
      <div class="card"><h2>通知</h2><div class="formgrid">
@@ -2312,7 +2979,7 @@ async function renderUsage() {
         <div class="field"><label>&nbsp;</label><button class="btn primary" id="note-create">添加通知</button></div>
       </div><div class="small muted" style="margin-top:8px">Webhook 由服务端调用，私网地址默认拒绝（与 MCP 出口 allowlist 共用）；签名头 X-AgentOne-Signature=sha256=HMAC(body)。</div>
       ${(notes.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>URL</th><th>事件</th><th>签名</th><th></th></tr></thead><tbody>${notes.items.map(n => `<tr><td class="mono">${esc(n.url)}</td><td>${(n.events||[]).join(', ')}</td><td>${n.has_secret ? '已配置' : '无'}</td><td><div class="actions"><button class="btn small" data-note-test="${n.id}">测试</button><button class="btn small danger" data-note-del="${n.id}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">还没有通知渠道。</div>'}</div>
-     <div class="card"><h2>模型用量 · 最近 ${modelUsage.window_days} 天</h2>${modelUsage.items.length ? `<table class="table"><thead><tr><th>连接</th><th>用途</th><th>成功</th><th>失败</th><th>输入 / 输出 Token</th><th>平均耗时</th></tr></thead><tbody>${modelUsage.items.map(item => `<tr><td>${esc(item.name || (item.connection_id ? '历史连接' : '平台默认模型'))}</td><td>${item.source === 'memory' ? 'Memory 抽取' : '服务推理'}</td><td>${item.succeeded}</td><td>${item.failed}</td><td>${item.input_tokens} / ${item.output_tokens}</td><td>${item.average_latency_ms} ms</td></tr>`).join('')}</tbody></table>` : empty('近 7 天尚无模型用量。')}</div>
+     <div class="card"><h2>模型用量 · 最近 ${modelUsage.window_days} 天 <span class="small muted">${costNote}</span></h2>${modelUsage.items.length ? `<table class="table"><thead><tr><th>连接</th><th>用途</th><th>成功</th><th>失败</th><th>输入 / 输出 Token</th><th>平均耗时</th>${priced ? '<th>估算成本</th>' : ''}</tr></thead><tbody>${modelUsage.items.map(item => `<tr><td>${esc(item.name || (item.connection_id ? '历史连接' : '平台默认模型'))}</td><td>${item.source === 'memory' ? 'Memory 抽取' : '服务推理'}</td><td>${item.succeeded}</td><td>${item.failed}</td><td>${item.input_tokens} / ${item.output_tokens}</td><td>${item.average_latency_ms} ms</td>${priced ? `<td>${fmtCost(item.estimated_cost)}</td>` : ''}</tr>`).join('')}</tbody></table>` : empty('近 7 天尚无模型用量。')}</div>
      <div class="card"><h2>最近用量</h2>${(u.recent||[]).length ? `<table class="table"><thead><tr><th>类型</th><th>数量</th><th>时间</th></tr></thead><tbody>${u.recent.map(x=>`<tr><td>${esc(x.kind)}</td><td>${x.quantity} ${esc(x.unit)}</td><td>${new Date(x.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无用量。')}</div>`;
   $('#quota-save').onclick = async () => {
     const updates = {};

@@ -109,6 +109,26 @@ class ContainerPoolPostgresTests(unittest.TestCase):
         with self.assertRaises(container_pool.PoolError):
             self.pool.register("pool-pod-3")
 
+    def test_register_and_assign_share_profile_contract(self):
+        """v64.4 F06: a pod registered with profile 'large' is claimed only by
+        an assign matching that profile; the default pool is unaffected."""
+        self.pool.register("pool-large-1", "10.0.0.5", profile="large")
+        self.assertEqual(self.pool.ready_count(profile="large"), 1)
+        self.assertEqual(self.pool.ready_count(), 0)
+        # Pool for the 'large' profile is claimed by a 'large' turn.
+        job, fence = self._job()
+        assigned = self.pool.assign(job, "w1", fence, profile="large")
+        self.assertEqual(assigned["pod"], "pool-large-1")
+        # Register another default pod and check default assign is unaffected
+        # by the large-profile entry.
+        self.pool.register("pool-default-1", "10.0.0.6")
+        job2, fence2 = self._job()
+        assigned2 = self.pool.assign(job2, "w1", fence2, profile="default")
+        self.assertEqual(assigned2["pod"], "pool-default-1")
+        # The large pod cannot be claimed by a default assign.
+        job3, fence3 = self._job()
+        self.assertIsNone(self.pool.assign(job3, "w1", fence3, profile="default"))
+
 
 if __name__ == "__main__":
     unittest.main()

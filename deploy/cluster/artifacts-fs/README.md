@@ -1,5 +1,13 @@
 # AgentOne artifacts CephFS
 
+节点开发与备份制品统一写入 `/data/agentone-artifacts`，按项目、用途、日期或节点分目录。构建镜像、打包、分发和备份前先检查实际挂载，临时制品也写在该共享盘上：
+
+```sh
+test "$(findmnt -n -M /data/agentone-artifacts -o FSTYPE)" = ceph || exit 1
+```
+
+检查失败时停止写入，防止同名本地目录占满系统根分区。含凭据的备份遵循 [仓库规则](../../../AGENTS.md) 的节点私有存储约束。
+
 - 文件系统 `agentone-artifacts`（meta/data 池：`cephfs.agentone-artifacts.*`），挂载点 `/data/agentone-artifacts`，5 台 K8s 节点共享。
 - 客户端 `client.artifacts`（aes 经典密钥，兼容旧 mount.ceph）：`mon allow r`、`mds allow rw`、`osd allow rw` 到两个池。
 - 挂载参数：`name=artifacts,secretfile=/etc/ceph/artifacts.secret,mds_namespace=agentone-artifacts,noatime,_netdev`，已写入 `/etc/fstab`。

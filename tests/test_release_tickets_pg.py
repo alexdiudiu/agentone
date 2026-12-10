@@ -50,6 +50,10 @@ class RollbackBindingTests(unittest.TestCase):
         self.assertEqual(ledger.run.call_count, 1)
 
     def test_rollback_passes_snapshot_bindings_including_explicit_null(self):
+        # The rollback SELECT now restores the full revision snapshot:
+        # 0 publication_id, 1 generation, 2 model_connection_id,
+        # 3 memory_instance_id, 4 memory_policy, 5 capability_bindings,
+        # 6 source_type, 7 runtime_config, 8 backup_model_connection_id.
         for model, memory in (("old-model", "old-memory"), (None, None)):
             with self.subTest(model=model, memory=memory):
                 ledger = mock.Mock()
@@ -57,7 +61,10 @@ class RollbackBindingTests(unittest.TestCase):
                 def tx():
                     yield ledger
                 ledger._tx = tx
-                ledger.run.return_value = [("old-publication", 1, model, memory)]
+                ledger.run.return_value = [
+                    ("old-publication", 1, model, memory,
+                     {"namespace": "owner"}, {"tool_version_ids": []},
+                     "harness", {"runtime_kind": "container"}, None)]
                 product = ProductStore(ledger)
                 with mock.patch.object(product, 'get_deployment', return_value={
                         'state': 'ACTIVE', 'generation': 2}), mock.patch.object(
@@ -67,6 +74,14 @@ class RollbackBindingTests(unittest.TestCase):
                 self.assertEqual(release.call_args.kwargs['memory_instance_id'], memory)
                 self.assertEqual(release.call_args.kwargs['expected_generation'], 2)
                 self.assertEqual(release.call_args.kwargs['action'], 'ROLLBACK')
+                # v64.3 F04: the full revision snapshot is forwarded, and
+                # explicit nulls (model/memory unbind) stay null.
+                self.assertEqual(release.call_args.kwargs['memory_policy'],
+                                 {"namespace": "owner"})
+                self.assertEqual(release.call_args.kwargs['source_type'], "harness")
+                self.assertEqual(release.call_args.kwargs['runtime_config'],
+                                 {"runtime_kind": "container"})
+                self.assertIsNone(release.call_args.kwargs['backup_model_connection_id'])
 
 
 @unittest.skipUnless(DSN, "LEDGER_DSN not set; skipping release ticket tests")
@@ -90,6 +105,7 @@ class ReleaseTicketTests(unittest.TestCase):
             for owner in (self.owner, self.other):
                 con.run("DELETE FROM release_tickets WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_service_revisions WHERE owner_id=:o", o=owner)
+                con.run("DELETE FROM agent_identities")
                 con.run("DELETE FROM agent_deployments WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_publications WHERE owner_id=:o", o=owner)
                 con.run("DELETE FROM agent_versions WHERE owner_id=:o", o=owner)

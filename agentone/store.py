@@ -159,7 +159,9 @@ class PlatformStore:
                 """SELECT id,name,runtime_kind,spec,created_at,
                           COALESCE(spec->>'_lifecycle_state','ACTIVE')
                      FROM platform_agents
-                    WHERE user_id=:u AND deleted_at IS NULL AND NOT (spec ? '_candidate_of')
+                    WHERE user_id=:u AND deleted_at IS NULL
+                      AND NOT (spec ? '_candidate_of')
+                      AND NOT (spec ? 'runtime_only')
                  ORDER BY created_at""", u=user_id,
             )
             return [

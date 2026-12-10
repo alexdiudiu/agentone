@@ -154,6 +154,7 @@ def test_browser_downloads_only_opted_in_artifacts_from_its_session(enabled, pat
     h._send = Mock()
     h._read_workspace = Mock(return_value=b"\x00\xff")
     h.product = Mock()
+    h.product.deployment_runtime_config.return_value = {"protocols": ["http"]}
     h.product.get_endpoint_session.return_value = {
         "id": "aa", "deployment_id": "dd", "agent_id": "agent",
         "application_id": "app", "end_user_id": "alice"}
@@ -190,7 +191,9 @@ def test_browser_upload_requires_feature_and_bounded_payload():
 
 def test_endpoint_body_limit_is_checked_before_decoding_or_staging():
     h = object.__new__(Handler)
-    h._endpoint_auth = Mock(return_value={"kind": "browser"})
+    h.product = Mock()
+    h.product.deployment_runtime_config.return_value = {"protocols": ["http"]}
+    h._endpoint_auth = Mock(return_value={"kind": "browser", "id": "dd"})
     h.headers = {"Content-Length": "1048577"}
     h._body = Mock()
     h._send = Mock()

@@ -28,10 +28,21 @@ CREATE TABLE IF NOT EXISTS container_pool_entries (
   delivered_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  expires_at TIMESTAMPTZ NOT NULL
+  expires_at TIMESTAMPTZ NOT NULL,
+  profile TEXT NOT NULL DEFAULT 'default'
 );
+ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT 'default';
 CREATE INDEX IF NOT EXISTS container_pool_ready
-  ON container_pool_entries(state, created_at);
+  ON container_pool_entries(state, profile, created_at);
+CREATE TABLE IF NOT EXISTS pool_targets (
+  profile TEXT PRIMARY KEY,
+  desired INT NOT NULL DEFAULT 0,
+  ready INT NOT NULL DEFAULT 0,
+  pending INT NOT NULL DEFAULT 0,
+  weight INT NOT NULL DEFAULT 1,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE pool_targets ADD COLUMN IF NOT EXISTS weight INT NOT NULL DEFAULT 1;
 """
 
 
@@ -77,39 +88,77 @@ class ContainerPool:
                 if statement.strip():
                     con.run(statement)
 
-    def register(self, pod_name, pod_ip=""):
+    def register(self, pod_name, pod_ip="", profile="default"):
         pod_name = str(pod_name or "").strip()
         if not pod_name:
             raise PoolError("pod name required")
         with self.ledger._tx() as con:
             entry = con.run(
                 """INSERT INTO container_pool_entries(
-                       id,pod_name,pod_ip,state,expires_at)
-                   VALUES(:i,:p,:ip,'READY',now()+make_interval(secs => :ttl))
+                       id,pod_name,pod_ip,state,expires_at,profile)
+                   VALUES(:i,:p,:ip,'READY',now()+make_interval(secs => :ttl),:prf)
                    ON CONFLICT (pod_name) DO UPDATE
                      SET pod_ip=excluded.pod_ip, expires_at=excluded.expires_at,
                          updated_at=now()
                      WHERE container_pool_entries.state='READY'
                    RETURNING id""",
                 i=str(uuid.uuid4()), p=pod_name, ip=str(pod_ip or "")[:64],
-                ttl=int(config.CONTAINER_POOL_TTL))
+                ttl=int(config.CONTAINER_POOL_TTL), prf=str(profile or "default"))
             if not entry:
                 raise PoolError("pod is already claimed")
         return {"pod": pod_name, "state": "READY"}
 
-    def ready_count(self):
+    def ready_count(self, profile="default"):
         with self.ledger._tx() as con:
             return con.run(
                 """SELECT count(*) FROM container_pool_entries
-                    WHERE state='READY' AND expires_at>now()""")[0][0]
+                    WHERE state='READY' AND profile=:p AND expires_at>now()""",
+                p=profile)[0][0]
 
-    def assign(self, job_id, worker, fence):
+    def desired(self, pending, cap=None):
+        cap = max(1, int(cap) if cap else 4)
+        return max(1, min(cap, (int(pending) + 1) // 2))
+
+    def set_target(self, profile, desired, ready, pending, weight=1):
+        with self.ledger._tx() as con:
+            con.run(
+                """INSERT INTO pool_targets(profile,desired,ready,pending,weight,updated_at)
+                   VALUES(:p,:d,:r,:q,:w,now())
+                   ON CONFLICT (profile) DO UPDATE SET
+                     desired=EXCLUDED.desired, ready=EXCLUDED.ready,
+                     pending=EXCLUDED.pending, weight=EXCLUDED.weight,
+                     updated_at=now()""",
+                p=profile, d=int(desired), r=int(ready), q=int(pending),
+                w=max(1, int(weight)))
+
+    def targets(self):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT profile,desired,ready,pending,weight,updated_at
+                     FROM pool_targets ORDER BY profile""")
+        return [{'profile': r[0], 'desired': int(r[1]), 'ready': int(r[2]),
+                 'pending': int(r[3]), 'weight': int(r[4]),
+                 'updated_at': r[5]} for r in rows]
+
+    def profile_pending(self):
+        """QUEUED agent turns grouped by the pool profile their payload names
+        (payload->>'pool_profile', defaulted to 'default')."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT COALESCE(payload->>'pool_profile','default'),count(*)
+                     FROM ledger_jobs
+                    WHERE state='QUEUED' AND kind='agent_turn'
+                    GROUP BY 1 ORDER BY 1""")
+        return {r[0]: int(r[1]) for r in rows}
+
+    def assign(self, job_id, worker, fence, profile="default"):
         """Worker side: bind a turn to a READY pod inside one transaction."""
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,pod_name,pod_ip FROM container_pool_entries
-                    WHERE state='READY' AND expires_at>now()
-                    ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1""")
+                    WHERE state='READY' AND profile=:prf AND expires_at>now()
+                    ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1""",
+                prf=str(profile or "default"))
             if not rows:
                 return None
             entry_id, pod_name, pod_ip = rows[0]

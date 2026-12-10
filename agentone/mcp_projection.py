@@ -19,7 +19,17 @@ def sync(con, owner, row):
     """Caller holds the owner lock and commits catalog + projections together."""
     seen=[]
     for tool in row['tools'] or []:
-        name=tool['name'];tid=str(uuid.uuid5(uuid.NAMESPACE_URL,'agentone:mcp:'+row['id']+':'+name))
+        name=tool['name']
+        # Projections are owner-scoped, including builtin servers shared by
+        # every tenant user: the same catalog name must not reuse one row
+        # across owners, or only the first owner can bind it.
+        existing=con.run('''SELECT id FROM tools
+            WHERE source='mcp' AND source_ref=:s AND name=:n
+              AND owner_id IS NOT DISTINCT FROM :o LIMIT 1''',
+            s=row['id'],n=row['name']+'.'+name,o=owner)
+        tid=(existing[0][0] if existing else str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            'agentone:mcp:'+str(owner)+':'+row['id']+':'+name)))
         seen.append(tid)
         con.run('''INSERT INTO tools(id,owner_id,source,source_ref,scope,name,description,state)
             VALUES(:i,:o,'mcp',:s,'tenant',:n,:d,'ACTIVE')

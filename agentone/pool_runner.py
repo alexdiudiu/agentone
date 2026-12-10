@@ -48,9 +48,11 @@ def request(method, path, body=None):
 
 
 def register():
+    profile = os.environ.get("AGENTONE_POOL_PROFILE") or "default"
     while True:
         status, body = request("POST", "/api/runtime/pool/register",
-                               {"pod_name": POD, "pod_ip": ""})
+                               {"pod_name": POD, "pod_ip": "",
+                                "profile": profile})
         if status == 200:
             return True
         if status == 403:

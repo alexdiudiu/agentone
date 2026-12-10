@@ -36,12 +36,17 @@ case "$mode" in
       exit 2
     fi
     # Each suite also queries current_database() and enforces *_test in code.
+    # v64.4: includes every tests/*_pg.py plus the non-*_pg DB-dependent groups
+    # (ledger/recovery/lifecycle/etc) that are not covered by *_pg.py alone.
     selected=(
       tests/test_task_ledger.py tests/test_phase1_recovery.py tests/test_cluster_resource_lifecycle.py
       tests/test_vpc_lifecycle.py tests/test_batch_a_product.py tests/test_batch_c_capabilities.py
       tests/test_v42_concurrency.py tests/test_memory_retrieval.py tests/test_images.py tests/test_registry_token.py tests/test_container_pool.py
-      tests/test_tenant_members.py tests/test_review_pg.py tests/test_admission_pg.py tests/test_tool_center_pg.py
+      tests/test_tenant_members.py
+      tests/test_review_pg.py tests/test_admission_pg.py tests/test_tool_center_pg.py
       tests/test_release_tickets_pg.py tests/test_v59_governance_pg.py tests/test_component_lifecycle_pg.py tests/test_sandbox_templates_pg.py tests/test_mcp_projection_pg.py
+      tests/test_identity_pg.py tests/test_mcp_builtin_pg.py tests/test_memory_instances_pg.py
+      tests/test_sandbox_services_pg.py tests/test_service_bindings_pg.py tests/test_session_store_pg.py
       tests/test_batch_service_revisions.py
     )
     ;;

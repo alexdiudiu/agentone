@@ -323,6 +323,7 @@ ALTER TABLE skill_versions ADD COLUMN IF NOT EXISTS manifest JSONB NOT NULL DEFA
 ALTER TABLE skill_versions ADD COLUMN IF NOT EXISTS checksum TEXT;
 ALTER TABLE skill_versions ADD COLUMN IF NOT EXISTS size_bytes BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE skill_versions ADD COLUMN IF NOT EXISTS entry TEXT NOT NULL DEFAULT 'SKILL.md';
+
 CREATE TABLE IF NOT EXISTS memory_items (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -340,9 +341,13 @@ CREATE TABLE IF NOT EXISTS memory_items (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS memory_instance_id TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS memory_items_instance_key ON memory_items(
+ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS deployment_id TEXT;
+ALTER TABLE memory_items ADD COLUMN IF NOT EXISTS project_id TEXT;
+DROP INDEX IF EXISTS memory_items_instance_key;
+CREATE UNIQUE INDEX IF NOT EXISTS memory_items_scope_key ON memory_items(
   owner_id, COALESCE(application_id, ''), COALESCE(end_user_id, ''),
   COALESCE(memory_instance_id, ''), (CASE WHEN memory_instance_id IS NULL THEN agent_id ELSE '' END),
+  COALESCE(deployment_id, ''), COALESCE(project_id, ''),
   COALESCE(session_id, ''), scope, key
 );
 DROP INDEX IF EXISTS memory_items_key;
@@ -372,6 +377,10 @@ CREATE TABLE IF NOT EXISTS memory_facts (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS memory_instance_id TEXT;
+ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS deployment_id TEXT;
+ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS project_id TEXT;
+CREATE INDEX IF NOT EXISTS memory_facts_scope
+  ON memory_facts(owner_id, memory_instance_id, deployment_id, end_user_id, session_id);
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS revision INT NOT NULL DEFAULT 1;
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS supersedes TEXT;
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
@@ -2370,12 +2379,16 @@ class CapabilityStore:
                             AND COALESCE(end_user_id,'')=COALESCE(:u,'')
                             AND (CAST(:m AS TEXT) IS NOT NULL OR agent_id=:g)
                             AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
+                            AND deployment_id IS NOT DISTINCT FROM CAST(:d AS TEXT)
+                            AND project_id IS NOT DISTINCT FROM CAST(:p AS TEXT)
                             AND COALESCE(session_id,'')=COALESCE(:s,'')
                             AND scope=:sc AND key=:k""" +
                        (" FOR UPDATE" if for_update else ""),
                        o=scope_ctx['owner_id'], a=scope_ctx.get('application_id'),
                        u=scope_ctx.get('end_user_id'),
-                       g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'), s=session_id, sc=scope, k=key)
+                       g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'),
+                       d=scope_ctx.get('deployment_id'), p=scope_ctx.get('project_id'),
+                       s=session_id, sc=scope, k=key)
         return rows[0] if rows else None, session_id
 
     def memory_get(self, scope_ctx, scope, key):
@@ -2395,13 +2408,17 @@ class CapabilityStore:
                                 AND COALESCE(application_id,'')=COALESCE(:a,'')
                                 AND COALESCE(end_user_id,'')=COALESCE(:u,'')
                                 AND (CAST(:m AS TEXT) IS NOT NULL OR agent_id=:g)
-                            AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
+                                AND memory_instance_id IS NOT DISTINCT FROM CAST(:m AS TEXT)
+                                AND deployment_id IS NOT DISTINCT FROM CAST(:d AS TEXT)
+                                AND project_id IS NOT DISTINCT FROM CAST(:p AS TEXT)
                                 AND COALESCE(session_id,'')=COALESCE(:s,'')
                                 AND scope=:sc AND state='ACTIVE'
                               ORDER BY key""",
                            o=scope_ctx['owner_id'], a=scope_ctx.get('application_id'),
                            u=scope_ctx.get('end_user_id'),
-                           g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'), s=session_id, sc=scope)
+                           g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'),
+                           d=scope_ctx.get('deployment_id'), p=scope_ctx.get('project_id'),
+                           s=session_id, sc=scope)
             return [{'key': r[0], 'revision': r[1], 'updated_at': r[2]}
                     for r in rows]
 
@@ -2437,12 +2454,15 @@ class CapabilityStore:
                 item_id = _id()
                 con.run("""INSERT INTO memory_items(id,owner_id,application_id,
                            end_user_id,agent_id,session_id,scope,key,value,memory_instance_id,
+                           deployment_id,project_id,
                            revision,state,provenance,content_sha256,index_state)
-                           VALUES(:i,:o,:a,:u,:g,:s,:sc,:k,:v,:m,1,'ACTIVE',
+                           VALUES(:i,:o,:a,:u,:g,:s,:sc,:k,:v,:m,:d,:pj,1,'ACTIVE',
                                   (:p)::jsonb,:h,'PENDING')""",
                         i=item_id, o=scope_ctx['owner_id'],
                         a=scope_ctx.get('application_id'),
-                        u=scope_ctx.get('end_user_id'), g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'),
+                        u=scope_ctx.get('end_user_id'), g=scope_ctx['agent_id'],
+                        m=scope_ctx.get('memory_instance_id'),
+                        d=scope_ctx.get('deployment_id'), pj=scope_ctx.get('project_id'),
                         s=session_id, sc=scope, k=key, v=value,
                         p=json.dumps(provenance or {}), h=digest)
                 result = {'id': item_id, 'key': key, 'revision': 1,
@@ -2483,6 +2503,107 @@ class CapabilityStore:
                                        'delete', revision)
         return True
 
+    def purge_end_user(self, owner, instance_id, end_user_id,
+                       deployment_id=None):
+        """Delete one final user's memory inside an instance (data subject request)."""
+        end_user_id = str(end_user_id or '').strip()
+        if not end_user_id or len(end_user_id.encode()) > 200:
+            raise CapabilityError('end_user_id required (<=200 bytes)')
+        from .lifecycle import lock_owner
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            rows = con.run(
+                """SELECT 1 FROM memory_instances
+                    WHERE id=:i AND owner_id=:o AND state!='DELETED'""",
+                i=instance_id, o=owner)
+            if not rows:
+                raise CapabilityError('memory instance not found')
+            clauses = ["owner_id=:o", "memory_instance_id=:i",
+                       "end_user_id=:u", "state!='DELETED'"]
+            params = {"o": owner, "i": instance_id, "u": end_user_id}
+            if deployment_id:
+                clauses.append("deployment_id=:d")
+                params["d"] = deployment_id
+            where = " AND ".join(clauses)
+            facts = con.run(
+                "SELECT id,revision FROM memory_facts WHERE " + where +
+                " FOR UPDATE", **params)
+            items = con.run(
+                "SELECT id,revision FROM memory_items WHERE " + where +
+                " FOR UPDATE", **params)
+            for fact_id, revision in facts:
+                con.run(
+                    """UPDATE memory_facts SET state='DELETED',text='',
+                           revision=revision+1,index_state='PENDING',updated_at=now()
+                         WHERE id=:i""", i=fact_id)
+                self._enqueue_memory_index(
+                    con, owner, 'fact', fact_id, 'delete', int(revision) + 1)
+            for item_id, revision in items:
+                con.run(
+                    """UPDATE memory_items SET state='DELETED',value='',
+                           revision=revision+1,index_state='PENDING',updated_at=now()
+                         WHERE id=:i""", i=item_id)
+                self._enqueue_memory_index(
+                    con, owner, 'item', item_id, 'delete', int(revision) + 1)
+            con.run("""UPDATE memory_fact_changes SET state='REJECTED'
+                        WHERE owner_id=:o AND state='PENDING'
+                          AND fact_id = ANY(CAST(:ids AS text[]))""",
+                    o=owner, ids=[r[0] for r in facts])
+        return {'end_user_id': end_user_id, 'deployment_id': deployment_id,
+                'facts': len(facts), 'items': len(items)}
+
+    def expire_retained(self, limit=500):
+        """Expire memory older than the effective instance/service retention."""
+        expired = {'facts': 0, 'items': 0}
+        with self.ledger._tx() as con:
+            facts = con.run(
+                """SELECT f.id,f.owner_id,f.revision
+                     FROM memory_facts f
+                     JOIN memory_instances m ON m.id=f.memory_instance_id
+                     LEFT JOIN agent_deployments d ON d.id=f.deployment_id
+                     LEFT JOIN agent_service_revisions r ON r.id=(
+                       SELECT id FROM agent_service_revisions
+                        WHERE deployment_id=d.id ORDER BY generation DESC LIMIT 1)
+                    WHERE f.state IN ('ACTIVE','CANDIDATE')
+                      AND COALESCE((r.memory_policy->>'retention_days')::int,
+                                   m.retention_days, 0) > 0
+                      AND f.updated_at < now() -
+                          (COALESCE((r.memory_policy->>'retention_days')::int,
+                                    m.retention_days) || ' days')::interval
+                    LIMIT :n FOR UPDATE OF f""", n=limit)
+            items = con.run(
+                """SELECT i.id,i.owner_id,i.revision
+                     FROM memory_items i
+                     JOIN memory_instances m ON m.id=i.memory_instance_id
+                     LEFT JOIN agent_deployments d ON d.id=i.deployment_id
+                     LEFT JOIN agent_service_revisions r ON r.id=(
+                       SELECT id FROM agent_service_revisions
+                        WHERE deployment_id=d.id ORDER BY generation DESC LIMIT 1)
+                    WHERE i.state='ACTIVE'
+                      AND COALESCE((r.memory_policy->>'retention_days')::int,
+                                   m.retention_days, 0) > 0
+                      AND i.updated_at < now() -
+                          (COALESCE((r.memory_policy->>'retention_days')::int,
+                                    m.retention_days) || ' days')::interval
+                    LIMIT :n FOR UPDATE OF i""", n=limit)
+            for fact_id, owner, revision in facts:
+                con.run(
+                    """UPDATE memory_facts SET state='DELETED',text='',
+                           revision=revision+1,index_state='PENDING',updated_at=now()
+                         WHERE id=:i""", i=fact_id)
+                self._enqueue_memory_index(
+                    con, owner, 'fact', fact_id, 'delete', int(revision) + 1)
+            for item_id, owner, revision in items:
+                con.run(
+                    """UPDATE memory_items SET state='DELETED',value='',
+                           revision=revision+1,index_state='PENDING',updated_at=now()
+                         WHERE id=:i""", i=item_id)
+                self._enqueue_memory_index(
+                    con, owner, 'item', item_id, 'delete', int(revision) + 1)
+        expired['facts'] = len(facts)
+        expired['items'] = len(items)
+        return expired
+
     def memory_delete_by_id(self, owner, item_id, expected_revision=None):
         """Management delete by stable id, so the full scope is implicit."""
         with self.ledger._tx() as con:
@@ -2522,6 +2643,10 @@ class CapabilityStore:
         if instance_id:
             clauses.append("memory_instance_id=:m")
             params["m"] = instance_id
+            for field in ("deployment_id", "project_id"):
+                if scope_ctx.get(field):
+                    clauses.append(field + "=:" + field)
+                    params[field] = scope_ctx[field]
         else:
             clauses.extend(("memory_instance_id IS NULL", "agent_id=:g"))
             params["g"] = agent_id
@@ -2551,7 +2676,8 @@ class CapabilityStore:
                                  "match": {"value": session_id}})
                 must.append({"key": "scope", "match": {
                     "value": "session" if session_id else "long_term"}})
-                for field in ("application_id", "end_user_id"):
+                for field in ("application_id", "end_user_id",
+                              "deployment_id", "project_id"):
                     if scope_ctx.get(field) is not None:
                         must.append({"key": field, "match": {"value": scope_ctx[field]}})
                 hits = ai.search(vector, query_filter={"must": must},
@@ -2592,27 +2718,31 @@ class CapabilityStore:
 
     def memory_list_owner(self, owner, agent_id=None, scope=None,
                           application_id=None, end_user_id=None,
-                          session_id=None, limit=200):
+                          session_id=None, memory_instance_id=None,
+                          limit=200):
         """Management view: metadata only, values are revealed separately."""
         clauses = ["owner_id=:o", "state='ACTIVE'"]
         params = {'o': owner, 'n': min(int(limit), 500)}
         for name, value in (
                 ('agent_id', agent_id), ('scope', scope),
                 ('application_id', application_id),
-                ('end_user_id', end_user_id), ('session_id', session_id)):
+                ('end_user_id', end_user_id), ('session_id', session_id),
+                ('memory_instance_id', memory_instance_id)):
             if value is not None:
                 clauses.append('%s=:%s' % (name, name))
                 params[name] = value
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,agent_id,application_id,end_user_id,session_id,
-                          scope,key,revision,index_state,updated_at
+                          scope,key,revision,index_state,updated_at,
+                          memory_instance_id
                      FROM memory_items WHERE """ + " AND ".join(clauses) +
                 " ORDER BY updated_at DESC LIMIT :n", **params)
             return [{'id': r[0], 'agent_id': r[1], 'application_id': r[2],
                      'end_user_id': r[3], 'session_id': r[4], 'scope': r[5],
                      'key': r[6], 'revision': r[7], 'index_state': r[8],
-                     'updated_at': r[9]} for r in rows]
+                     'updated_at': r[9], 'memory_instance_id': r[10]}
+                    for r in rows]
 
     def memory_item_reveal(self, owner, item_id, actor='owner'):
         with self.ledger._tx() as con:
@@ -3354,10 +3484,35 @@ class CapabilityStore:
         approval_tools = approval_raw.get('tools') or {}
         if not isinstance(approval_tools, dict):
             raise CapabilityError('approval.tools must be an object')
+        slots_raw = raw.get('slot_policy') or {}
+        slot_policy = {}
+        if slots_raw:
+            if not isinstance(slots_raw, dict):
+                raise CapabilityError('slot_policy must be an object')
+            def limit(name, default, maximum):
+                try:
+                    value = int(slots_raw.get(name, default))
+                except (TypeError, ValueError):
+                    raise CapabilityError(name + ' must be an integer') from None
+                if value < 0 or value > maximum:
+                    raise CapabilityError('%s must be 0..%s' % (name, maximum))
+                return value
+            kinds = slots_raw.get('sandbox_kinds') or []
+            if not isinstance(kinds, list) or any(
+                    kind not in ('code', 'browser', 'aio') for kind in kinds):
+                raise CapabilityError(
+                    'sandbox_kinds must contain code, browser or aio')
+            slot_policy = {
+                'sandbox_max': limit('sandbox_max', 4, 20),
+                'mcp_max': limit('mcp_max', 3, 10),
+                'knowledge_max': limit('knowledge_max', 10, 50),
+                'skill_max': limit('skill_max', 20, 100),
+                'sandbox_kinds': list(dict.fromkeys(kinds))}
         return {'memory': memory, 'skill_version_ids': skills,
                 'knowledge_version_ids': knowledge, 'mcp': mcp,
                 'mcp_external': external,
                 'tool_version_ids': tool_versions,
+                'slot_policy': slot_policy,
                 'loop': normalize_loop(raw.get('loop')),
                 'tools': {'code': bool(tools_raw.get('code')),
                           'browser': bool(tools_raw.get('browser'))},

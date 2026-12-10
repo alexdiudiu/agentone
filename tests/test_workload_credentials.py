@@ -203,6 +203,9 @@ def test_job_context_rejects_missing_or_stale_fence():
         def get_version(self, *args):
             return {"id": "v"}
 
+        def apply_service_bindings(self, version, session):
+            return dict(version)
+
     handler = object.__new__(Handler)
     handler.ledger = Ledger()
     handler.product = Product()

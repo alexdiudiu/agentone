@@ -66,6 +66,7 @@ class ApplicationIsolationTests(unittest.TestCase):
             con.run("DELETE FROM usage_events WHERE owner_id=:o", o=self.owner)
             con.run("DELETE FROM audit_events WHERE owner_id=:o", o=self.owner)
             con.run("DELETE FROM agent_service_revisions WHERE owner_id=:o", o=self.owner)
+            con.run("DELETE FROM agent_identities")
             con.run("DELETE FROM agent_deployments WHERE owner_id=:o", o=self.owner)
             con.run("DELETE FROM agent_publications WHERE owner_id=:o", o=self.owner)
             con.run("DELETE FROM agent_versions WHERE owner_id=:o", o=self.owner)

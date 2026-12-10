@@ -8,6 +8,7 @@ from contextlib import nullcontext
 import hashlib
 import logging
 import json
+import re
 import secrets
 import time
 import urllib.request
@@ -88,6 +89,52 @@ CREATE TABLE IF NOT EXISTS agent_deployments (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS skill_distributions (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES platform_users(id),
+  skill_version_id TEXT NOT NULL,
+  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id),
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(skill_version_id, deployment_id)
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  owner_id TEXT NOT NULL,
+  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  external_ref TEXT NOT NULL DEFAULT '',
+  memory_scope_key TEXT NOT NULL DEFAULT '',
+  workspace_key TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(deployment_id, name)
+);
+CREATE TABLE IF NOT EXISTS project_files (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  bytes INT NOT NULL DEFAULT 0,
+  object_key TEXT NOT NULL,
+  artifact BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(project_id, name)
+);
+CREATE TABLE IF NOT EXISTS agent_identities (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES platform_users(id),
+  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id),
+  name TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  scopes JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(deployment_id)
+);
+ALTER TABLE agent_deployments ADD COLUMN IF NOT EXISTS identity_id TEXT;
 CREATE TABLE IF NOT EXISTS agent_service_revisions (
   id TEXT PRIMARY KEY,
   deployment_id TEXT NOT NULL REFERENCES agent_deployments(id),
@@ -144,19 +191,6 @@ CREATE TABLE IF NOT EXISTS session_stores (
 );
 CREATE INDEX IF NOT EXISTS session_stores_owner
   ON session_stores(owner_id, created_at DESC);
-CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  owner_id TEXT NOT NULL,
-  deployment_id TEXT NOT NULL REFERENCES agent_deployments(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  external_ref TEXT NOT NULL DEFAULT '',
-  memory_scope_key TEXT NOT NULL DEFAULT '',
-  workspace_key TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL DEFAULT 'ACTIVE',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE(deployment_id, name)
-);
 CREATE TABLE IF NOT EXISTS service_candidates (
   deployment_id TEXT PRIMARY KEY REFERENCES agent_deployments(id) ON DELETE CASCADE,
   tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -419,7 +453,27 @@ CREATE TABLE IF NOT EXISTS memory_instances (
   UNIQUE (owner_id, name)
 );
 ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'ACTIVE';
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS retention_days INTEGER;
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS namespace_strategy TEXT NOT NULL DEFAULT 'service';
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS deployment_id TEXT;
+ALTER TABLE memory_instances ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE UNIQUE INDEX IF NOT EXISTS memory_instances_one_deployment
+  ON memory_instances(deployment_id) WHERE deployment_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS memory_instances_one_default
+  ON memory_instances(owner_id) WHERE is_default AND state!='DELETED';
+ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS memory_policy
+  JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS capability_bindings
+  JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS source_type
+  TEXT NOT NULL DEFAULT 'harness';
+ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS runtime_config
+  JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS model_connection_id
+  TEXT REFERENCES model_connections(id);
+ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS backup_model_connection_id
   TEXT REFERENCES model_connections(id);
 ALTER TABLE agent_service_revisions ADD COLUMN IF NOT EXISTS memory_instance_id
   TEXT REFERENCES memory_instances(id);
@@ -540,6 +594,11 @@ DEFAULT_QUOTAS = {
     'files_per_session': (64, 1, 1000),
     'session_bytes': (8388608, 1048576, 1073741824),
     'application_turns_per_minute': (60, 1, 6000),
+    'mcp_turns_per_minute': (60, 1, 6000),
+    'a2a_turns_per_minute': (60, 1, 6000),
+    'agui_turns_per_minute': (60, 1, 6000),
+    'project_files': (200, 1, 5000),
+    'project_bytes': (536870912, 1048576, 10737418240),
 }
 NOTIFICATION_EVENTS = ('approval', 'turn_failed')
 
@@ -610,7 +669,7 @@ class ProductStore:
                 INSERT INTO session_stores(id,owner_id,deployment_id,name)
                 SELECT 'store-' || d.id, d.owner_id, d.id, d.name
                   FROM agent_deployments d
-                 WHERE NOT EXISTS (
+                 WHERE d.state!='DEBUG' AND NOT EXISTS (
                        SELECT 1 FROM session_stores s
                         WHERE s.deployment_id=d.id)
                 ON CONFLICT DO NOTHING
@@ -867,6 +926,16 @@ class ProductStore:
 
     # ---------------------------------------------------------- deployments
     @staticmethod
+    def _require_vpc(con, owner, vpc_id):
+        if not vpc_id or not con.run("SELECT to_regclass('vpcs')")[0][0]:
+            raise ProductError('VPC not available')
+        rows = con.run(
+            """SELECT 1 FROM vpcs WHERE id=:i AND tenant=:o AND state='ACTIVE'""",
+            i=vpc_id, o=owner)
+        if not rows:
+            raise ProductError('VPC not found or not active')
+
+    @staticmethod
     def _require_model_connection(con, owner, connection_id):
         if connection_id is not None and (
             not isinstance(connection_id, str) or not connection_id or not con.run(
@@ -875,7 +944,203 @@ class ProductStore:
         ):
             raise ProductError('active model connection not found')
 
-    def create_memory_instance(self, owner, name, engine, model_connection_id=None):
+    @staticmethod
+    def _memory_policy(policy):
+        policy = dict(policy or {})
+        namespace = 'service'
+        retention = policy.get('retention_days')
+        if retention is not None:
+            try:
+                retention = int(retention)
+            except (TypeError, ValueError):
+                raise ProductError('retention_days must be an integer') from None
+            if retention < 0 or retention > 3650:
+                raise ProductError('retention_days must be 0..3650')
+        extraction = str(policy.get('extraction') or 'candidate')
+        if extraction not in ('candidate', 'auto', 'off'):
+            raise ProductError('memory extraction must be candidate, auto or off')
+        return {'namespace': namespace, 'retention_days': retention,
+                'long_term': bool(policy.get('long_term', True)),
+                'session': bool(policy.get('session', True)),
+                'extraction': extraction}
+
+    SERVICE_BINDING_KEYS = ('mcp_external', 'tool_version_ids', 'tools',
+                            'knowledge_version_ids', 'skill_version_ids')
+
+    @staticmethod
+    def _runtime_config(value):
+        value = dict(value or {})
+        raw_protocols = value.get('protocols')
+        if raw_protocols is None:
+            raw_protocols = [value.get('protocol') or 'http']
+        if not isinstance(raw_protocols, list) or not raw_protocols:
+            raise ProductError('protocols must be a non-empty list')
+        protocols = []
+        for item in raw_protocols:
+            protocol = str(item or '')
+            if protocol not in ('http', 'mcp', 'a2a', 'agui'):
+                raise ProductError('protocol must be http, mcp, a2a or agui')
+            if protocol not in protocols:
+                protocols.append(protocol)
+        if not protocols:
+            raise ProductError('at least one protocol is required')
+        session_affinity = bool(value.get('session_affinity'))
+        primary = str(value.get('primary_protocol') or protocols[0])
+        if primary not in protocols:
+            raise ProductError('primary_protocol must be one of protocols')
+        runtime_kind = str(value.get('runtime_kind') or 'container')
+        if runtime_kind not in ('container', 'cube', 'vm'):
+            raise ProductError('runtime_kind must be container, cube or vm')
+        network = str(value.get('network_mode') or 'public')
+        if network not in ('public', 'vpc', 'both'):
+            raise ProductError('network_mode must be public, vpc or both')
+        lifecycle = value.get('lifecycle') or {}
+        if not isinstance(lifecycle, dict):
+            raise ProductError('lifecycle must be an object')
+        idle = lifecycle.get('idle_seconds')
+        maximum = lifecycle.get('max_seconds')
+        for name, item in (('idle_seconds', idle), ('max_seconds', maximum)):
+            if item is not None:
+                try:
+                    item = int(item)
+                except (TypeError, ValueError):
+                    raise ProductError(name + ' must be an integer') from None
+                if item < 60 or item > 86400 * 7:
+                    raise ProductError(name + ' must be 60..604800')
+        resources = value.get('resources') or {}
+        if not isinstance(resources, dict):
+            raise ProductError('resources must be an object')
+        clean_resources = {}
+        for key in ('cpu', 'memory'):
+            if not resources.get(key):
+                continue
+            item = str(resources[key])
+            pattern = r'^(\d+(?:\.\d+)?|\d+m)$' if key == 'cpu' else r'^\d+(?:Mi|Gi)$'
+            if not re.match(pattern, item):
+                raise ProductError('invalid %s resource value' % key)
+            clean_resources[key] = item
+        environment = value.get('environment') or {}
+        if not isinstance(environment, dict) or len(environment) > 50:
+            raise ProductError('environment must be an object (<=50 keys)')
+        network_config = value.get('network_config') or {}
+        if not isinstance(network_config, dict):
+            raise ProductError('network_config must be an object')
+        if network in ('vpc', 'both') and not network_config.get('vpc_id'):
+            raise ProductError('vpc network requires vpc_id')
+        image_ref = str(value.get('image_ref') or '')
+        image_digest = str(value.get('image_digest') or '')
+        pool = value.get('pool') or {}
+        if not isinstance(pool, dict):
+            raise ProductError('pool must be an object')
+        pool_profile = pool.get('profile')
+        if pool_profile is None:
+            pool_profile = 'default'
+        else:
+            pool_profile = str(pool_profile)
+            if not re.match(r'^[a-z0-9][a-z0-9._-]{0,63}$', pool_profile):
+                raise ProductError(
+                    'pool.profile must match ^[a-z0-9][a-z0-9._-]{0,63}$')
+        return {
+            'protocol': primary, 'protocols': protocols,
+            'primary_protocol': primary,
+            'session_affinity': session_affinity,
+            'network_mode': network,
+            'runtime_kind': runtime_kind,
+            'network_config': network_config,
+            'lifecycle': {'idle_seconds': idle, 'max_seconds': maximum},
+            'resources': clean_resources,
+            'environment': {str(k): str(v) for k, v in environment.items()},
+            'pool': {'profile': pool_profile},
+            'image_ref': image_ref, 'image_digest': image_digest}
+
+    def publication_version_id(self, owner, publication_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT version_id FROM agent_publications
+                    WHERE id=:p AND owner_id=:o AND state='ONLINE'""",
+                p=publication_id, o=owner)
+        if not rows:
+            raise ProductError('online publication not found')
+        return rows[0][0]
+
+    def normalize_capability_bindings(self, owner, version_id, overrides):
+        """Validate service-level concrete bindings against the version."""
+        if not overrides:
+            return {}
+        if not isinstance(overrides, dict):
+            raise ProductError('capability_bindings must be an object')
+        unknown = set(overrides) - set(self.SERVICE_BINDING_KEYS)
+        if unknown:
+            raise ProductError('unsupported capability binding: ' +
+                               ', '.join(sorted(unknown)))
+        from .capabilities import CapabilityError, CapabilityStore
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT capabilities FROM agent_versions
+                    WHERE id=:v AND owner_id=:o""", v=version_id, o=owner)
+        version_caps = (rows[0][0] if rows else {}) or {}
+        slots = version_caps.get('slot_policy') or {}
+        caps = CapabilityStore(self.ledger)
+        stored = {}
+        try:
+            if 'mcp_external' in overrides:
+                stored['mcp_external'] = caps.normalize(
+                    owner, {'mcp_external': overrides['mcp_external']})['mcp_external']
+            if 'knowledge_version_ids' in overrides:
+                stored['knowledge_version_ids'] = caps.normalize(
+                    owner, {'knowledge_version_ids':
+                            overrides['knowledge_version_ids']})['knowledge_version_ids']
+            if 'skill_version_ids' in overrides:
+                stored['skill_version_ids'] = caps.normalize(
+                    owner, {'skill_version_ids':
+                            overrides['skill_version_ids']})['skill_version_ids']
+            if 'tool_version_ids' in overrides or 'tools' in overrides:
+                normalized = caps.normalize(owner, {
+                    'tool_version_ids': overrides.get('tool_version_ids') or [],
+                    'tools': overrides.get('tools') or {}})
+                stored['tool_version_ids'] = normalized['tool_version_ids']
+                stored['tools'] = normalized['tools']
+        except CapabilityError as exc:
+            raise ProductError(str(exc)) from None
+        limits = {'sandbox_max': ('tool_version_ids', 'sandbox_max', 4),
+                  'mcp_max': ('mcp_external', 'mcp_max', 3),
+                  'knowledge_max': ('knowledge_version_ids', 'knowledge_max', 10),
+                  'skill_max': ('skill_version_ids', 'skill_max', 20)}
+        if slots:
+            for slot_key, (binding_key, limit_key, default) in limits.items():
+                if binding_key in stored:
+                    maximum = int(slots.get(limit_key, default))
+                    if len(stored[binding_key] or []) > maximum:
+                        raise ProductError(
+                            '%s exceeds version slot limit %s' %
+                            (binding_key, maximum))
+        return {key: stored[key] for key in self.SERVICE_BINDING_KEYS
+                if key in stored}
+
+    def _version_binding_snapshot(self, con, owner, version_id):
+        rows = con.run(
+            """SELECT capabilities FROM agent_versions
+                WHERE id=:v AND owner_id=:o""", v=version_id, o=owner)
+        caps = (rows[0][0] if rows else {}) or {}
+        return {key: caps[key] for key in self.SERVICE_BINDING_KEYS
+                if caps.get(key) is not None}
+
+    def apply_service_bindings(self, version, session):
+        result = dict(version)
+        caps = dict(result.get('capabilities') or {})
+        bindings = (session or {}).get('capability_bindings') or {}
+        for key in self.SERVICE_BINDING_KEYS:
+            if key in bindings:
+                caps[key] = bindings[key]
+        result['capabilities'] = caps
+        runtime = (session or {}).get('runtime_config') or {}
+        if runtime.get('runtime_kind'):
+            result['runtime_kind'] = runtime['runtime_kind']
+        return result
+
+    def create_memory_instance(self, owner, name, engine, model_connection_id=None,
+                               description='', retention_days=None,
+                               is_default=False):
         name = str(name or '').strip()
         if not name or len(name.encode()) > 120 or name.startswith('__deleted_component__:'):
             raise ProductError('memory instance name required (<=120 bytes)')
@@ -883,18 +1148,54 @@ class ProductStore:
             raise ProductError('memory engine must be mem0 or explicit')
         if (engine == 'mem0') != (model_connection_id is not None):
             raise ProductError('Mem0 requires a model connection; explicit memory has no model')
+        if retention_days is not None:
+            try:
+                retention_days = int(retention_days)
+            except (TypeError, ValueError):
+                raise ProductError('retention_days must be an integer') from None
+            if retention_days < 0 or retention_days > 3650:
+                raise ProductError('retention_days must be 0..3650')
         instance_id = _id()
         with self.ledger._tx() as con:
+            lock_owner(con, owner)
             self._require_model_connection(con, owner, model_connection_id)
+            if is_default:
+                con.run("""UPDATE memory_instances SET is_default=FALSE,updated_at=now()
+                           WHERE owner_id=:o AND is_default""", o=owner)
             rows = con.run(
-                """INSERT INTO memory_instances(id,owner_id,name,engine,model_connection_id)
-                   VALUES(:i,:o,:n,:e,:m) ON CONFLICT (owner_id,name) DO NOTHING
+                """INSERT INTO memory_instances(id,owner_id,name,engine,model_connection_id,
+                       description,retention_days,is_default)
+                   VALUES(:i,:o,:n,:e,:m,:d,:r,:default_flag)
+                   ON CONFLICT (owner_id,name) DO NOTHING
                    RETURNING created_at""",
-                i=instance_id, o=owner, n=name, e=engine, m=model_connection_id)
+                i=instance_id, o=owner, n=name, e=engine, m=model_connection_id,
+                d=str(description or '')[:500], r=retention_days,
+                default_flag=bool(is_default))
             if not rows:
                 raise ProductError('memory instance name already in use')
         return {'id': instance_id, 'name': name, 'engine': engine,
-                'model_connection_id': model_connection_id, 'created_at': rows[0][0]}
+                'model_connection_id': model_connection_id,
+                'description': str(description or '')[:500],
+                'retention_days': retention_days, 'is_default': bool(is_default),
+                'created_at': rows[0][0]}
+
+    def set_default_memory_instance(self, owner, instance_id, is_default=True):
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            rows = con.run(
+                """SELECT 1 FROM memory_instances
+                   WHERE id=:i AND owner_id=:o AND state='ACTIVE'""",
+                i=instance_id, o=owner)
+            if not rows:
+                raise ProductError('memory instance not found')
+            if is_default:
+                con.run("""UPDATE memory_instances SET is_default=FALSE,updated_at=now()
+                           WHERE owner_id=:o AND is_default AND id!=:i""",
+                        o=owner, i=instance_id)
+            con.run("""UPDATE memory_instances SET is_default=:d,updated_at=now()
+                       WHERE id=:i AND owner_id=:o""",
+                    d=bool(is_default), i=instance_id, o=owner)
+        return {'id': instance_id, 'is_default': bool(is_default)}
 
     def bind_memory_model(self, owner, instance_id, model_connection_id):
         with self.ledger._tx() as con:
@@ -911,10 +1212,80 @@ class ProductStore:
     def list_memory_instances(self, owner):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,name,engine,model_connection_id,created_at,state
-                   FROM memory_instances WHERE owner_id=:o AND state!='DELETED' ORDER BY created_at DESC,id""", o=owner)
+                """SELECT m.id,m.name,m.engine,m.model_connection_id,m.created_at,m.state,
+                          m.description,m.retention_days,m.is_default,m.namespace_strategy,
+                          (SELECT count(DISTINCT d.id) FROM agent_service_revisions r
+                             JOIN agent_deployments d ON d.id=r.deployment_id
+                            WHERE r.owner_id=m.owner_id AND r.memory_instance_id=m.id
+                              AND d.state='ACTIVE' AND r.generation=d.generation),
+                          (SELECT count(*) FROM memory_facts f
+                            WHERE f.owner_id=m.owner_id AND f.memory_instance_id=m.id
+                              AND f.state='ACTIVE'),
+                          m.deployment_id,
+                          (SELECT d.name FROM agent_deployments d
+                            WHERE d.id=m.deployment_id)
+                   FROM memory_instances m WHERE m.owner_id=:o AND m.state!='DELETED'
+                  ORDER BY m.is_default DESC,m.created_at DESC,m.id""", o=owner)
         return [{'id': row[0], 'name': row[1], 'engine': row[2],
-                 'model_connection_id': row[3], 'created_at': row[4], 'state': row[5]} for row in rows]
+                 'model_connection_id': row[3], 'created_at': row[4],
+                 'state': row[5], 'description': row[6],
+                 'retention_days': row[7], 'is_default': row[8],
+                 'namespace_strategy': row[9], 'bound_services': row[10],
+                 'active_facts': row[11], 'deployment_id': row[12],
+                 'deployment_name': row[13]} for row in rows]
+
+    def get_memory_instance(self, owner, instance_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,name,engine,model_connection_id,created_at,state,
+                          description,retention_days,is_default,namespace_strategy
+                   FROM memory_instances
+                  WHERE id=:i AND owner_id=:o AND state!='DELETED'""",
+                i=instance_id, o=owner)
+            if not rows:
+                raise ProductError('memory instance not found')
+            r = rows[0]
+            counts = con.run(
+                """SELECT
+                     count(*) FILTER (WHERE state='ACTIVE'),
+                     count(*) FILTER (WHERE state='CANDIDATE'),
+                     count(DISTINCT end_user_id) FILTER (WHERE end_user_id IS NOT NULL),
+                     max(updated_at)
+                   FROM memory_facts WHERE owner_id=:o AND memory_instance_id=:i""",
+                o=owner, i=instance_id)[0]
+            items = con.run(
+                """SELECT count(*) FROM memory_items
+                   WHERE owner_id=:o AND memory_instance_id=:i AND state='ACTIVE'""",
+                o=owner, i=instance_id)[0][0]
+            rows = con.run(
+                """SELECT d.id,d.name,d.service_mode,r.generation,r.memory_policy
+                     FROM agent_deployments d
+                     JOIN agent_service_revisions r
+                       ON r.deployment_id=d.id AND r.generation=d.generation
+                    WHERE d.identity_id IS NOT NULL AND d.owner_id=:o
+                      AND r.memory_instance_id=:i AND d.state='ACTIVE'""",
+                o=owner, i=instance_id)
+            bindings = rows
+            end_users = con.run(
+                """SELECT end_user_id,count(*) FILTER (WHERE state='ACTIVE'),
+                          max(updated_at)
+                     FROM memory_facts
+                    WHERE owner_id=:o AND memory_instance_id=:i
+                      AND end_user_id IS NOT NULL AND state!='DELETED'
+                    GROUP BY end_user_id ORDER BY 2 DESC,end_user_id LIMIT 100""",
+                o=owner, i=instance_id)
+        return {'id': r[0], 'name': r[1], 'engine': r[2],
+                'model_connection_id': r[3], 'created_at': r[4],
+                'state': r[5], 'description': r[6], 'retention_days': r[7],
+                'is_default': r[8], 'namespace_strategy': r[9],
+                'facts_active': counts[0], 'facts_candidate': counts[1],
+                'end_users': counts[2], 'last_fact_at': counts[3],
+                'items_active': items,
+                'end_user_list': [{'end_user_id': u[0], 'facts': u[1],
+                                   'last_fact_at': u[2]} for u in end_users],
+                'bindings': [{'deployment_id': b[0], 'deployment_name': b[1],
+                              'service_mode': b[2], 'generation': b[3],
+                              'memory_policy': b[4] or {}} for b in bindings]}
 
     @staticmethod
     def _require_memory_instance(con, owner, instance_id):
@@ -968,14 +1339,22 @@ class ProductStore:
                 raise ProductError(str(exc)) from None
 
     def deploy(self, owner, agent_id, publication_id, name, model_connection_id=None,
-               memory_instance_id=None, service_mode='service'):
+               memory_instance_id=None, service_mode='service', memory_policy=None,
+               capability_bindings=None, source_type='harness', runtime_config=None,
+               backup_model_connection_id=None):
         mode = str(service_mode or 'service')
         if mode not in ('service', 'session', 'worker'):
             raise ProductError('service_mode=service|session|worker required')
-        if mode != 'service':
-            raise ProductError('service_mode %s is not enabled in v60.5a' % mode)
         memory_scope = {'service': 'session', 'session': 'project',
                         'worker': 'end_user'}[mode]
+        policy = self._memory_policy(memory_policy) if memory_instance_id else {}
+        if source_type not in ('harness', 'custom'):
+            raise ProductError('source_type must be harness or custom')
+        runtime = self._runtime_config(runtime_config)
+        if source_type == 'custom' and not runtime.get('image_ref'):
+            raise ProductError('custom runtime requires image_ref')
+        if source_type == 'custom' and runtime.get('runtime_kind') != 'container':
+            raise ProductError('custom runtime currently supports container only')
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             require_active(con, owner, 'agents', agent_id)
@@ -986,36 +1365,81 @@ class ProductStore:
             if not rows:
                 raise ProductError('online publication not found')
             self._require_model_connection(con, owner, model_connection_id)
+            self._require_model_connection(con, owner, backup_model_connection_id)
+            if (backup_model_connection_id and
+                    backup_model_connection_id == model_connection_id):
+                raise ProductError('backup model must differ from primary')
             self._require_memory_instance(con, owner, memory_instance_id)
+            if runtime.get('network_mode') in ('vpc', 'both'):
+                self._require_vpc(con, owner, runtime['network_config']['vpc_id'])
+            if capability_bindings is None:
+                capability_bindings = self._version_binding_snapshot(
+                    con, owner, rows[0][0])
             self._validate_release_dependencies(con, owner, rows[0][0])
             token = secrets.token_urlsafe(24)
             did = _id()
+            identity_id = 'idv-' + did
+            scopes = {'model': bool(model_connection_id),
+                      'memory': bool(memory_instance_id),
+                      'mcp': len((capability_bindings or {}).get('mcp_external') or []),
+                      'sandbox': len((capability_bindings or {}).get('tool_version_ids') or []),
+                      'knowledge': len((capability_bindings or {}).get('knowledge_version_ids') or []),
+                      'skills': len((capability_bindings or {}).get('skill_version_ids') or [])}
             con.run(
                 """INSERT INTO agent_deployments(id,agent_id,owner_id,name,publication_id,
-                       active_version_id,endpoint_token_hash,service_mode,memory_scope)
-                   VALUES(:i,:a,:o,:n,:p,:v,:h,:mode,:scope)""",
+                       active_version_id,endpoint_token_hash,service_mode,memory_scope,identity_id)
+                   VALUES(:i,:a,:o,:n,:p,:v,:h,:mode,:scope,:idv)""",
                 i=did, a=agent_id, o=owner, n=name, p=publication_id,
-                v=rows[0][0], h=_sha(token), mode=mode, scope=memory_scope)
+                v=rows[0][0], h=_sha(token), mode=mode, scope=memory_scope,
+                idv=identity_id)
+            con.run(
+                """INSERT INTO agent_identities(id,owner_id,deployment_id,name,scopes)
+                   VALUES(:i,:o,:d,:n,CAST(:s AS jsonb))""",
+                i=identity_id, o=owner, d=did, n=name,
+                s=json.dumps(scopes))
             store_id = 'store-' + did
             con.run(
                 """INSERT INTO session_stores(id,owner_id,deployment_id,name)
                    VALUES(:i,:o,:d,:n)""",
                 i=store_id, o=owner, d=did, n=name)
+            if memory_instance_id:
+                bound = con.run(
+                    """SELECT deployment_id FROM memory_instances
+                        WHERE id=:i AND owner_id=:o FOR UPDATE""",
+                    i=memory_instance_id, o=owner)
+                if not bound:
+                    raise ProductError('memory instance not found')
+                if bound[0][0] and bound[0][0] != did:
+                    raise ProductError(
+                        'memory instance is already bound to another service')
+                con.run(
+                    """UPDATE memory_instances SET deployment_id=:d,updated_at=now()
+                        WHERE id=:i""", d=did, i=memory_instance_id)
             rid = _id()
             con.run(
                 """INSERT INTO agent_service_revisions(
                        id,deployment_id,owner_id,generation,publication_id,version_id,
-                       previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id)
-                   VALUES(:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'' ,:mc,:mi)""",
+                       previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id,memory_policy,capability_bindings,source_type,runtime_config,backup_model_connection_id)
+                   VALUES(:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'' ,:mc,:mi,CAST(:pol AS jsonb),CAST(:cb AS jsonb),:st,CAST(:rc AS jsonb),:bmc)""",
                 i=rid, d=did, o=owner, p=publication_id, v=rows[0][0], a=owner,
-                mc=model_connection_id, mi=memory_instance_id)
+                mc=model_connection_id, bmc=backup_model_connection_id,
+                mi=memory_instance_id, pol=json.dumps(policy),
+                cb=json.dumps(capability_bindings or {}), st=source_type,
+                rc=json.dumps(runtime))
+            self._sync_skill_distributions(
+                con, owner, did, capability_bindings or {})
             return {'id': did, 'publication_id': publication_id,
                     'version_id': rows[0][0], 'endpoint_token': token,
                     'revision_id': rid, 'generation': 1,
                     'service_mode': mode, 'memory_scope': memory_scope,
                     'session_store_id': store_id,
                     'model_connection_id': model_connection_id,
-                    'memory_instance_id': memory_instance_id}
+                    'memory_instance_id': memory_instance_id,
+                    'memory_policy': policy,
+                    'capability_bindings': capability_bindings or {},
+                    'source_type': source_type, 'runtime_config': runtime,
+                    'backup_model_connection_id': backup_model_connection_id,
+                    'identity_id': identity_id}
 
     def list_deployments(self, owner, agent_id=None):
         with self.ledger._tx() as con:
@@ -1026,7 +1450,7 @@ class ProductStore:
                               d.service_mode,d.memory_scope,
                               (SELECT s.id FROM session_stores s WHERE s.deployment_id=d.id)
                          FROM agent_deployments d
-                        WHERE d.state!='DELETED' AND d.owner_id=:o AND d.agent_id=:a
+                        WHERE d.state!='DELETED' AND d.state!='DEBUG' AND d.owner_id=:o AND d.agent_id=:a
                         ORDER BY d.created_at""",
                     o=owner, a=agent_id)
             else:
@@ -1036,7 +1460,7 @@ class ProductStore:
                               d.service_mode,d.memory_scope,
                               (SELECT s.id FROM session_stores s WHERE s.deployment_id=d.id)
                          FROM agent_deployments d
-                        WHERE d.state!='DELETED' AND d.owner_id=:o
+                        WHERE d.state!='DELETED' AND d.state!='DEBUG' AND d.owner_id=:o
                         ORDER BY d.created_at""", o=owner)
             return [{'id': r[0], 'agent_id': r[1], 'name': r[2],
                      'publication_id': r[3], 'active_version_id': r[4],
@@ -1044,6 +1468,111 @@ class ProductStore:
                      'updated_at': r[8], 'service_mode': r[9],
                      'memory_scope': r[10], 'session_store_id': r[11]}
                     for r in rows]
+
+    def get_identity(self, owner, deployment_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT i.id,i.name,i.state,i.scopes,i.created_at,i.updated_at,
+                          d.name
+                     FROM agent_identities i
+                     JOIN agent_deployments d ON d.id=i.deployment_id
+                    WHERE i.deployment_id=:d AND i.owner_id=:o""",
+                d=deployment_id, o=owner)
+        if not rows:
+            raise ProductError('agent identity not found')
+        r = rows[0]
+        return {'id': r[0], 'name': r[1], 'state': r[2], 'scopes': r[3] or {},
+                'created_at': r[4], 'updated_at': r[5],
+                'deployment_name': r[6]}
+
+    def ensure_identity(self, owner, deployment_id):
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            rows = con.run(
+                """SELECT d.identity_id,r.model_connection_id,r.memory_instance_id,
+                          r.capability_bindings,d.name
+                     FROM agent_deployments d
+                     LEFT JOIN agent_service_revisions r
+                       ON r.deployment_id=d.id AND r.generation=d.generation
+                    WHERE d.id=:d AND d.owner_id=:o AND d.state!='DELETED'""",
+                d=deployment_id, o=owner)
+            if not rows:
+                raise ProductError('deployment not found')
+            if not rows[0][0]:
+                r = rows[0]
+                identity_id = 'idv-' + deployment_id
+                caps = r[3] or {}
+                scopes = {'model': bool(r[1]), 'memory': bool(r[2]),
+                          'mcp': len(caps.get('mcp_external') or []),
+                          'sandbox': len(caps.get('tool_version_ids') or []),
+                          'knowledge': len(caps.get('knowledge_version_ids') or []),
+                          'skills': len(caps.get('skill_version_ids') or [])}
+                con.run(
+                    """INSERT INTO agent_identities(id,owner_id,deployment_id,name,scopes)
+                       VALUES(:i,:o,:d,:n,CAST(:s AS jsonb))
+                       ON CONFLICT (deployment_id) DO NOTHING""",
+                    i=identity_id, o=owner, d=deployment_id, n=r[4],
+                    s=json.dumps(scopes))
+                con.run("UPDATE agent_deployments SET identity_id=:i WHERE id=:d",
+                        i=identity_id, d=deployment_id)
+        return self.get_identity(owner, deployment_id)
+
+    def deployment_runtime_config(self, deployment_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT r.runtime_config FROM agent_deployments d
+                     LEFT JOIN agent_service_revisions r
+                       ON r.deployment_id=d.id AND r.generation=d.generation
+                    WHERE d.id=:d AND d.state!='DELETED'""",
+                d=deployment_id)
+        return (rows[0][0] if rows else {}) or {}
+
+    @staticmethod
+    def _sync_skill_distributions(con, owner, deployment_id, bindings):
+        desired = list((bindings or {}).get('skill_version_ids') or [])
+        con.run("""UPDATE skill_distributions SET state='REVOKED',updated_at=now()
+                    WHERE owner_id=:o AND deployment_id=:d AND state='ACTIVE'
+                      AND NOT (skill_version_id = ANY(CAST(:ids AS text[])))""",
+                o=owner, d=deployment_id, ids=desired)
+        for version_id in desired:
+            con.run("""INSERT INTO skill_distributions(
+                           id,owner_id,skill_version_id,deployment_id,state)
+                       VALUES(:i,:o,:v,:d,'ACTIVE')
+                       ON CONFLICT (skill_version_id,deployment_id)
+                       DO UPDATE SET state='ACTIVE',updated_at=now()""",
+                    i=_id(), o=owner, v=version_id, d=deployment_id)
+
+    def skill_distribution_active(self, owner, deployment_id, version_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT 1 FROM skill_distributions
+                    WHERE owner_id=:o AND deployment_id=:d
+                      AND skill_version_id=:v AND state='ACTIVE'""",
+                o=owner, d=deployment_id, v=version_id)
+        return bool(rows)
+
+    def set_identity_state(self, owner, deployment_id, action):
+        state = {'disable': 'DISABLED', 'restore': 'ACTIVE'}.get(action)
+        if not state:
+            raise ProductError('identity action must be disable or restore')
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            rows = con.run(
+                """UPDATE agent_identities SET state=:s,updated_at=now()
+                    WHERE deployment_id=:d AND owner_id=:o RETURNING id""",
+                s=state, d=deployment_id, o=owner)
+            if not rows:
+                raise ProductError('agent identity not found')
+        return {'id': rows[0][0], 'state': state}
+
+    def identity_active(self, identity_id):
+        if not identity_id:
+            return True
+        with self.ledger._tx() as con:
+            rows = con.run(
+                "SELECT state FROM agent_identities WHERE id=:i",
+                i=identity_id)
+        return bool(rows) and rows[0][0] == 'ACTIVE'
 
     def get_deployment(self, owner, deployment_id):
         with self.ledger._tx() as con:
@@ -1071,7 +1600,9 @@ class ProductStore:
             rows = con.run(
                 """SELECT r.id,r.generation,r.publication_id,r.version_id,
                           r.previous_revision_id,r.action,r.actor_user_id,r.reason,
-                          r.created_at,v.seq,r.model_connection_id,r.memory_instance_id
+                          r.created_at,v.seq,r.model_connection_id,r.memory_instance_id,
+                          r.memory_policy,r.capability_bindings,
+                          r.source_type,r.runtime_config,r.backup_model_connection_id
                      FROM agent_service_revisions r
                      LEFT JOIN agent_versions v ON v.id=r.version_id
                     WHERE r.deployment_id=:d AND r.owner_id=:o
@@ -1080,7 +1611,11 @@ class ProductStore:
                      'version_id': r[3], 'previous_revision_id': r[4],
                      'action': r[5], 'actor_user_id': r[6],
                      'reason': r[7], 'created_at': r[8], 'version_seq': r[9],
-                     'model_connection_id': r[10], 'memory_instance_id': r[11]}
+                     'model_connection_id': r[10], 'memory_instance_id': r[11],
+                     'memory_policy': r[12] or {},
+                     'capability_bindings': r[13] or {},
+                     'source_type': r[14], 'runtime_config': r[15] or {},
+                     'backup_model_connection_id': r[16]}
                     for r in rows]
 
     def deployment_by_token(self, deployment_id, token):
@@ -1110,7 +1645,7 @@ class ProductStore:
                      FROM session_stores s
                      JOIN agent_deployments d ON d.id=s.deployment_id
                      LEFT JOIN agent_sessions se ON se.session_store_id=s.id
-                    WHERE s.owner_id=:o AND d.state!='DELETED'
+                    WHERE s.owner_id=:o AND d.state='ACTIVE'
                     GROUP BY s.id,s.name,s.deployment_id,d.name,d.service_mode,
                              s.store_type,s.state,s.retention_days,
                              s.quota_sessions,s.created_at
@@ -1129,6 +1664,43 @@ class ProductStore:
         if not stores:
             raise ProductError('session store not found')
         return stores[0]
+
+    def get_project_detail(self, owner, project_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT p.id,p.name,p.external_ref,p.state,p.created_at,
+                          d.id,d.name,d.service_mode
+                     FROM projects p JOIN agent_deployments d ON d.id=p.deployment_id
+                    WHERE p.id=:i AND p.owner_id=:o""", i=project_id, o=owner)
+            if not rows:
+                raise ProductError('project not found')
+            r = rows[0]
+            sessions = con.run(
+                """SELECT id,title,end_user_id,state,created_at
+                     FROM agent_sessions
+                    WHERE project_id=:i AND owner_id=:o
+                    ORDER BY created_at DESC LIMIT 100""", i=project_id, o=owner)
+            files = con.run(
+                """SELECT f.session_id,s.title,f.name,f.bytes,f.artifact
+                     FROM session_files f JOIN agent_sessions s ON s.id=f.session_id
+                    WHERE s.project_id=:i AND s.owner_id=:o AND f.deleted=FALSE
+                    ORDER BY s.created_at,f.name""", i=project_id, o=owner)
+        sessions_out = [{'id': s[0], 'title': s[1],
+                         'end_user_id': s[2], 'state': s[3],
+                         'created_at': s[4]} for s in sessions]
+        grouped = {}
+        for session_id, title, name, bytes_, artifact in files:
+            grouped.setdefault(session_id, {'title': title, 'files': []})
+            grouped[session_id]['files'].append(
+                {'name': name, 'bytes': bytes_, 'artifact': artifact})
+        return {'id': r[0], 'name': r[1], 'external_ref': r[2],
+                'state': r[3], 'created_at': r[4],
+                'deployment_id': r[5], 'deployment_name': r[6],
+                'service_mode': r[7],
+                'sessions': sessions_out,
+                'workspace': [{'session_id': sid, 'title': info['title'],
+                               'files': info['files']}
+                              for sid, info in grouped.items()]}
 
     def list_projects(self, owner, deployment_id):
         if not self.get_deployment(owner, deployment_id):
@@ -1171,6 +1743,9 @@ class ProductStore:
     def switch_deployment(self, owner, deployment_id, publication_id,
                           actor_id=None, reason='', revision_action='SWITCH', *,
                           model_connection_id=_UNSET, memory_instance_id=_UNSET,
+                          memory_policy=_UNSET, capability_bindings=_UNSET,
+                          source_type=_UNSET, runtime_config=_UNSET,
+                          backup_model_connection_id=_UNSET,
                           expected_generation=None, _release_ticket_id=None, _candidate_revision=None):
         if revision_action not in ('SWITCH', 'ROLLBACK'):
             raise ProductError('invalid revision action')
@@ -1208,7 +1783,10 @@ class ProductStore:
                     raise ProductError('candidate changed; refresh before releasing')
             require_active(con, owner, 'agents', _agent)
             previous = con.run(
-                """SELECT id,model_connection_id,memory_instance_id FROM agent_service_revisions
+                """SELECT id,model_connection_id,memory_instance_id,memory_policy,
+                          capability_bindings,source_type,runtime_config,
+                          backup_model_connection_id
+                     FROM agent_service_revisions
                     WHERE deployment_id=:d ORDER BY generation DESC LIMIT 1""",
                 d=deployment_id)
             previous_id = previous[0][0] if previous else None
@@ -1216,6 +1794,61 @@ class ProductStore:
                 model_connection_id = previous[0][1] if previous else None
             if memory_instance_id is _UNSET:
                 memory_instance_id = previous[0][2] if previous else None
+            if memory_policy is _UNSET:
+                memory_policy = previous[0][3] if previous else {}
+            policy = self._memory_policy(memory_policy) if memory_instance_id else {}
+            if memory_instance_id:
+                bound = con.run(
+                    """SELECT deployment_id FROM memory_instances
+                        WHERE id=:i AND owner_id=:o FOR UPDATE""",
+                    i=memory_instance_id, o=owner)
+                if not bound:
+                    raise ProductError('memory instance not found')
+                if bound[0][0] and bound[0][0] != deployment_id:
+                    raise ProductError(
+                        'memory instance is already bound to another service')
+            old_mi = previous[0][2] if previous else None
+            if old_mi and memory_instance_id is not None and memory_instance_id != old_mi:
+                # Switch to a different instance: release the old occupant.
+                con.run(
+                    """UPDATE memory_instances SET deployment_id=NULL,updated_at=now()
+                        WHERE id=:i AND deployment_id=:d""",
+                    i=old_mi, d=deployment_id)
+            elif old_mi and memory_instance_id is None:
+                # Explicit unbind (A->None): the service revision is recorded as
+                # unbound, so the old instance must be freed in the same
+                # transaction.  Otherwise it stays occupied and a later rebind
+                # of the same service (or another service claiming it) breaks
+                # the memory_instances_one_deployment uniqueness constraint.
+                con.run(
+                    """UPDATE memory_instances SET deployment_id=NULL,updated_at=now()
+                        WHERE id=:i AND deployment_id=:d""",
+                    i=old_mi, d=deployment_id)
+            if memory_instance_id:
+                con.run(
+                    """UPDATE memory_instances SET deployment_id=:d,updated_at=now()
+                        WHERE id=:i""", d=deployment_id, i=memory_instance_id)
+            if capability_bindings is _UNSET:
+                capability_bindings = previous[0][4] if previous else {}
+            if not isinstance(capability_bindings, dict):
+                raise ProductError('capability_bindings must be an object')
+            if source_type is _UNSET:
+                source_type = previous[0][5] if previous else 'harness'
+            if runtime_config is _UNSET:
+                runtime_config = previous[0][6] if previous else {}
+            if backup_model_connection_id is _UNSET:
+                backup_model_connection_id = previous[0][7] if previous else None
+            self._require_model_connection(con, owner, backup_model_connection_id)
+            if (backup_model_connection_id and
+                    backup_model_connection_id == model_connection_id):
+                raise ProductError('backup model must differ from primary')
+            if source_type not in ('harness', 'custom'):
+                raise ProductError('source_type must be harness or custom')
+            runtime = self._runtime_config(runtime_config)
+            if runtime.get('network_mode') in ('vpc', 'both'):
+                self._require_vpc(con, owner, runtime['network_config']['vpc_id'])
+            if source_type == 'custom' and not runtime.get('image_ref'):
+                raise ProductError('custom runtime requires image_ref')
             self._require_model_connection(con, owner, model_connection_id)
             self._require_memory_instance(con, owner, memory_instance_id)
             self._validate_release_dependencies(con, owner, vid)
@@ -1227,17 +1860,22 @@ class ProductStore:
             con.run(
                 """INSERT INTO agent_service_revisions(
                        id,deployment_id,owner_id,generation,publication_id,version_id,
-                       previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id)
-                   VALUES(:i,:d,:o,:g,:p,:v,:prev,:act,:a,:r,:mc,:mi)""",
+                       previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id,memory_policy,capability_bindings,source_type,runtime_config,backup_model_connection_id)
+                   VALUES(:i,:d,:o,:g,:p,:v,:prev,:act,:a,:r,:mc,:mi,CAST(:pol AS jsonb),CAST(:cb AS jsonb),:st,CAST(:rc AS jsonb),:bmc)""",
                 i=rid, d=deployment_id, o=owner, g=next_gen, p=publication_id,
                 v=vid, prev=previous_id, act=revision_action, a=actor_id,
                 r=str(reason or '')[:500],
-                mc=model_connection_id, mi=memory_instance_id)
+                mc=model_connection_id, bmc=backup_model_connection_id,
+                mi=memory_instance_id,
+                pol=json.dumps(policy), cb=json.dumps(capability_bindings or {}),
+                st=source_type, rc=json.dumps(runtime))
             con.run(
                 """UPDATE agent_deployments SET publication_id=:p, active_version_id=:v,
                        generation=:g, updated_at=now()
                     WHERE id=:d AND owner_id=:o""",
                 p=publication_id, v=vid, g=next_gen, d=deployment_id, o=owner)
+            self._sync_skill_distributions(
+                con, owner, deployment_id, capability_bindings or {})
             if _release_ticket_id is not None:
                 # This commits with the revision and active-version switch.
                 con.run(
@@ -1245,7 +1883,12 @@ class ProductStore:
                            finished_at=now(),error=NULL WHERE id=:i""",
                     i=_release_ticket_id, r=rid)
             return {'version_id': vid, 'revision_id': rid, 'generation': next_gen,
-                    'model_connection_id': model_connection_id, 'memory_instance_id': memory_instance_id}
+                    'model_connection_id': model_connection_id,
+                    'memory_instance_id': memory_instance_id,
+                    'memory_policy': policy,
+                    'capability_bindings': capability_bindings or {},
+                    'source_type': source_type, 'runtime_config': runtime,
+                    'backup_model_connection_id': backup_model_connection_id}
 
     # -------------------------------------------------------- releases
     @staticmethod
@@ -1382,7 +2025,14 @@ class ProductStore:
         return counts
 
     def rollback(self, owner, deployment_id, actor_id=None, reason='', expected_generation=None):
-        """Release the revision before the current one as a new revision."""
+        """Release the revision before the current one as a new revision.
+
+        The full historical revision (publication, primary/backup model,
+        memory instance/policy, capability bindings, source type and runtime
+        config) is restored so a rollback is a genuine revision restore, not
+        the current runtime config with an older version id.  Explicit nulls
+        are preserved: unbinding memory stays unbound.
+        """
         deployment = self.get_deployment(owner, deployment_id)
         if not deployment or deployment.get('state') != 'ACTIVE':
             raise ProductError('deployment not found or not active')
@@ -1391,7 +2041,10 @@ class ProductStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT r.publication_id,r.generation,
-                          r.model_connection_id,r.memory_instance_id
+                          r.model_connection_id,r.memory_instance_id,
+                          r.memory_policy,r.capability_bindings,
+                          r.source_type,r.runtime_config,
+                          r.backup_model_connection_id
                      FROM agent_service_revisions r
                     WHERE r.deployment_id=:d AND r.owner_id=:o
                       AND r.generation < :g
@@ -1399,13 +2052,19 @@ class ProductStore:
                 d=deployment_id, o=owner, g=int(deployment['generation']))
         if not rows:
             raise ProductError('no previous revision to roll back to')
-        return self.release(owner, deployment_id, rows[0][0],
+        r = rows[0]
+        return self.release(owner, deployment_id, r[0],
                             actor_id=actor_id,
-                            reason=reason or ('回退到 r%d' % int(rows[0][1])),
+                            reason=reason or ('回退到 r%d' % int(r[1])),
                             action='ROLLBACK',
                             expected_generation=int(deployment['generation']),
-                            model_connection_id=rows[0][2],
-                            memory_instance_id=rows[0][3])
+                            model_connection_id=r[2],
+                            memory_instance_id=r[3],
+                            memory_policy=r[4] or {},
+                            capability_bindings=r[5] or {},
+                            source_type=r[6] or 'harness',
+                            runtime_config=r[7] or {},
+                            backup_model_connection_id=r[8])
 
     def list_releases(self, owner, deployment_id, limit=100):
         if not self.get_deployment(owner, deployment_id):
@@ -1720,7 +2379,7 @@ class ProductStore:
             rows = con.run(
                 """SELECT d.agent_id,d.active_version_id,d.state,r.id,
                           (SELECT s.id FROM session_stores s
-                            WHERE s.deployment_id=d.id),d.service_mode
+                            WHERE s.deployment_id=d.id),d.service_mode,d.identity_id
                      FROM agent_deployments d LEFT JOIN agent_service_revisions r
                        ON r.deployment_id=d.id AND r.generation=d.generation
                     WHERE d.id=:d AND d.owner_id=:o""", d=deployment_id, o=owner)
@@ -1762,16 +2421,23 @@ class ProductStore:
                     'deployment_id': deployment_id, 'revision': 1,
                     'state': 'ACTIVE', 'application_id': application_id,
                     'end_user_id': end_user_id, 'session_store_id': store_id,
-                    'project_id': project_id, 'service_mode': rows[0][5]}
+                    'project_id': project_id, 'service_mode': rows[0][5],
+                    'identity_id': rows[0][6]}
 
     def get_session(self, owner, session_id):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,agent_id,owner_id,deployment_id,version_id,title,state,
-                          revision,created_at,closed_at,application_id,end_user_id,
-                          session_store_id,project_id
-                     FROM agent_sessions WHERE id=:i AND owner_id=:o
-                       AND tenant_id=:t""",
+                """SELECT s.id,s.agent_id,s.owner_id,s.deployment_id,s.version_id,
+                          s.title,s.state,s.revision,s.created_at,s.closed_at,
+                          s.application_id,s.end_user_id,s.session_store_id,
+                          s.project_id,d.state,s.service_revision_id,
+                          r.runtime_config,r.capability_bindings,
+                          r.model_connection_id,r.memory_instance_id
+                     FROM agent_sessions s
+                     LEFT JOIN agent_deployments d ON d.id=s.deployment_id
+                     LEFT JOIN agent_service_revisions r
+                       ON r.id=s.service_revision_id
+                    WHERE s.id=:i AND s.owner_id=:o AND s.tenant_id=:t""",
                 i=session_id, o=owner, t=config.TENANT_ID)
             if not rows:
                 return None
@@ -1781,7 +2447,12 @@ class ProductStore:
                     'state': r[6], 'revision': r[7], 'created_at': r[8],
                     'closed_at': r[9], 'application_id': r[10],
                     'end_user_id': r[11], 'session_store_id': r[12],
-                    'project_id': r[13]}
+                    'project_id': r[13], 'debug': r[14] == 'DEBUG',
+                    'service_revision_id': r[15],
+                    'runtime_config': r[16] or {},
+                    'capability_bindings': r[17] or {},
+                    'model_connection_id': r[18],
+                    'memory_instance_id': r[19]}
 
     def get_endpoint_session(self, owner, session_id, application_id=None,
                              end_user_id=None):
@@ -1800,7 +2471,29 @@ class ProductStore:
                              FROM agent_service_revisions r JOIN memory_instances m
                                ON m.id=r.memory_instance_id AND m.owner_id=r.owner_id
                             WHERE r.id=agent_sessions.service_revision_id
-                              AND r.owner_id=agent_sessions.owner_id)
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT d.service_mode FROM agent_deployments d
+                            WHERE d.id=agent_sessions.deployment_id),
+                          (SELECT d.memory_scope FROM agent_deployments d
+                            WHERE d.id=agent_sessions.deployment_id),
+                          (SELECT r.memory_policy FROM agent_service_revisions r
+                            WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT r.capability_bindings FROM agent_service_revisions r
+                            WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT r.source_type FROM agent_service_revisions r
+                            WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT r.runtime_config FROM agent_service_revisions r
+                            WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT r.backup_model_connection_id FROM agent_service_revisions r
+                            WHERE r.id=agent_sessions.service_revision_id
+                              AND r.owner_id=agent_sessions.owner_id),
+                          (SELECT d.identity_id FROM agent_deployments d
+                            WHERE d.id=agent_sessions.deployment_id),
+                          agent_sessions.project_id
                      FROM agent_sessions
                     WHERE id=:i AND owner_id=:o
                       AND (application_id IS NOT DISTINCT FROM CAST(:app AS TEXT))
@@ -1814,7 +2507,13 @@ class ProductStore:
                     'state': r[6], 'revision': r[7], 'created_at': r[8],
                     'closed_at': r[9], 'application_id': r[10],
                     'end_user_id': r[11], 'model_connection_id': r[12],
-                    'memory_instance_id': r[13], 'memory_instance': r[14]}
+                    'memory_instance_id': r[13], 'memory_instance': r[14],
+                    'service_mode': r[15], 'memory_scope': r[16],
+                    'memory_policy': r[17] or {},
+                    'capability_bindings': r[18] or {},
+                    'source_type': r[19], 'runtime_config': r[20] or {},
+                    'backup_model_connection_id': r[21],
+                    'identity_id': r[22], 'project_id': r[23]}
 
     def list_sessions(self, owner, agent_id=None, session_store_id=None):
         with self.ledger._tx() as con:
@@ -1875,6 +2574,41 @@ class ProductStore:
                      'revision': r[6], 'created_at': r[7], 'closed_at': r[8],
                      'application_id': r[9], 'end_user_id': r[10]}
                     for r in rows]
+
+    def expire_idle_sessions(self, limit=100):
+        """Close idle Session-mode sessions whose runtime idle window elapsed."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT s.id,s.owner_id,s.deployment_id,
+                          (r.runtime_config->'lifecycle'->>'idle_seconds')::int
+                     FROM agent_sessions s
+                     JOIN agent_deployments d ON d.id=s.deployment_id
+                     JOIN agent_service_revisions r
+                       ON r.deployment_id=d.id AND r.generation=d.generation
+                    WHERE s.state='ACTIVE' AND d.service_mode='session'
+                      AND COALESCE((r.runtime_config->'lifecycle'->>'idle_seconds')::int,0)>0
+                      AND NOT EXISTS (
+                        SELECT 1 FROM agent_turns t WHERE t.session_id=s.id
+                          AND t.state IN ('QUEUED','RUNNING','RECOVERING'))
+                      AND GREATEST(
+                        s.created_at,
+                        COALESCE((SELECT max(COALESCE(t.completed_at,t.created_at))
+                                    FROM agent_turns t WHERE t.session_id=s.id),
+                                 s.created_at))
+                          < now() - ((r.runtime_config->'lifecycle'->>'idle_seconds')::int
+                                     || ' seconds')::interval
+                    LIMIT :n FOR UPDATE OF s""", n=limit)
+            for session_id, owner, deployment_id, idle in rows:
+                con.run(
+                    """UPDATE agent_sessions SET state='CLOSED',closed_at=now()
+                        WHERE id=:i AND state='ACTIVE'""", i=session_id)
+                con.run(
+                    """INSERT INTO audit_events(id,owner_id,actor,action,resource,detail)
+                       VALUES(:i,:o,'system','session.idle_reclaim',:r,CAST(:d AS jsonb))""",
+                    i=_id(), o=owner, r='session:' + session_id,
+                    d=json.dumps({'deployment': deployment_id,
+                                  'idle_seconds': idle}))
+        return len(rows)
 
     def close_session(self, owner, session_id):
         with self.ledger._tx() as con:
@@ -2526,6 +3260,19 @@ class ProductStore:
                 i=turn_id)
         return rows[0][0] if rows else None
 
+    def deployment_worker_jobs(self, owner, deployment_id):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT t.id,t.seq,t.input_text,t.state,t.job_id,t.created_at,
+                          t.error
+                     FROM agent_turns t JOIN agent_sessions s ON s.id=t.session_id
+                    WHERE s.deployment_id=:d AND s.owner_id=:o
+                    ORDER BY t.created_at DESC LIMIT 200""",
+                d=deployment_id, o=owner)
+        return [{'id': r[0], 'seq': r[1], 'input': r[2], 'state': r[3],
+                 'job_id': r[4], 'created_at': r[5], 'error': r[6]}
+                for r in rows]
+
     def list_turns(self, owner, session_id):
         with self.ledger._tx() as con:
             rows = con.run(
@@ -2745,6 +3492,85 @@ class ProductStore:
             return [{'name': r[0], 'sha256': r[1], 'bytes': r[2],
                      'revision': r[3], 'version': r[4], 'artifact': r[5],
                      'created_at': r[6]} for r in rows]
+
+    def _require_project(self, con, owner, project_id):
+        rows = con.run(
+            "SELECT id FROM projects WHERE id=:i AND owner_id=:o AND state='ACTIVE'",
+            i=project_id, o=owner)
+        if not rows:
+            raise ProductError('project not found')
+
+    def project_file_object_key(self, owner, project_id, name):
+        return 'project-%s/%s/%s' % (owner, project_id, name)
+
+    def list_project_files(self, owner, project_id):
+        with self.ledger._tx() as con:
+            self._require_project(con, owner, project_id)
+            rows = con.run(
+                """SELECT name,sha256,bytes,artifact,created_at,updated_at
+                     FROM project_files WHERE project_id=:i ORDER BY name""",
+                i=project_id)
+        return [{'name': r[0], 'sha256': r[1], 'bytes': r[2],
+                 'artifact': r[3], 'created_at': r[4], 'updated_at': r[5]}
+                for r in rows]
+
+    def get_project_file(self, owner, project_id, name):
+        with self.ledger._tx() as con:
+            self._require_project(con, owner, project_id)
+            rows = con.run(
+                """SELECT name,sha256,bytes,artifact,object_key
+                     FROM project_files
+                    WHERE project_id=:i AND name=:n""",
+                i=project_id, n=name)
+        if not rows:
+            return None
+        r = rows[0]
+        return {'name': r[0], 'sha256': r[1], 'bytes': r[2],
+                'artifact': r[3], 'object_key': r[4]}
+
+    def commit_project_file(self, owner, project_id, name, data, artifact=False):
+        name = str(name or '').strip()
+        if not name or '..' in name or len(name.encode()) > 200:
+            raise ProductError('invalid project file name')
+        if len(data) > 8 * 1024 * 1024:
+            raise ProductError('project file exceeds 8MB')
+        digest = hashlib.sha256(data).hexdigest()
+        object_key = self.project_file_object_key(owner, project_id, name)
+        with self.ledger._tx() as con:
+            self._require_project(con, owner, project_id)
+            con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
+                    k='project-file:' + project_id + '/' + name)
+            existing = con.run(
+                "SELECT sha256,artifact FROM project_files WHERE project_id=:i AND name=:n",
+                i=project_id, n=name)
+            if existing and existing[0][0] == digest:
+                artifact = artifact or bool(existing[0][1])
+            con.run(
+                """INSERT INTO project_files(project_id,name,sha256,bytes,object_key,artifact)
+                   VALUES(:p,:n,:h,:b,:k,:a)
+                   ON CONFLICT (project_id,name) DO UPDATE SET
+                     sha256=EXCLUDED.sha256, bytes=EXCLUDED.bytes,
+                     object_key=EXCLUDED.object_key, artifact=EXCLUDED.artifact,
+                     updated_at=now()""",
+                p=project_id, n=name, h=digest, b=len(data), k=object_key,
+                a=bool(artifact))
+        return {'name': name, 'sha256': digest, 'bytes': len(data)}
+
+    def project_files_for_context(self, owner, session):
+        """Shared project files for turn context (read-only S3-backed)."""
+        project_id = session.get('project_id')
+        if not project_id or session.get('service_mode') != 'session':
+            return []
+        with self.ledger._tx() as con:
+            self._require_project(con, owner, project_id)
+            rows = con.run(
+                """SELECT name,sha256,bytes,artifact,object_key
+                     FROM project_files WHERE project_id=:i ORDER BY name""",
+                i=project_id)
+        session_files = {f['name'] for f in self.turn_files(session['id'])}
+        return [{'name': r[0], 'sha256': r[1], 'bytes': r[2],
+                 'artifact': r[3], 'object_key': r[4], 'project': True}
+                for r in rows if r[0] not in session_files]
 
     def file(self, owner, session_id, name):
         with self.ledger._tx() as con:
@@ -2989,10 +3815,45 @@ class ProductStore:
                      AND u.detail->>'source' IN ('inference','memory')
                      AND u.created_at >= now() - interval '7 days'
                    GROUP BY 1,2,3 ORDER BY 4 DESC,5 DESC,1,3""", o=owner)
-        return {"window_days": 7, "items": [
-            dict(connection_id=r[0], name=r[1], source=r[2], succeeded=r[3],
+        price_in, price_out = config.MODEL_PRICE_INPUT_1M, config.MODEL_PRICE_OUTPUT_1M
+        items = [dict(connection_id=r[0], name=r[1], source=r[2], succeeded=r[3],
                  failed=r[4], input_tokens=int(r[5]), output_tokens=int(r[6]),
-                 average_latency_ms=int(r[7])) for r in rows]}
+                 average_latency_ms=int(r[7])) for r in rows]
+        if price_in or price_out:
+            for it in items:
+                it['estimated_cost'] = round(
+                    it['input_tokens'] / 1e6 * price_in
+                    + it['output_tokens'] / 1e6 * price_out, 6)
+        return {"window_days": 7, "items": items,
+                "pricing": {"input_per_1m": price_in,
+                            "output_per_1m": price_out}}
+
+    def usage_by_service(self, owner):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT d.id,d.name,d.service_mode,
+                          COALESCE(SUM(u.quantity) FILTER (WHERE u.kind='turn'),0),
+                          COALESCE(SUM((u.detail->>'input_tokens')::int),0),
+                          COALESCE(SUM((u.detail->>'output_tokens')::int),0),
+                          COALESCE(SUM(u.quantity) FILTER (WHERE u.kind='model_call'),0)
+                     FROM usage_events u
+                     JOIN agent_sessions s ON s.id=u.session_id
+                     JOIN agent_deployments d ON d.id=s.deployment_id
+                    WHERE u.owner_id=:o AND u.session_id IS NOT NULL
+                    GROUP BY d.id,d.name,d.service_mode ORDER BY 4 DESC""",
+                o=owner)
+        price_in, price_out = config.MODEL_PRICE_INPUT_1M, config.MODEL_PRICE_OUTPUT_1M
+        items = [{'deployment_id': r[0], 'name': r[1], 'service_mode': r[2],
+                  'turns': int(r[3]), 'input_tokens': int(r[4]),
+                  'output_tokens': int(r[5]), 'model_calls': int(r[6])}
+                 for r in rows]
+        if price_in or price_out:
+            for it in items:
+                it['estimated_cost'] = round(
+                    it['input_tokens'] / 1e6 * price_in
+                    + it['output_tokens'] / 1e6 * price_out, 6)
+        return {'items': items, 'pricing': {'input_per_1m': price_in,
+                                            'output_per_1m': price_out}}
 
     def usage(self, owner):
         with self.ledger._tx() as con:
@@ -3352,12 +4213,19 @@ class ProductStore:
                     AND runtime_state NOT IN ('none','released')""",
                 o=owner)[0][0])
         pool = []
+        pool_by_profile = []
         try:
             with self.ledger._tx() as con:
                 if con.run("SELECT to_regclass('public.container_pool_entries')")[0][0]:
                     pool = [{'state': r[0], 'count': int(r[1])} for r in con.run(
                         "SELECT state,count(*) FROM container_pool_entries "
                         "GROUP BY state")]
+                    if con.run("SELECT to_regclass('public.vpcs')")[0][0] and con.run(
+                            "SELECT count(*) FROM information_schema.columns WHERE table_name='container_pool_entries' AND column_name='profile'")[0][0]:
+                        pool_by_profile = [{'profile': r[0], 'state': r[1],
+                                            'count': int(r[2])} for r in con.run(
+                            "SELECT profile,state,count(*) FROM container_pool_entries "
+                            "GROUP BY profile,state ORDER BY profile,state")]
         except Exception:
             pool = []
         active = sum(turns.get(key, 0) for key in
@@ -3365,7 +4233,22 @@ class ProductStore:
         return {'jobs': jobs, 'turns': turns, 'active_turns': active,
                 'release_pending': release_pending,
                 'runtime_entries': runtime_entries, 'pool': pool,
+                'pool_by_profile': pool_by_profile,
+                'pool_targets': (lambda rows: [{'profile': str(r[0]),
+                                                'desired': int(r[1]),
+                                                'ready': int(r[2]),
+                                                'pending': int(r[3]),
+                                                'weight': int(r[4]),
+                                                'updated_at': r[5]} for r in rows])(self._pool_target_rows()),
                 'failed': failed}
+
+    def _pool_target_rows(self):
+        with self.ledger._tx() as con:
+            if con.run("SELECT to_regclass('public.pool_targets')")[0][0]:
+                return con.run(
+                    """SELECT profile,desired,ready,pending,weight,updated_at
+                         FROM pool_targets ORDER BY profile""")
+        return []
 
     # ------------------------------------------------------- notifications
     @staticmethod
@@ -3518,6 +4401,26 @@ class ProductStore:
                         WHERE application_id=:a AND kind='turn'
                           AND created_at > now() - interval '1 minute'""",
                     a=ctx.get('application_id'))
+            elif key == 'project_files':
+                rows = con.run(
+                    """SELECT count(*) FROM project_files p
+                        JOIN projects j ON j.id=p.project_id
+                       WHERE j.owner_id=:o AND j.id=:p""",
+                    o=owner, p=ctx.get('project_id'))
+            elif key == 'project_bytes':
+                rows = con.run(
+                    """SELECT COALESCE(SUM(p.bytes),0) FROM project_files p
+                        JOIN projects j ON j.id=p.project_id
+                       WHERE j.owner_id=:o AND j.id=:p""",
+                    o=owner, p=ctx.get('project_id'))
+            elif key in ('mcp_turns_per_minute', 'a2a_turns_per_minute',
+                         'agui_turns_per_minute'):
+                rows = con.run(
+                    """SELECT count(*) FROM audit_events
+                        WHERE owner_id=:o AND action='endpoint.turn'
+                          AND detail->>'protocol'=:p
+                          AND created_at > now() - interval '1 minute'""",
+                    o=owner, p=key.split('_')[0])
             else:
                 return True
             override = con.run(

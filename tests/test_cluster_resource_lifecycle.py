@@ -155,6 +155,7 @@ class LifecyclePostgresTests(unittest.TestCase):
                 con.run('DELETE FROM ledger_events WHERE job_id IN (SELECT id FROM ledger_jobs WHERE tenant=:o)', o=owner)
                 con.run('DELETE FROM ledger_jobs WHERE tenant=:o', o=owner)
                 con.run('DELETE FROM agent_service_revisions WHERE owner_id=:o', o=owner)
+                con.run('DELETE FROM agent_identities')
                 con.run('DELETE FROM agent_deployments WHERE owner_id=:o', o=owner)
                 con.run('DELETE FROM agent_publications WHERE owner_id=:o', o=owner)
                 con.run('DELETE FROM agent_versions WHERE owner_id=:o', o=owner)

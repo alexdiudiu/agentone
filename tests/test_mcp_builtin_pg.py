@@ -55,6 +55,29 @@ class BuiltinMCPTests(unittest.TestCase):
             self.owner, builtin["id"])
         self.assertEqual(refreshed["scope"], "builtin")
 
+    def test_builtin_projection_is_isolated_per_owner(self):
+        builtin = {s["name"]: s for s in
+                   self.caps.list_mcp_servers(self.owner)}["平台内置 MCP"]
+        first = self.caps.normalize(self.owner, {
+            "mcp_external": [{"server_id": builtin["id"],
+                              "tools": ["runtime_info"]}]})
+        other = self.store.create_user(
+            "mcp-builtin-" + uuid.uuid4().hex[:8],
+            token_hash(uuid.uuid4().hex), "user")
+        second = self.caps.normalize(other, {
+            "mcp_external": [{"server_id": builtin["id"],
+                              "tools": ["runtime_info"]}]})
+        first_ids = first["mcp_external"][0]["tool_version_ids"]
+        second_ids = second["mcp_external"][0]["tool_version_ids"]
+        self.assertTrue(first_ids and second_ids)
+        with self.db._tx() as con:
+            owners = {r[0] for r in con.run(
+                """SELECT t.owner_id FROM tool_versions v
+                     JOIN tools t ON t.id=v.tool_id
+                    WHERE v.id=ANY(CAST(:ids AS text[]))""",
+                ids=first_ids + second_ids)}
+        self.assertEqual(owners, {self.owner, other})
+
     def test_builtin_call_routes_to_internal_client(self):
         result = self.caps.mcp_external_call(
             self.owner, "builtin-mcp-platform", "runtime_info",

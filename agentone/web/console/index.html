@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AgentOne 智能体平台</title>
-<link rel="stylesheet" href="/next/styles.css?v=20261205-26">
+<link rel="stylesheet" href="/next/styles.css?v=20261207-61">
 </head>
 <body>
 <section id="login" class="login-wrap">
@@ -29,21 +29,28 @@
     <nav>
       <button class="navitem" data-route="overview"><span class="label">概览</span></button>
       <button class="navitem" data-route="agents"><span class="label">智能体</span></button>
-      <button class="navitem" data-route="services"><span class="label">智能体服务</span></button>
-      <button class="navitem" data-route="session-stores"><span class="label">会话存储</span></button>
     </nav>
-    <div class="navgroup">组件与资源</div>
+    <div class="navgroup">运行服务</div>
     <nav>
-      <button class="navitem" data-route="skills"><span class="label">技能</span></button>
+      <button class="navitem" data-route="services"><span class="label">智能体服务</span></button>
       <button class="navitem" data-route="sandbox-services"><span class="label">沙箱服务</span></button>
-      <button class="navitem" data-route="knowledge"><span class="label">知识库</span></button>
+      <button class="navitem" data-route="vpcs"><span class="label">VPC 网络</span></button>
+    </nav>
+    <div class="navgroup">接入服务</div>
+    <nav>
       <button class="navitem" data-route="mcp"><span class="label">MCP</span></button>
+      <button class="navitem" data-route="models" aria-label="模型网关"><span class="label">模型网关</span></button>
+    </nav>
+    <div class="navgroup">存储与内容</div>
+    <nav>
+      <button class="navitem" data-route="memory" aria-label="记忆"><span class="label">记忆</span></button>
+      <button class="navitem" data-route="knowledge"><span class="label">知识库</span></button>
+      <button class="navitem" data-route="skills"><span class="label">技能</span></button>
+      <button class="navitem" data-route="session-stores"><span class="label">会话存储</span></button>
       <button class="navitem" data-route="images"><span class="label">镜像仓库</span></button>
     </nav>
-    <div class="navgroup">治理与接入</div>
+    <div class="navgroup">平台</div>
     <nav>
-      <button class="navitem" data-route="models" aria-label="模型网关"><span class="label">模型网关</span></button>
-      <button class="navitem" data-route="memory" aria-label="记忆"><span class="label">记忆</span></button>
       <button class="navitem" data-route="apps"><span class="label">客户接入</span></button>
       <button class="navitem" data-route="usage"><span class="label">用量与审计</span></button>
       <button class="navitem" data-route="apidocs"><span class="label">API 文档</span></button>
@@ -67,6 +74,6 @@
 </div>
 <div id="modal-root"></div>
 <div id="toast-root" role="status" aria-live="polite" aria-atomic="true"></div>
-<script type="module" src="/next/app.js?v=20261205-26"></script>
+<script type="module" src="/next/app.js?v=20261207-61"></script>
 </body>
 </html>

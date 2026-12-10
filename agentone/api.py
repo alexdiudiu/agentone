@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from provider.task_ledger import IdempotencyConflict, Ledger
 
-from . import agent_templates, config, knowledge_parse, openapi, principal as principal_model, tenancy, metrics
+from . import agent_templates, config, knowledge_parse, openapi, principal as principal_model, tenancy, metrics, startup
 from .capabilities import CapabilityError, CapabilityStore, normalize_loop, budget_memory_facts
 from . import workload_token
 from . import tool_gateway
@@ -26,7 +26,7 @@ from .model_gateway import ModelGatewayError
 from .lifecycle import LifecycleStore, LifecycleError, lock_owner, require_active
 from . import container_pool, registry_token
 from .images import ImageStore, ImageError
-from .product import ProductStore, ProductError, AdmissionRejected
+from .product import ProductStore, ProductError, AdmissionRejected, _UNSET
 from .governance import GovernanceStore
 from .runtime import get_runtime
 from .storage import S3
@@ -35,6 +35,28 @@ from .vpc import VpcLedger
 from .worker import payload_of
 
 log = logging.getLogger("agentone.api")
+
+
+def memory_scope_context(session, owner_id, session_id=None, **extra):
+    """Build a memory partition from server-side service/session state only.
+
+    An instance-bound service always includes the final user; the service and
+    project layers follow the binding namespace and service mode.
+    """
+    ctx = {"owner_id": owner_id,
+           "agent_id": session.get("agent_id"),
+           "memory_instance_id": session.get("memory_instance_id"),
+           "application_id": session.get("application_id"),
+           "end_user_id": session.get("end_user_id"),
+           "session_id": session_id}
+    if session.get("memory_instance_id"):
+        policy = session.get("memory_policy") or {}
+        if policy.get("namespace", "service") == "service":
+            ctx["deployment_id"] = session.get("deployment_id")
+        if session.get("service_mode") == "session":
+            ctx["project_id"] = session.get("project_id")
+    ctx.update(extra)
+    return ctx
 
 CONSOLE = r"""<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
@@ -381,6 +403,8 @@ class Handler(BaseHTTPRequestHandler):
                     "tenant_id": wrapped.tenant_id}
         payload = workload_token.verify(config.WORKLOAD_KEY, token)
         if payload and workload_token.active(self.ledger.get, payload):
+            if payload.get("sid") and not self.product.identity_active(payload["sid"]):
+                return None
             return {"kind": "workload", "tenant": payload["t"],
                     "tenant_id": config.TENANT_ID,
                     "agent": payload["a"], "prefixes": payload["p"],
@@ -638,6 +662,8 @@ class Handler(BaseHTTPRequestHandler):
         dep = self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
+        if "http" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "HTTP protocol not enabled for this service"})
         path = self.path.split("?", 1)[0]
         match = re.match(
             r"^/v1/endpoints/[0-9a-f-]+/sessions/([0-9a-f-]+)(.*)$", path)
@@ -770,10 +796,259 @@ class Handler(BaseHTTPRequestHandler):
             if not committed and staged:
                 self._discard_completion_files(staged)
 
+    def _endpoint_protocols(self, dep):
+        runtime = self.product.deployment_runtime_config(dep["id"])
+        protocols = runtime.get("protocols")
+        if not isinstance(protocols, list) or not protocols:
+            protocols = [runtime.get("protocol") or "http"]
+        return protocols
+
+    def _wait_turn(self, owner, session_id, turn_id, timeout=120):
+        deadline = time.time() + max(1, int(timeout or 120))
+        turn = None
+        while time.time() < deadline:
+            turn = self.product.get_turn(turn_id)
+            if turn and turn.get("state") in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                return turn
+            time.sleep(0.5)
+        return turn or {}
+
+    def _start_endpoint_turn(self, dep, session, text, protocol="http"):
+        agent = self.store.get_agent(dep["owner_id"], session["agent_id"])
+        if not agent:
+            raise ProductError("agent unavailable")
+        if not text.strip() or len(text.encode()) > 4096:
+            raise ProductError("input required (<=4096 bytes)")
+        if protocol in ("mcp", "a2a", "agui") and not self.product.check_quota(
+                dep["owner_id"], protocol + "_turns_per_minute"):
+            raise ProductError(protocol + " turn rate limit exceeded")
+        turn = self.product.create_turn(dep["owner_id"], session["id"], text)
+        if turn.get("admission_state") == "WAITING":
+            raise ProductError("admission waiting; retry later")
+        actor = ("app:%s:%s" % (dep["application_id"], dep["end_user_id"])
+                 if dep.get("kind") in ("application", "browser") else "endpoint")
+        self._enqueue_turn(
+            {"id": dep["owner_id"], "username": actor,
+             "application_id": dep.get("application_id"),
+             "end_user_id": dep.get("end_user_id")},
+            agent, session, turn["id"])
+        self.product.audit(dep["owner_id"], actor, "endpoint.turn",
+                           "turn:" + turn["id"],
+                           {"protocol": protocol, "deployment": dep["id"]},
+                           application_id=dep.get("application_id"),
+                           end_user_id=dep.get("end_user_id"))
+        return turn
+
+    def _run_endpoint_turn(self, dep, session, text, protocol="http"):
+        turn = self._start_endpoint_turn(dep, session, text, protocol)
+        return self._wait_turn(dep["owner_id"], session["id"], turn["id"])
+
+    def _endpoint_mcp(self):
+        dep = self._endpoint_auth()
+        if not dep:
+            return self._send(401, {"error": "invalid endpoint token"})
+        if "mcp" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "MCP protocol not enabled for this service"})
+        try:
+            body = self._body()
+        except (ValueError, UnicodeError):
+            return self._send(400, {"error": "invalid request body"})
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "object body required"})
+        method = str(body.get("method") or "")
+        request_id = body.get("id")
+        if request_id is None:
+            return self._send(202, {})
+        def ok(result, headers=None):
+            return self._send(200, {"jsonrpc": "2.0", "id": request_id,
+                                    "result": result}, headers=headers)
+        def fail(code, message):
+            return self._send(200, {"jsonrpc": "2.0", "id": request_id,
+                                    "error": {"code": code, "message": message}})
+        if method == "initialize":
+            return ok({"protocolVersion": "2024-11-05",
+                       "capabilities": {"tools": {}},
+                       "serverInfo": {"name": "agentone", "version": "1.0"}})
+        if method == "ping":
+            return ok({})
+        if method == "tools/list":
+            return ok({"tools": [{
+                "name": "agent_chat",
+                "description": "Send a message to this Agent Service and return the answer.",
+                "inputSchema": {"type": "object", "properties": {
+                    "message": {"type": "string"},
+                    "session_id": {"type": "string"}},
+                    "required": ["message"]}}]})
+        if method != "tools/call":
+            return fail(-32601, "method not found")
+        params = body.get("params") or {}
+        if params.get("name") != "agent_chat":
+            return fail(-32602, "unknown tool")
+        arguments = params.get("arguments") or {}
+        text = str(arguments.get("message") or "")
+        session_id = str(arguments.get("session_id")
+                         or self.headers.get("Mcp-Session-Id") or "")
+        try:
+            if session_id:
+                session = self.product.get_endpoint_session(
+                    dep["owner_id"], session_id, dep.get("application_id"),
+                    dep.get("end_user_id"))
+                if not session or session["deployment_id"] != dep["id"]:
+                    return fail(-32602, "session not found")
+            else:
+                session = self.product.create_session(
+                    dep["owner_id"], dep["id"], "MCP session",
+                    application_id=dep.get("application_id"),
+                    end_user_id=dep.get("end_user_id"))
+            turn = self._run_endpoint_turn(dep, session, text, "mcp")
+        except (ProductError, AdmissionRejected) as exc:
+            return fail(-32000, str(exc))
+        if turn.get("state") != "SUCCEEDED":
+            return fail(-32000, turn.get("error") or "turn failed")
+        return ok({"content": [{"type": "text",
+                                "text": turn.get("assistant_message") or ""}]},
+                  headers={"Mcp-Session-Id": session["id"]})
+
+    def _endpoint_agent_card(self):
+        dep = self._endpoint_auth()
+        if not dep:
+            return self._send(401, {"error": "invalid endpoint token"})
+        if "a2a" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "A2A protocol not enabled"})
+        base = config.DATA_API_URL.rstrip("/")
+        return self._send(200, {
+            "name": "agentone-service",
+            "description": "AgentOne Agent Service",
+            "url": base + "/v1/endpoints/" + dep["id"] + "/a2a",
+            "version": "1.0",
+            "capabilities": {"streaming": False},
+            "skills": [{"id": "chat", "name": "chat",
+                        "description": "Send a message and receive the agent answer."}]})
+
+    def _endpoint_a2a(self):
+        dep = self._endpoint_auth()
+        if not dep:
+            return self._send(401, {"error": "invalid endpoint token"})
+        if "a2a" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "A2A protocol not enabled"})
+        try:
+            body = self._body()
+        except (ValueError, UnicodeError):
+            return self._send(400, {"error": "invalid request body"})
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "object body required"})
+        request_id = body.get("id")
+        method = str(body.get("method") or "")
+        def ok(result):
+            return self._send(200, {"jsonrpc": "2.0", "id": request_id,
+                                    "result": result})
+        def fail(code, message):
+            return self._send(200, {"jsonrpc": "2.0", "id": request_id,
+                                    "error": {"code": code, "message": message}})
+        if method not in ("message/send", "message/stream"):
+            return fail(-32601, "method not found")
+        params = body.get("params") or {}
+        message = params.get("message") or {}
+        parts = message.get("parts") or []
+        text = "".join(str(p.get("text") or "") for p in parts
+                       if isinstance(p, dict) and p.get("kind") == "text")
+        context_id = str(params.get("contextId") or "")
+        try:
+            if context_id:
+                session = self.product.get_endpoint_session(
+                    dep["owner_id"], context_id, dep.get("application_id"),
+                    dep.get("end_user_id"))
+                if not session or session["deployment_id"] != dep["id"]:
+                    return fail(-32602, "context not found")
+            else:
+                session = self.product.create_session(
+                    dep["owner_id"], dep["id"], "A2A session",
+                    application_id=dep.get("application_id"),
+                    end_user_id=dep.get("end_user_id"))
+            turn = self._run_endpoint_turn(dep, session, text, "a2a")
+        except (ProductError, AdmissionRejected) as exc:
+            return fail(-32000, str(exc))
+        state = "completed" if turn.get("state") == "SUCCEEDED" else "failed"
+        return ok({"id": turn.get("id"), "contextId": session["id"],
+                   "status": {"state": state},
+                   "artifacts": [{"parts": [{"kind": "text",
+                                             "text": turn.get("assistant_message") or ""}]}]})
+
+    def _endpoint_agui(self):
+        dep = self._endpoint_auth()
+        if not dep:
+            return self._send(401, {"error": "invalid endpoint token"})
+        if "agui" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "AG-UI protocol not enabled for this service"})
+        try:
+            body = self._body()
+        except (ValueError, UnicodeError):
+            return self._send(400, {"error": "invalid request body"})
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "object body required"})
+        thread_id = str(body.get("threadId") or "")
+        run_id = str(body.get("runId") or "")
+        text = ""
+        for message in reversed(body.get("messages") or []):
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = "".join(str(part.get("text") or "") for part in content
+                               if isinstance(part, dict))
+            break
+        try:
+            if thread_id:
+                session = self.product.get_endpoint_session(
+                    dep["owner_id"], thread_id, dep.get("application_id"),
+                    dep.get("end_user_id"))
+                if not session or session["deployment_id"] != dep["id"]:
+                    return self._send(404, {"error": "thread not found"})
+            else:
+                session = self.product.create_session(
+                    dep["owner_id"], dep["id"], "AG-UI thread",
+                    application_id=dep.get("application_id"),
+                    end_user_id=dep.get("end_user_id"))
+                thread_id = session["id"]
+            turn = self._start_endpoint_turn(dep, session, text, "agui")
+        except (ProductError, AdmissionRejected) as exc:
+            return self._send(400, {"error": str(exc)})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        def emit(payload):
+            self.wfile.write(("data: " + json.dumps(
+                payload, ensure_ascii=False, default=str) + "\n\n").encode())
+            self.wfile.flush()
+        try:
+            emit({"type": "RUN_STARTED", "threadId": thread_id, "runId": run_id})
+            emit({"type": "TEXT_MESSAGE_START", "messageId": turn["id"],
+                  "role": "assistant"})
+            final = self._wait_turn(dep["owner_id"], session["id"], turn["id"])
+            if final.get("state") == "SUCCEEDED":
+                emit({"type": "TEXT_MESSAGE_CONTENT", "messageId": turn["id"],
+                      "delta": final.get("assistant_message") or ""})
+                emit({"type": "TEXT_MESSAGE_END", "messageId": turn["id"]})
+                emit({"type": "RUN_FINISHED", "threadId": thread_id,
+                      "runId": run_id})
+            else:
+                emit({"type": "RUN_ERROR",
+                      "message": final.get("error") or "turn failed"})
+        except (OSError, TimeoutError):
+            return
+
     def _endpoint_post(self):
         dep = self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
+        if "http" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "HTTP protocol not enabled for this service"})
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length < 0 or length > 1048576:
@@ -820,7 +1095,8 @@ class Handler(BaseHTTPRequestHandler):
                     dep["owner_id"], dep["id"],
                     str(body.get("title") or "endpoint session"),
                     application_id=dep.get("application_id"),
-                    end_user_id=dep.get("end_user_id"))
+                    end_user_id=dep.get("end_user_id"),
+                    project_id=body.get("project_id"))
                 self.product.audit(dep["owner_id"], actor, "session.create",
                                    "session:" + session["id"],
                                    application_id=dep.get("application_id"),
@@ -1017,6 +1293,16 @@ class Handler(BaseHTTPRequestHandler):
             raise ProductError("version missing")
         if (version.get('capabilities') or {}).get('_candidate_isolated') and not session.get('model_connection_id'):
             raise ProductError('candidate requires an explicit test model connection')
+        version = self.product.apply_service_bindings(version, session)
+        skill_ids = list((version.get('capabilities') or {}).get('skill_version_ids') or [])
+        if skill_ids:
+            allowed = [vid for vid in skill_ids
+                       if self.product.skill_distribution_active(
+                           session['owner_id'], session['deployment_id'], vid)]
+            if len(allowed) != len(skill_ids):
+                caps = dict(version.get('capabilities') or {})
+                caps['skill_version_ids'] = allowed
+                version = {**version, 'capabilities': caps}
         return job, turn, session, version
 
     def _tool_version_for(self, version, kind):
@@ -1368,7 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = 100
         filters = {name: one(name) for name in
                    ("agent_id", "scope", "application_id", "end_user_id",
-                    "session_id") if one(name) is not None}
+                    "session_id", "memory_instance_id") if one(name) is not None}
 
         if parts.path == "/api/memory/facts":
             items = self.capabilities.memory_fact_list(
@@ -1452,7 +1738,7 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
-        match = re.match(r"^/api/memory-instances/([0-9a-f-]+)/model$", self.path)
+        match = re.match(r"^/api/memory-instances/([A-Za-z0-9_.:-]+)/model$", self.path)
         if match:
             if principal["kind"] != "user":
                 return self._send(403, {"error": "user credential required"})
@@ -1611,6 +1897,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page, "text/html; charset=utf-8")
 
         if self.path.startswith("/v1/endpoints/"):
+            path = self.path.split("?", 1)[0]
+            if path.endswith("/.well-known/agent-card.json"):
+                return self._endpoint_agent_card()
             return self._endpoint_get()
 
         if self.path.split("?", 1)[0] == "/api/registry/token":
@@ -1708,6 +1997,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/api/memory-instances":
             return self._send(200, {"items": self.product.list_memory_instances(user["id"])})
+        match = re.match(r"^/api/memory-instances/([A-Za-z0-9_.:-]+)$", self.path)
+        if match:
+            try:
+                return self._send(200, self.product.get_memory_instance(
+                    user["id"], match.group(1)))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
 
         if self.path.startswith("/api/memory"):
             return self._memory_get(user)
@@ -1759,38 +2055,40 @@ class Handler(BaseHTTPRequestHandler):
                         checkpoint = h["checkpoint"]
             files = []
             file_bytes = 0
-            for item in self.product.turn_files(session["id"]):
+            shared = self.product.project_files_for_context(
+                turn["owner_id"], session)
+            for item in self.product.turn_files(session["id"]) + shared:
                 try:
-                    content = self._read_workspace(
-                        turn["owner_id"], session["agent_id"], session["id"],
-                        item["name"], application_id=session.get("application_id"),
-                        end_user_id=session.get("end_user_id"))
+                    if item.get('project'):
+                        raw = self.s3.get(self.TURN_ARTIFACT_BUCKET,
+                                          item['object_key'])
+                        if raw is None:
+                            continue
+                    else:
+                        content = self._read_workspace(
+                            turn["owner_id"], session["agent_id"], session["id"],
+                            item["name"], application_id=session.get("application_id"),
+                            end_user_id=session.get("end_user_id"))
+                        raw = content if isinstance(content, bytes) else str(content).encode()
                 except Exception:
                     continue
-                raw = content if isinstance(content, bytes) else str(content).encode()
                 file_bytes += len(raw)
-                if file_bytes > 4 * 1024 * 1024:
+                if file_bytes > 8 * 1024 * 1024:
                     return self._send(409, {"error": "session workspace exceeds turn context limit"})
                 files.append({"name": item["name"], "artifact": item["artifact"],
+                              "shared": item.get('project', False),
                               "content_b64": __import__("base64").b64encode(raw).decode()})
             memory_cfg = (version.get("capabilities") or {}).get("memory") or {}
             facts = []
             if memory_cfg.get("long_term"):
-                facts += self.capabilities.memory_context({
-                    "owner_id": turn["owner_id"],
-                    "agent_id": session["agent_id"],
-                    "memory_instance_id": session.get("memory_instance_id"),
-                    "application_id": session.get("application_id"),
-                    "end_user_id": session.get("end_user_id"),
-                    "session_id": None}, limit=6, query=turn["input"])
+                facts += self.capabilities.memory_context(
+                    memory_scope_context(session, turn["owner_id"]),
+                    limit=6, query=turn["input"])
             if memory_cfg.get("session"):
-                facts += self.capabilities.memory_context({
-                    "owner_id": turn["owner_id"],
-                    "agent_id": session["agent_id"],
-                    "memory_instance_id": session.get("memory_instance_id"),
-                    "application_id": session.get("application_id"),
-                    "end_user_id": session.get("end_user_id"),
-                    "session_id": session["id"]}, limit=6, query=turn["input"])
+                facts += self.capabilities.memory_context(
+                    memory_scope_context(session, turn["owner_id"],
+                                        session_id=session["id"]),
+                    limit=6, query=turn["input"])
             try:
                 runtime_capabilities = self.capabilities.runtime_context(
                     turn["owner_id"], version.get("capabilities") or {})
@@ -1909,6 +2207,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"items": items})
             except ProductError as exc:
                 return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/projects/([0-9a-f-]+)/files$", self.path)
+        if match:
+            try:
+                return self._send(200, {"items": self.product.list_project_files(
+                    user["id"], match.group(1))})
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+
+        match = re.match(r"^/api/projects/([0-9a-f-]+)$", self.path)
+        if match:
+            try:
+                return self._send(200, self.product.get_project_detail(
+                    user["id"], match.group(1)))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+
         match = re.match(r"^/api/deployments/([0-9a-f-]+)/projects$", self.path)
         if match:
             try:
@@ -1916,6 +2230,19 @@ class Handler(BaseHTTPRequestHandler):
                     user["id"], match.group(1))})
             except ProductError as exc:
                 return self._send(404, {"error": str(exc)})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/worker-jobs$", self.path)
+        if match:
+            return self._send(200, {"items": self.product.deployment_worker_jobs(
+                user["id"], match.group(1))})
+
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/identity$", self.path)
+        if match:
+            try:
+                return self._send(200, self.product.get_identity(
+                    user["id"], match.group(1)))
+            except ProductError as exc:
+                return self._send(404, {"error": str(exc)})
+
         match = re.match(r"^/api/deployments/([0-9a-f-]+)$", self.path)
         if match:
             d = self.product.get_deployment(user["id"], match.group(1))
@@ -2407,6 +2734,9 @@ class Handler(BaseHTTPRequestHandler):
             if t.get("job_id"):
                 t["execution"] = self.product.execution_by_job(t["job_id"])
             return self._send(200, t)
+        if self.path == "/api/usage/services":
+            return self._send(200, self.product.usage_by_service(
+                user["id"]))
         if self.path == "/api/usage/models":
             return self._send(200, self.product.model_usage(user["id"]))
         if self.path == "/api/usage":
@@ -2558,6 +2888,13 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"text": "".join(
             block["text"] for block in result["content"] if block["type"] == "text")})
 
+    def _service_capability_bindings(self, owner, publication_id, overrides):
+        if not overrides:
+            return {}
+        version_id = self.product.publication_version_id(owner, publication_id)
+        return self.product.normalize_capability_bindings(
+            owner, version_id, overrides)
+
     def do_POST(self):
         if self.path == "/api/runtime/memory-model":
             return self._memory_model()
@@ -2579,7 +2916,10 @@ class Handler(BaseHTTPRequestHandler):
                 resources=principal["resources"],
                 application_id=principal["payload"].get("app"),
                 end_user_id=principal["payload"].get("eu"),
-                fence=principal["payload"].get("fence"))
+                fence=principal["payload"].get("fence"),
+                identity_id=principal["payload"].get("sid"),
+                service_id=principal["payload"].get("svc"),
+                scopes=principal["payload"].get("sc"))
             return self._send(200, {
                 "token": token, "expires_in": config.WORKLOAD_TOKEN_TTL,
                 "prefix": principal["prefixes"][0],
@@ -2592,7 +2932,8 @@ class Handler(BaseHTTPRequestHandler):
                 container_pool.authorize(token)
                 result = self.pool.register(
                     str(body.get("pod_name") or ""),
-                    str(body.get("pod_ip") or ""))
+                    str(body.get("pod_ip") or ""),
+                    str(body.get("profile") or "default"))
             except container_pool.PoolError as exc:
                 return self._send(409, {"error": str(exc)})
             return self._send(200, result)
@@ -3031,13 +3372,9 @@ class Handler(BaseHTTPRequestHandler):
             scope = str(body.get("scope") or "session")
             if scope not in ("session", "long_term") or not memory.get(scope):
                 return self._send(403, {"error": "memory scope not bound"})
-            scope_ctx = {"owner_id": turn["owner_id"],
-                         "application_id": session.get("application_id"),
-                         "end_user_id": session.get("end_user_id"),
-                         "agent_id": session["agent_id"],
-                         "memory_instance_id": session.get("memory_instance_id"),
-                         "session_id": session["id"], "turn_id": turn["id"],
-                         "execution_id": job}
+            scope_ctx = memory_scope_context(
+                session, turn["owner_id"], session_id=session["id"],
+                turn_id=turn["id"], execution_id=job)
             try:
                 action = str(body.get("action") or "get")
                 if action == "get":
@@ -3225,29 +3562,57 @@ class Handler(BaseHTTPRequestHandler):
             if not self.product.reserve_model_call(job, budget["max_model_calls"]):
                 return self._send(429, {"error": "model call budget exhausted or turn inactive"})
             started = time.monotonic()
-            connection_id = session.get("model_connection_id")
-            try:
+            primary_id = session.get("model_connection_id")
+            backup_id = session.get("backup_model_connection_id")
+            streaming = body.get("stream") is True
+
+            def record_delta(text):
+                if not self._principal() or not self.product.record_model_delta(
+                        session["owner_id"], job, text):
+                    raise ModelError("model stream execution is inactive")
+
+            def run_model(connection_id):
                 connection = None
                 if connection_id:
                     connection = model_gateway.resolve(
                         self.ledger, session["owner_id"], connection_id)
                     if connection is None:
                         raise ModelError("model connection unavailable")
-                def record_delta(text):
-                    if not self._principal() or not self.product.record_model_delta(
-                            session["owner_id"], job, text):
-                        raise ModelError("model stream execution is inactive")
-
-                result = model_client.invoke(
+                return model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
                     body.get("tools") or [], max_tokens=2048, connection=connection,
-                    stream=body.get("stream") is True,
-                    on_text=record_delta if body.get("stream") is True else None)
+                    stream=streaming,
+                    on_text=record_delta if streaming else None)
+
+            connection_id = primary_id
+            try:
+                result = run_model(primary_id)
             except (ModelError, ModelGatewayError) as exc:
-                self.product.record_model_usage(session, job, "inference", connection_id, started)
-                self.product.audit(session["owner_id"], "workload", "model.denied",
-                                   "turn:" + turn["id"], {"error": str(exc)})
-                return self._send(503, {"error": str(exc)})
+                self.product.record_model_usage(
+                    session, job, "inference", primary_id, started)
+                if (not backup_id or backup_id == primary_id or streaming):
+                    self.product.audit(session["owner_id"], "workload", "model.denied",
+                                       "turn:" + turn["id"], {"error": str(exc)})
+                    return self._send(503, {"error": str(exc)})
+                primary_error = str(exc)
+                try:
+                    result = run_model(backup_id)
+                    connection_id = backup_id
+                    result["failover"] = {"from": primary_id, "to": backup_id,
+                                          "reason": primary_error}
+                    self.product.audit(
+                        session["owner_id"], "workload", "model.failover",
+                        "turn:" + turn["id"],
+                        {"from": primary_id, "to": backup_id,
+                         "error": primary_error})
+                except (ModelError, ModelGatewayError) as backup_exc:
+                    self.product.record_model_usage(
+                        session, job, "inference", backup_id, started)
+                    self.product.audit(
+                        session["owner_id"], "workload", "model.failover_failed",
+                        "turn:" + turn["id"],
+                        {"primary": primary_error, "backup": str(backup_exc)})
+                    return self._send(503, {"error": str(backup_exc)})
             usage = result.get("usage") or {}
             self.product.update_execution(
                 job, input_tokens=int(usage.get("input_tokens") or 0),
@@ -3373,6 +3738,11 @@ class Handler(BaseHTTPRequestHandler):
                                  "memory_instance_id": session["memory_instance_id"],
                                  "application_id": session.get("application_id"),
                                  "end_user_id": session.get("end_user_id"),
+                                 "deployment_id": memory_scope_context(
+                                     session, session["owner_id"]).get("deployment_id"),
+                                 "identity_id": session.get("identity_id"),
+                                 "project_id": memory_scope_context(
+                                     session, session["owner_id"]).get("project_id"),
                                  "scope": mem_cfg.get("scope") or "long_term"},
                                 tenant=session["owner_id"],
                                 idempotency_key="mem-extract:" + turn["id"])
@@ -3389,6 +3759,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
 
         if self.path.startswith("/v1/endpoints/"):
+            path = self.path.split("?", 1)[0]
+            if path.endswith("/mcp"):
+                return self._endpoint_mcp()
+            if path.endswith("/a2a"):
+                return self._endpoint_a2a()
+            if path.endswith("/agui"):
+                return self._endpoint_agui()
             return self._endpoint_post()
 
         user = self._user()
@@ -3764,12 +4141,20 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             try:
                 body = self._body()
+                publication_id = str(body.get("publication_id") or "")
                 result = self.product.deploy(
-                    user["id"], match.group(1), str(body.get("publication_id") or ""),
+                    user["id"], match.group(1), publication_id,
                     str(body.get("name") or "service"),
                     model_connection_id=body.get("model_connection_id"),
                     memory_instance_id=body.get("memory_instance_id"),
-                    service_mode=str(body.get("service_mode") or "service"))
+                    service_mode=str(body.get("service_mode") or "service"),
+                    memory_policy=body.get("memory_policy"),
+                    capability_bindings=self._service_capability_bindings(
+                        user["id"], publication_id,
+                        body.get("capability_bindings")),
+                    source_type=str(body.get("source_type") or "harness"),
+                    runtime_config=body.get("runtime_config"),
+                    backup_model_connection_id=body.get("backup_model_connection_id"))
                 self.product.audit(user["id"], user["username"], "deployment.create",
                                    "agent:" + match.group(1),
                                    {"deployment": result["id"],
@@ -3777,6 +4162,146 @@ class Handler(BaseHTTPRequestHandler):
                                     "version": result.get("version_id")})
                 return self._send(201, result)
             except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/identity$", self.path)
+        if match:
+            try:
+                result = self.product.ensure_identity(
+                    user["id"], match.group(1))
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "agent_identity.ensure",
+                               "deployment:" + match.group(1), result)
+            return self._send(200, result)
+
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/identity/lifecycle$", self.path)
+        if match:
+            body = self._body()
+            try:
+                result = self.product.set_identity_state(
+                    user["id"], match.group(1), str(body.get("action") or ""))
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "agent_identity." + str(body.get("action")),
+                               "deployment:" + match.group(1), result)
+            return self._send(200, result)
+
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/runtime-binding$", self.path)
+        if match:
+            try:
+                body = self._body()
+                dep = self.product.get_deployment(user["id"], match.group(1))
+                if not dep:
+                    return self._send(404, {"error": "deployment not found"})
+                binding = {
+                    "model_connection_id": body.get("model_connection_id", _UNSET),
+                    "memory_instance_id": body.get("memory_instance_id", _UNSET),
+                    "memory_policy": body.get("memory_policy", _UNSET),
+                    "backup_model_connection_id": body.get(
+                        "backup_model_connection_id", _UNSET)}
+                for key in ("source_type", "runtime_config"):
+                    if key in body:
+                        binding[key] = body[key]
+                if "capability_bindings" in body:
+                    binding["capability_bindings"] = self._service_capability_bindings(
+                        user["id"], dep["publication_id"],
+                        body.get("capability_bindings"))
+                result = self.product.switch_deployment(
+                    user["id"], match.group(1), dep["publication_id"],
+                    actor_id=user["id"], reason="运行配置变更",
+                    revision_action="SWITCH", **binding)
+                self.product.audit(user["id"], user["username"],
+                                   "deployment.runtime_binding",
+                                   "deployment:" + match.group(1),
+                                   {"revision": result.get("revision_id")})
+                return self._send(200, result)
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/services$", self.path)
+        if match:
+            try:
+                body = self._body()
+                source = str(body.get("source") or "harness")
+                hidden_runtime_agent = None
+                name = str(body.get("name") or "").strip()
+                if not name:
+                    return self._send(400, {"error": "service name required"})
+                if not body.get("model_connection_id"):
+                    return self._send(400, {"error": "model_connection_id is required"})
+                publication_id = str(body.get("publication_id") or "")
+                agent_id = str(body.get("agent_id") or "")
+                runtime_config = dict(body.get("runtime_config") or {})
+                source_type = "harness"
+                memory_on = bool(body.get("memory_instance_id"))
+                memory_caps = {"memory": {
+                    "session": memory_on, "long_term": memory_on,
+                    "auto_extract": False, "scope": "long_term"}}
+                if source == "custom":
+                    image_ref = str(runtime_config.get("image_ref") or "")
+                    image_digest = str(runtime_config.get("image_digest") or "")
+                    if not image_ref or not image_digest:
+                        return self._send(400, {
+                            "error": "custom runtime requires image_ref and image_digest"})
+                    agent_id = self.store.create_agent(
+                        user["id"], name, "container",
+                        {"runtime_only": True, "service": name})
+                    hidden_runtime_agent = agent_id
+                    version = self.product.create_version(
+                        user["id"], agent_id, "byo_image", "container", "",
+                        capabilities=memory_caps,
+                        image_ref=image_ref, image_digest=image_digest)
+                    publication = self.product.publish(
+                        user["id"], agent_id, version["id"])
+                    publication_id = publication["id"]
+                    source_type = "custom"
+                elif source in ("agent", "harness"):
+                    if not agent_id and body.get("name"):
+                        pass
+                elif source == "standalone":
+                    runtime_kind = str(body.get("runtime_kind") or "container")
+                    prompt = str(body.get("system_prompt") or "").strip()
+                    if not prompt:
+                        return self._send(400, {"error": "system_prompt required"})
+                    agent_id = self.store.create_agent(
+                        user["id"], name, runtime_kind,
+                        {"service_standalone": True})
+                    hidden_runtime_agent = agent_id
+                    version = self.product.create_version(
+                        user["id"], agent_id, "configured", runtime_kind, prompt,
+                        capabilities=memory_caps)
+                    publication = self.product.publish(
+                        user["id"], agent_id, version["id"])
+                    publication_id = publication["id"]
+                else:
+                    return self._send(400, {
+                        "error": "source must be harness, custom or standalone"})
+                if not agent_id:
+                    return self._send(400, {"error": "agent_id required"})
+                result = self.product.deploy(
+                    user["id"], agent_id, publication_id, name,
+                    model_connection_id=body.get("model_connection_id"),
+                    memory_instance_id=body.get("memory_instance_id"),
+                    service_mode=str(body.get("service_mode") or "service"),
+                    memory_policy=body.get("memory_policy"),
+                    capability_bindings=self._service_capability_bindings(
+                        user["id"], publication_id,
+                        body.get("capability_bindings")),
+                    source_type=source_type,
+                    runtime_config=runtime_config)
+                self.product.audit(user["id"], user["username"],
+                                   "service.create", "deployment:" + result["id"],
+                                   {"source": source, "agent": agent_id})
+                return self._send(201, result)
+            except ProductError as exc:
+                if hidden_runtime_agent:
+                    try:
+                        self.store.delete_agent(user["id"], hidden_runtime_agent)
+                    except Exception:
+                        pass
                 return self._send(400, {"error": str(exc)})
 
         match = re.match(r"^/api/releases/([0-9a-f-]+)/cancel$",self.path)
@@ -3803,7 +4328,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ProductError('expected candidate revision and service generation required')
                     result=governance.promote(user['id'],dep,body['expected_revision'],body['expected_generation'])
                 else:
-                    binding={k:body[k] for k in ('model_connection_id','memory_instance_id') if k in body}
+                    binding={k:body[k] for k in ('model_connection_id','memory_instance_id','memory_policy','backup_model_connection_id') if k in body}
                     result=governance.preflight(user['id'],dep,body.get('publication_id'),
                                                version_id=body.get('version_id'),**binding)
                 self.product.audit(user['id'],user['username'],'service.'+action,'deployment:'+dep)
@@ -3852,8 +4377,14 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 action = str(body.get("action") or "")
                 if action == "switch":
-                    binding = {key: body[key] for key in ("model_connection_id", "memory_instance_id")
+                    binding = {key: body[key] for key in (
+                        "model_connection_id", "memory_instance_id", "memory_policy",
+                        "backup_model_connection_id")
                                if key in body}
+                    if body.get("capability_bindings") is not None:
+                        binding["capability_bindings"] = self._service_capability_bindings(
+                            user["id"], str(body.get("publication_id") or ""),
+                            body["capability_bindings"])
                     result = self.product.release(
                         user["id"], match.group(1),
                         str(body.get("publication_id") or ""),
@@ -3868,6 +4399,40 @@ class Handler(BaseHTTPRequestHandler):
                                         "generation": result["generation"]})
                     return self._send(200, result)
                 return self._send(400, {"error": "action=switch required"})
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/projects/([0-9a-f-]+)/files$", self.path)
+        if match:
+            try:
+                pid = match.group(1)
+                body = self._body()
+                name = str(body.get("name") or "")
+                if not self.SAFE_FILE.match(name) or ".." in name:
+                    return self._send(400, {"error": "invalid file name"})
+                import base64 as _b64
+                try:
+                    raw = _b64.b64decode(str(body.get("content_b64") or ""),
+                                         validate=True)
+                except Exception:
+                    return self._send(400, {"error": "invalid file content"})
+                if len(raw) > 8 * 1024 * 1024:
+                    return self._send(400, {"error": "project file exceeds 8MB"})
+                if not self.product.check_quota(
+                        user["id"], "project_files", project_id=pid):
+                    return self._send(429, {"error": "project file quota exceeded"})
+                if not self.product.check_quota(
+                        user["id"], "project_bytes", increment=len(raw),
+                        project_id=pid):
+                    return self._send(429, {"error": "project workspace quota exceeded"})
+                key = self.product.project_file_object_key(user["id"], pid, name)
+                meta = self.product.commit_project_file(
+                    user["id"], pid, name, raw, artifact=bool(body.get("artifact")))
+                self.s3.put(self.TURN_ARTIFACT_BUCKET, key, raw)
+                self.product.audit(user["id"], user["username"],
+                                   "project.file.upload",
+                                   "project:" + pid, {"name": name})
+                return self._send(200, meta)
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
@@ -4927,12 +5492,42 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
 
+        match = re.match(r"^/api/memory-instances/([A-Za-z0-9_.:-]+)/end-users/purge$", self.path)
+        if match:
+            body = self._body()
+            try:
+                result = self.capabilities.purge_end_user(
+                    user["id"], match.group(1), body.get("end_user_id"),
+                    deployment_id=body.get("deployment_id"))
+            except CapabilityError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "memory.end_user.purge",
+                               "memory_instance:" + match.group(1), result)
+            return self._send(200, result)
+
+        match = re.match(r"^/api/memory-instances/([A-Za-z0-9_.:-]+)/default$", self.path)
+        if match:
+            body = self._body()
+            try:
+                result = self.product.set_default_memory_instance(
+                    user["id"], match.group(1), bool(body.get("is_default", True)))
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "memory_instance.default",
+                               "memory_instance:" + match.group(1), result)
+            return self._send(200, result)
+
         if self.path == "/api/memory-instances":
             body = self._body()
             try:
                 result = self.product.create_memory_instance(
                     user["id"], body.get("name"), body.get("engine"),
-                    body.get("model_connection_id"))
+                    body.get("model_connection_id"),
+                    description=body.get("description", ""),
+                    retention_days=body.get("retention_days"),
+                    is_default=bool(body.get("is_default", False)))
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
             self.product.audit(user["id"], user["username"], "memory_instance.create",
@@ -5279,25 +5874,31 @@ def main():
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     ledger = Ledger(config.DB_DSN)
-    ledger.init_schema()
     store = PlatformStore(ledger)
-    store.init()
-    if config.ADMIN_TOKEN:
-        store.seed_user(config.ADMIN_USER, config.ADMIN_TOKEN)
+
+    def init_database():
+        ledger.init_schema()
+        store.init()
+        if config.ADMIN_TOKEN:
+            store.seed_user(config.ADMIN_USER, config.ADMIN_TOKEN)
+        Handler.vpcs = VpcLedger(ledger)
+        Handler.vpcs.init()
+        Handler.product = ProductStore(ledger)
+        Handler.product.init()
+        Handler.capabilities = CapabilityStore(ledger)
+        Handler.capabilities.init()
+        Handler.images = ImageStore(ledger)
+        Handler.images.init()
+        Handler.pool = container_pool.ContainerPool(ledger)
+        Handler.pool.init()
+
+    # Replicas start together; one lock and a deadlock-safe retry keep their
+    # DDL from interleaving with each other or with jobs on old pods.
+    startup.run_startup(ledger, [init_database])
     Handler.ledger = ledger
     Handler.store = store
     Handler.s3 = S3()
     Handler.files = FileWorkspace()
-    Handler.vpcs = VpcLedger(ledger)
-    Handler.vpcs.init()
-    Handler.product = ProductStore(ledger)
-    Handler.product.init()
-    Handler.capabilities = CapabilityStore(ledger)
-    Handler.capabilities.init()
-    Handler.images = ImageStore(ledger)
-    Handler.images.init()
-    Handler.pool = container_pool.ContainerPool(ledger)
-    Handler.pool.init()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     log.info("api listening on :8080")
     server.serve_forever()
