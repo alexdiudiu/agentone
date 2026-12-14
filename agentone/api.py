@@ -2728,7 +2728,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "workspace not found"})
             if self.path.endswith("/workspace"):
                 return self._send(200, {"id": session_id, "session_id": session_id,
-                                        "project_id": session["project_id"]})
+                                        "project_id": session["project_id"],
+                                        "kind": "worker_task" if session["worker_workspace"] else "session"})
             entries = self.product.workspace_artifacts(user["id"], session_id, artifact_id)
             if not artifact_id:
                 for entry in entries:
@@ -4550,6 +4551,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "action=switch required"})
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
+
+        worker_workspace = re.fullmatch(
+            r"/api/deployments/([0-9a-f-]+)/worker-workspaces", self.path)
+        if worker_workspace:
+            try:
+                session = self.product.create_session(
+                    user["id"], worker_workspace.group(1),
+                    str(self._body().get("title") or "Worker 任务"),
+                    worker_workspace=True)
+                return self._send(201, {**session, "workspace_id": session["id"]})
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        artifact_share = re.fullmatch(
+            r"/api/sessions/([0-9a-f-]+)/workspace/artifacts/([0-9a-f-]+)/share",
+            self.path)
+        if artifact_share:
+            session_id, artifact_id = artifact_share.groups()
+            try:
+                result = self.product.share_workspace_artifact(
+                    user["id"], session_id, artifact_id,
+                    str(self._body().get("project_id") or ""))
+            except ProductError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"], "workspace.artifact.share",
+                               "artifact:" + artifact_id, result)
+            return self._send(200, result)
 
         match = re.match(r"^/api/projects/([0-9a-f-]+)/files$", self.path)
         if match:

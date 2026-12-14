@@ -250,6 +250,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 );
 ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS session_store_id TEXT REFERENCES session_stores(id);
 ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS project_id TEXT REFERENCES projects(id);
+ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS worker_workspace BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS agent_sessions_store
   ON agent_sessions(session_store_id, end_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS agent_sessions_project
@@ -440,6 +441,19 @@ CREATE TABLE IF NOT EXISTS workspace_artifacts (
 );
 CREATE INDEX IF NOT EXISTS workspace_artifacts_session
   ON workspace_artifacts(session_id, created_at DESC, id);
+ALTER TABLE workspace_artifacts ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+UPDATE workspace_artifacts SET expires_at=created_at+interval '30 days' WHERE expires_at IS NULL;
+ALTER TABLE workspace_artifacts ALTER COLUMN expires_at SET DEFAULT (now()+interval '30 days');
+ALTER TABLE workspace_artifacts ALTER COLUMN expires_at SET NOT NULL;
+CREATE INDEX IF NOT EXISTS workspace_artifacts_expiry ON workspace_artifacts(expires_at);
+ALTER TABLE project_files ADD COLUMN IF NOT EXISTS source_artifact_id TEXT
+  REFERENCES workspace_artifacts(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS project_files_source_artifact ON project_files(source_artifact_id)
+  WHERE source_artifact_id IS NOT NULL;
+CREATE OR REPLACE VIEW active_project_files WITH (security_invoker=true) AS
+  SELECT p.* FROM project_files p WHERE p.source_artifact_id IS NULL OR EXISTS (
+    SELECT 1 FROM workspace_artifacts a WHERE a.id=p.source_artifact_id AND a.expires_at>now()
+  );
 CREATE TABLE IF NOT EXISTS model_connections (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -2397,7 +2411,8 @@ class ProductStore:
 
     # -------------------------------------------------------------- sessions
     def create_session(self, owner, deployment_id, title='',
-                       application_id=None, end_user_id=None, project_id=None):
+                       application_id=None, end_user_id=None, project_id=None,
+                       *, worker_workspace=False):
         with self.ledger._tx() as con:
             lock_owner(con, owner)
             require_active(con, owner, 'deployments', deployment_id)
@@ -2412,6 +2427,8 @@ class ProductStore:
                     WHERE d.id=:d AND d.owner_id=:o""", d=deployment_id, o=owner)
             if not rows or rows[0][2] != 'ACTIVE':
                 raise ProductError('deployment is not active')
+            if worker_workspace and rows[0][5] != 'worker':
+                raise ProductError('task workspaces require Worker mode')
             require_active(con, owner, 'agents', rows[0][0])
             store_id = rows[0][4]
             if not store_id:
@@ -2442,18 +2459,18 @@ class ProductStore:
             con.run(
                 """INSERT INTO agent_sessions(tenant_id,id,agent_id,owner_id,deployment_id,
                        version_id,application_id,end_user_id,title,service_revision_id,
-                       session_store_id,project_id)
-                   VALUES(current_setting('app.tenant_id'),:i,:a,:o,:d,:v,:app,:eu,:t,:sr,:store,:project)""",
+                       session_store_id,project_id,worker_workspace)
+                   VALUES(current_setting('app.tenant_id'),:i,:a,:o,:d,:v,:app,:eu,:t,:sr,:store,:project,:worker)""",
                 i=sid, a=rows[0][0], o=owner, d=deployment_id,
                 v=rows[0][1], app=application_id, eu=end_user_id,
                 t=title or '新会话', sr=rows[0][3], store=store_id,
-                project=project_id)
+                project=project_id, worker=worker_workspace)
             return {'id': sid, 'agent_id': rows[0][0], 'version_id': rows[0][1],
                     'deployment_id': deployment_id, 'revision': 1,
                     'state': 'ACTIVE', 'application_id': application_id,
                     'end_user_id': end_user_id, 'session_store_id': store_id,
                     'project_id': project_id, 'service_mode': rows[0][5],
-                    'identity_id': rows[0][6]}
+                    'identity_id': rows[0][6], 'worker_workspace': worker_workspace}
 
     def get_session(self, owner, session_id):
         with self.ledger._tx() as con:
@@ -2463,7 +2480,7 @@ class ProductStore:
                           s.application_id,s.end_user_id,s.session_store_id,
                           s.project_id,d.state,s.service_revision_id,
                           r.runtime_config,r.capability_bindings,
-                          r.model_connection_id,r.memory_instance_id
+                          r.model_connection_id,r.memory_instance_id,s.worker_workspace,d.service_mode
                      FROM agent_sessions s
                      LEFT JOIN agent_deployments d ON d.id=s.deployment_id
                      LEFT JOIN agent_service_revisions r
@@ -2483,7 +2500,7 @@ class ProductStore:
                     'runtime_config': r[16] or {},
                     'capability_bindings': r[17] or {},
                     'model_connection_id': r[18],
-                    'memory_instance_id': r[19]}
+                    'memory_instance_id': r[19], 'worker_workspace': r[20], 'service_mode': r[21]}
 
     def get_endpoint_session(self, owner, session_id, application_id=None,
                              end_user_id=None):
@@ -2964,7 +2981,7 @@ class ProductStore:
                     resume_checkpoint=None):
         with self.ledger._tx() as con:
             lock_owner(con, owner)
-            parent = con.run('''SELECT s.agent_id,s.deployment_id,s.application_id,d.state
+            parent = con.run('''SELECT s.agent_id,s.deployment_id,s.application_id,d.state,s.worker_workspace
                 FROM agent_sessions s JOIN agent_deployments d ON d.id=s.deployment_id
                 WHERE s.id=:i AND s.owner_id=:o''', i=session_id, o=owner)
             if not parent or parent[0][3] not in ('ACTIVE', 'DEBUG'):
@@ -2980,6 +2997,9 @@ class ProductStore:
                 raise ProductError('session is not active')
             app, eu = rows[0][1], rows[0][2]
             con.run("SELECT pg_advisory_xact_lock(hashtext(:s))", s=session_id)
+            if parent[0][4] and resume_of is None and con.run(
+                    "SELECT 1 FROM agent_turns WHERE session_id=:s LIMIT 1", s=session_id):
+                raise ProductError('worker workspace already has a task')
             active = con.run(
                 """SELECT 1 FROM agent_turns WHERE session_id=:s
                     AND state IN ('QUEUED','RUNNING','RECOVERING') LIMIT 1""",
@@ -3495,18 +3515,67 @@ class ProductStore:
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT a.id,a.session_id,a.execution_id,a.service_revision_id,
-                          a.name,a.file_version,v.bytes,v.sha256,a.created_at,v.object_key
+                          a.name,a.file_version,v.bytes,v.sha256,a.created_at,v.object_key,a.expires_at
                      FROM workspace_artifacts a
                      JOIN agent_sessions s ON s.id=a.session_id
                      JOIN session_file_versions v ON v.session_id=a.session_id
                          AND v.name=a.name AND v.version=a.file_version
-                    WHERE s.owner_id=:o AND a.session_id=:s
+                    WHERE s.owner_id=:o AND a.session_id=:s AND a.expires_at>now()
                       AND (:i::text IS NULL OR a.id=:i)
                     ORDER BY a.created_at DESC,a.id""",
                 o=owner, s=session_id, i=artifact_id)
             fields = ('id', 'workspace_id', 'execution_id', 'service_revision_id',
-                      'name', 'file_version', 'bytes', 'sha256', 'created_at', 'object_key')
+                      'name', 'file_version', 'bytes', 'sha256', 'created_at', 'object_key', 'expires_at')
             return [dict(zip(fields, row)) for row in rows]
+
+    def share_workspace_artifact(self, owner, session_id, artifact_id, project_id):
+        """Publish a pinned artifact to the session's explicitly selected project."""
+        with self.ledger._tx() as con:
+            lock_owner(con, owner)
+            rows = con.run(
+                """SELECT a.name,v.sha256,v.bytes,v.object_key
+                     FROM workspace_artifacts a
+                     JOIN agent_sessions s ON s.id=a.session_id
+                     JOIN projects p ON p.id=s.project_id AND p.deployment_id=s.deployment_id
+                     JOIN session_file_versions v ON v.session_id=a.session_id
+                          AND v.name=a.name AND v.version=a.file_version
+                    WHERE a.id=:a AND s.id=:s AND s.owner_id=:o AND p.owner_id=:o
+                      AND p.id=:p AND p.state='ACTIVE'
+                      AND a.expires_at>now() FOR SHARE OF a,p""",
+                a=artifact_id, s=session_id, o=owner, p=project_id)
+            if not rows or not rows[0][3]:
+                raise ProductError('artifact or project not found')
+            name, digest, size, key = rows[0]
+            con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
+                    k='project-file:' + project_id + '/' + name)
+            existing = con.run(
+                "SELECT source_artifact_id FROM project_files WHERE project_id=:p AND name=:n",
+                p=project_id, n=name)
+            if existing:
+                if existing[0][0] != artifact_id:
+                    raise ProductError('project already has a file with this name')
+            else:
+                if not self.check_quota(owner, 'project_files', connection=con, project_id=project_id):
+                    raise ProductError('project file quota exceeded')
+                if not self.check_quota(owner, 'project_bytes', size, connection=con,
+                                        project_id=project_id):
+                    raise ProductError('project workspace quota exceeded')
+                con.run(
+                    """INSERT INTO project_files(project_id,name,sha256,bytes,object_key,
+                           artifact,source_artifact_id) VALUES(:p,:n,:h,:b,:k,TRUE,:a)""",
+                    p=project_id, n=name, h=digest, b=size, k=key, a=artifact_id)
+            return {'project_id': project_id, 'name': name, 'artifact_id': artifact_id}
+
+    def collect_expired_workspace_artifacts(self, limit=100):
+        """Remove expired publication references across tenants in bounded batches."""
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """WITH expired AS (
+                     SELECT id FROM workspace_artifacts WHERE expires_at<=now()
+                     ORDER BY expires_at LIMIT :n FOR UPDATE SKIP LOCKED
+                   ) DELETE FROM workspace_artifacts a USING expired e
+                     WHERE a.id=e.id RETURNING a.id""", n=limit)
+            return len(rows)
 
     def context(self, turn_id):
         with self.ledger._tx() as con:
@@ -3570,7 +3639,7 @@ class ProductStore:
             self._require_project(con, owner, project_id)
             rows = con.run(
                 """SELECT name,sha256,bytes,artifact,created_at,updated_at
-                     FROM project_files WHERE project_id=:i ORDER BY name""",
+                     FROM active_project_files WHERE project_id=:i ORDER BY name""",
                 i=project_id)
         return [{'name': r[0], 'sha256': r[1], 'bytes': r[2],
                  'artifact': r[3], 'created_at': r[4], 'updated_at': r[5]}
@@ -3581,7 +3650,7 @@ class ProductStore:
             self._require_project(con, owner, project_id)
             rows = con.run(
                 """SELECT name,sha256,bytes,artifact,object_key
-                     FROM project_files
+                     FROM active_project_files
                     WHERE project_id=:i AND name=:n""",
                 i=project_id, n=name)
         if not rows:
@@ -3613,6 +3682,7 @@ class ProductStore:
                    ON CONFLICT (project_id,name) DO UPDATE SET
                      sha256=EXCLUDED.sha256, bytes=EXCLUDED.bytes,
                      object_key=EXCLUDED.object_key, artifact=EXCLUDED.artifact,
+                     source_artifact_id=NULL,
                      updated_at=now()""",
                 p=project_id, n=name, h=digest, b=len(data), k=object_key,
                 a=bool(artifact))
@@ -3627,7 +3697,7 @@ class ProductStore:
             self._require_project(con, owner, project_id)
             rows = con.run(
                 """SELECT name,sha256,bytes,artifact,object_key
-                     FROM project_files WHERE project_id=:i ORDER BY name""",
+                     FROM active_project_files WHERE project_id=:i ORDER BY name""",
                 i=project_id)
         session_files = {f['name'] for f in self.turn_files(session['id'])}
         return [{'name': r[0], 'sha256': r[1], 'bytes': r[2],
@@ -4515,13 +4585,13 @@ class ProductStore:
                     a=ctx.get('application_id'))
             elif key == 'project_files':
                 rows = con.run(
-                    """SELECT count(*) FROM project_files p
+                    """SELECT count(*) FROM active_project_files p
                         JOIN projects j ON j.id=p.project_id
                        WHERE j.owner_id=:o AND j.id=:p""",
                     o=owner, p=ctx.get('project_id'))
             elif key == 'project_bytes':
                 rows = con.run(
-                    """SELECT COALESCE(SUM(p.bytes),0) FROM project_files p
+                    """SELECT COALESCE(SUM(p.bytes),0) FROM active_project_files p
                         JOIN projects j ON j.id=p.project_id
                        WHERE j.owner_id=:o AND j.id=:p""",
                     o=owner, p=ctx.get('project_id'))

@@ -1179,6 +1179,7 @@ def _maintain_derived_state(ledger):
         except Exception:
             log.exception("tool session maintenance failed")
         try:
+            ProductStore(ledger).collect_expired_workspace_artifacts()
             workspace_staging.cleanup(ledger, S3())
             if time.time() - last_storage_audit > 600:
                 workspace_staging.audit_storage(ledger, S3())

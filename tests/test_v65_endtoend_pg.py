@@ -53,8 +53,11 @@ class V65EndToEndIsolationTests(unittest.TestCase):
                 version = self.product.create_version(
                     owner, agent, "configured", "container", "test")
                 publication = self.product.publish(owner, agent, version["id"])
-                deployment = self.product.deploy(owner, agent, publication["id"], "service")
-                session = self.product.create_session(owner, deployment["id"], "session")
+                deployment = self.product.deploy(
+                    owner, agent, publication["id"], "service", service_mode="session")
+                project = self.product.create_project(owner, deployment["id"], "project")
+                session = self.product.create_session(
+                    owner, deployment["id"], "session", project_id=project["id"])
                 turn = self.product.create_turn(owner, session["id"], "hello")
                 self.product.commit_file(owner, session["id"], "hello.txt", b"hello")
                 skill = self.caps.create_skill(owner, "skill", "test content")
@@ -84,6 +87,30 @@ class V65EndToEndIsolationTests(unittest.TestCase):
                 self.assertEqual(artifact["object_key"], key)
                 self.assertEqual(self.product.workspace_artifacts(
                     owner, session["id"], artifact["id"]), [artifact])
+                self.assertEqual(self.product.list_project_files(owner, project["id"]), [])
+                result = self.product.share_workspace_artifact(
+                    owner, session["id"], artifact["id"], project["id"])
+                self.assertEqual(self.product.share_workspace_artifact(
+                    owner, session["id"], artifact["id"], project["id"]), result)
+                self.assertEqual(self.product.get_project_file(
+                    owner, project["id"], "report.md")["object_key"], key)
+                with self.db._tx() as con:
+                    con.run("UPDATE workspace_artifacts SET expires_at=now() WHERE id=:i",
+                            i=artifact["id"])
+                self.assertEqual(self.product.workspace_artifacts(owner, session["id"]), [])
+                self.assertEqual(self.product.list_project_files(owner, project["id"]), [])
+                self.assertEqual(self.product.collect_expired_workspace_artifacts(), 1)
+                self.assertEqual(self.product.file_object_key(
+                    owner, session["id"], "report.md", 1), key)
+                worker = self.product.deploy(
+                    owner, agent, publication["id"], "worker", service_mode="worker")
+                task = self.product.create_session(
+                    owner, worker["id"], "task", worker_workspace=True)
+                self.assertTrue(self.product.get_session(owner, task["id"])["worker_workspace"])
+                first = self.product.create_turn(owner, task["id"], "first")
+                self.product.finish_turn(first["id"], "FAILED")
+                with self.assertRaisesRegex(ProductError, "already has a task"):
+                    self.product.create_turn(owner, task["id"], "second")
                 resources.append((owner, deployment["id"], session["id"], turn["id"]))
 
         for tenant, (owner, deployment, session, turn) in zip(

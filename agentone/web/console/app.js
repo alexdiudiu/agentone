@@ -1596,7 +1596,8 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
         };
         return;
       }
-      const s = await post(`/api/deployments/${id}/sessions`, {title: '服务会话'}); nav('sessions', s.id);
+      const workspaceRoute = d.service_mode === 'worker' ? 'worker-workspaces' : 'sessions';
+      const s = await post(`/api/deployments/${id}/${workspaceRoute}`, {title: d.service_mode === 'worker' ? 'Worker 任务' : '服务会话'}); nav('sessions', s.id);
     } catch (e) { toast(e.message); }
   };
   $('#adm-save').onclick = async () => {
@@ -1805,15 +1806,17 @@ async function renderSessions() {
 async function renderSession(id) {
   setCrumb('会话');
   const session = await get('/api/sessions/' + id);
-  const [turns, files, versions, approvals, toolSessions] = await Promise.all([
+  const [turns, files, versions, approvals, toolSessions, artifacts] = await Promise.all([
     get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files'),
     get('/api/agents/' + session.agent_id + '/versions'),
     get('/api/approvals?state=PENDING').catch(() => ({items: []})),
-    get('/api/tool-sessions?agent_session_id=' + encodeURIComponent(id)).catch(() => ({items: []}))
+    get('/api/tool-sessions?agent_session_id=' + encodeURIComponent(id)).catch(() => ({items: []})),
+    get('/api/sessions/' + id + '/workspace/artifacts').catch(e => ({error: e.message}))
   ]);
   const ts = turns.items || [];
   const versionSeq = (versions.items || []).find(v => v.id === session.version_id)?.seq;
   const fs = files.items || [];
+  const artifactRows = (artifacts.items || []).map(a => `<tr><td>${esc(a.name)}</td><td>v${a.file_version}</td><td>${esc(new Date(a.expires_at).toLocaleString())}</td><td class="mono">${esc(a.execution_id)}</td><td><button class="btn small" data-artifact-download="${esc(a.id)}" data-artifact-name="${esc(a.name)}">下载</button>${session.project_id ? ` <button class="btn small" data-artifact-share="${esc(a.id)}">共享到本项目</button>` : ''}</td></tr>`).join('');
   view.innerHTML = pageHead((session.debug ? '调试会话 ' : '会话 ') + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : (session.debug ? '调试 Harness' : '开发者会话')}`,
     `<button class="btn" id="back-sessions">${session.debug ? '返回智能体' : '返回会话存储'}</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
     (session.debug ? `<div class="notice" style="margin-bottom:12px"><b>调试会话</b>由智能体调试临时创建，不占用智能体服务的会话存储；关闭后可随时从智能体重新发起。</div>` : '') +
@@ -1821,11 +1824,27 @@ async function renderSession(id) {
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>
+      <div class="card" style="margin-top:16px"><h2>执行产物</h2>${artifacts.error ? `<div class="notice warn">${esc(artifacts.error)}</div>` : artifactRows ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th>有效期至</th><th>执行</th><th></th></tr></thead><tbody>${artifactRows}</tbody></table>` : empty('暂无执行产物。')}</div>
       <div class="card" style="margin-top:16px"><h2>工具会话</h2><div class="small muted" style="margin-bottom:8px">Code/Browser 工具版本与调用记录；按工具版本复用独立运行环境；关闭工具会话后释放运行环境，已回写文件保留。</div>${(toolSessions.items || []).length ? `<table class="table"><thead><tr><th>工具版本</th><th>类型</th><th>状态</th><th>调用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${toolSessions.items.map(t => `<tr><td class="mono">${esc(t.tool_version_id)}</td><td>${esc(t.tool_kind || '-')}</td><td>${statusBadge(t.state)}</td><td>${t.invocation_count}</td><td>${new Date(t.last_used_at).toLocaleString()}</td><td><div class="actions"><button class="btn small" data-ts-invocations="${t.id}">调用记录</button>${t.state === 'ACTIVE' ? `<button class="btn small danger" data-ts-close="${t.id}">关闭</button>` : ''}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有工具会话。</div>'}</div>`;
   $('#back-sessions').onclick = () => session.debug
     ? nav('agents', session.agent_id)
     : (session.session_store_id ? nav('session-stores', session.session_store_id) : nav('sessions'));
-  $('#send-turn').disabled = session.state !== 'ACTIVE';
+  $('#send-turn').disabled = session.state !== 'ACTIVE' || Boolean(session.worker_workspace && ts.length);
+  $$('[data-artifact-download]').forEach(b => b.onclick = async () => {
+    try {
+      const r = await fetch(`/api/sessions/${id}/workspace/artifacts/${b.dataset.artifactDownload}/download`, {headers:{Authorization:'Bearer '+TOKEN}});
+      if (!r.ok) throw new Error('无法下载产物');
+      const url = URL.createObjectURL(await r.blob());
+      const link = document.createElement('a'); link.href = url; link.download = b.dataset.artifactName; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { toast(e.message); }
+  });
+  $$('[data-artifact-share]').forEach(b => b.onclick = async () => {
+    try {
+      await post(`/api/sessions/${id}/workspace/artifacts/${b.dataset.artifactShare}/share`, {project_id: session.project_id});
+      toast('已共享到项目');
+    } catch (e) { toast(e.message); }
+  });
   if ($('#close-session')) $('#close-session').onclick = () => {
     modal('关闭会话', '<p>关闭后不能继续发送消息，历史记录和文件保留。有活动轮次时请先取消或等待完成。</p><div id="close-error" class="notice warn hidden" role="alert"></div>', '<button class="btn danger" id="confirm-close">确认关闭会话</button>');
     $('#confirm-close').onclick = async () => {
