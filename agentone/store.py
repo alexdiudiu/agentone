@@ -268,12 +268,13 @@ class PlatformStore:
             ]
 
     def get_agent(self, user_id, agent_id):
+        from provider.task_ledger import _effective_tenant
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,name,runtime_kind,spec,COALESCE(spec->>'_lifecycle_state','ACTIVE') FROM platform_agents
                     WHERE id=:a AND user_id=:u AND deleted_at IS NULL
                       AND tenant_id=:t""",
-                a=agent_id, u=user_id, t=config.TENANT_ID,
+                a=agent_id, u=user_id, t=_effective_tenant(),
             )
             if not rows:
                 return None
