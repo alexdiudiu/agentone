@@ -26,7 +26,7 @@ PRODUCT_TABLES = (
     "agent_turns", "agent_executions", "agent_steps", "agent_tool_calls",
     "agent_execution_events", "customer_applications", "application_deployments",
     "application_credentials", "application_ui_profiles", "session_files",
-    "session_file_versions", "workspace_staging", "workspace_storage_audits",
+    "session_file_versions", "workspace_artifacts", "workspace_staging", "workspace_storage_audits",
     "model_connections", "audit_events", "usage_events", "tool_approvals",
     "end_user_access_tokens", "memory_instances", "owner_quotas",
     "notification_channels", "service_scaling_policies",

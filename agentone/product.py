@@ -426,6 +426,20 @@ CREATE TABLE IF NOT EXISTS session_file_versions (
   PRIMARY KEY(session_id, name, version)
 );
 ALTER TABLE session_file_versions ADD COLUMN IF NOT EXISTS object_key TEXT;
+CREATE TABLE IF NOT EXISTS workspace_artifacts (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  execution_id TEXT NOT NULL REFERENCES agent_executions(id) ON DELETE CASCADE,
+  service_revision_id TEXT REFERENCES agent_service_revisions(id),
+  name TEXT NOT NULL,
+  file_version INT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (session_id, name, file_version)
+    REFERENCES session_file_versions(session_id, name, version) ON DELETE CASCADE,
+  UNIQUE (execution_id, name)
+);
+CREATE INDEX IF NOT EXISTS workspace_artifacts_session
+  ON workspace_artifacts(session_id, created_at DESC, id);
 CREATE TABLE IF NOT EXISTS model_connections (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -3456,12 +3470,43 @@ class ProductStore:
                     owner, 'session_bytes', growth, connection=con, session_id=session_id):
                 raise ProductError('workspace quota exceeded')
             for name, raw, key in sorted(files):
-                self.commit_file(owner, session_id, name, raw,
-                                 artifact=name.endswith('.md') or name not in current,
-                                 connection=con, object_key=key)
+                is_artifact = name.endswith('.md') or name not in current
+                stored = self.commit_file(owner, session_id, name, raw,
+                                          artifact=is_artifact, connection=con,
+                                          object_key=key)
+                if is_artifact:
+                    con.run(
+                        """INSERT INTO workspace_artifacts(
+                               id,tenant_id,session_id,execution_id,service_revision_id,
+                               name,file_version)
+                           SELECT :i,s.tenant_id,s.id,e.id,s.service_revision_id,:n,:v
+                             FROM agent_sessions s
+                             JOIN agent_turns t ON t.session_id=s.id
+                             JOIN agent_executions e ON e.turn_id=t.id AND e.job_id=:j
+                            WHERE s.id=:s AND s.owner_id=:o AND t.id=:t""",
+                        i=_id(), s=session_id, o=owner, t=turn['id'], j=job_id,
+                        n=name, v=stored['version'])
             con.run("""UPDATE agent_executions SET state='SUCCEEDED', updated_at=now()
                        WHERE job_id=:j AND turn_id=:t""", j=job_id, t=turn['id'])
             return True
+
+    def workspace_artifacts(self, owner, session_id, artifact_id=None):
+        """Read execution outputs in this session, including pinned versions."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT a.id,a.session_id,a.execution_id,a.service_revision_id,
+                          a.name,a.file_version,v.bytes,v.sha256,a.created_at,v.object_key
+                     FROM workspace_artifacts a
+                     JOIN agent_sessions s ON s.id=a.session_id
+                     JOIN session_file_versions v ON v.session_id=a.session_id
+                         AND v.name=a.name AND v.version=a.file_version
+                    WHERE s.owner_id=:o AND a.session_id=:s
+                      AND (:i::text IS NULL OR a.id=:i)
+                    ORDER BY a.created_at DESC,a.id""",
+                o=owner, s=session_id, i=artifact_id)
+            fields = ('id', 'workspace_id', 'execution_id', 'service_revision_id',
+                      'name', 'file_version', 'bytes', 'sha256', 'created_at', 'object_key')
+            return [dict(zip(fields, row)) for row in rows]
 
     def context(self, turn_id):
         with self.ledger._tx() as con:

@@ -61,6 +61,29 @@ class V65EndToEndIsolationTests(unittest.TestCase):
                 self.assertIn(skill["id"], {row["id"] for row in self.caps.list_skills(owner)})
                 self.assertIsNotNone(self.product.get_turn(turn["id"]))
                 self.assertEqual(self.product.file(owner, session["id"], "hello.txt")["bytes"], 5)
+                job = self.db.enqueue("agent_turn", tenant=owner)
+                self.product.attach_turn_job(turn["id"], job)
+                execution = self.product.create_execution(turn, job, "container", version["id"])
+                self.assertEqual(self.product.workspace_artifacts(owner, session["id"]), [])
+                self.product.start_turn(turn["id"], job)
+                key = owner + "/" + session["id"] + "/artifact/report.md"
+                self.product.register_workspace_stage(owner, session["id"], key)
+                source = self.product.get_turn(turn["id"])
+                self.assertTrue(self.product.complete_turn(
+                    source, [("report.md", b"output", key)], "done", {}, None))
+                self.assertFalse(self.product.complete_turn(
+                    source, [("late.md", b"late", key)], "late", {}, None))
+                self.product.commit_file(owner, session["id"], "report.md", b"edited")
+                artifact, = self.product.workspace_artifacts(owner, session["id"])
+                self.assertEqual(artifact["execution_id"], execution)
+                self.assertEqual(artifact["workspace_id"], session["id"])
+                pinned = self.product.get_session(owner, session["id"])["service_revision_id"]
+                self.assertEqual(artifact["service_revision_id"], pinned)
+                self.assertTrue(artifact["service_revision_id"])
+                self.assertEqual(artifact["file_version"], 1)
+                self.assertEqual(artifact["object_key"], key)
+                self.assertEqual(self.product.workspace_artifacts(
+                    owner, session["id"], artifact["id"]), [artifact])
                 resources.append((owner, deployment["id"], session["id"], turn["id"]))
 
         for tenant, (owner, deployment, session, turn) in zip(
@@ -69,6 +92,7 @@ class V65EndToEndIsolationTests(unittest.TestCase):
                 self.assertIsNone(self.product.get_deployment(owner, deployment))
                 self.assertIsNone(self.product.get_session(owner, session))
                 self.assertIsNone(self.product.get_turn(turn))
+                self.assertEqual(self.product.workspace_artifacts(owner, session), [])
                 self.assertIsNone(self.product.file(owner, session, "hello.txt"))
                 with self.assertRaises(ProductError):
                     self.product.commit_file(owner, session, "hello.txt", b"foreign")

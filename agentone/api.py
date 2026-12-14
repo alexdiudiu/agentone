@@ -2718,6 +2718,31 @@ class Handler(BaseHTTPRequestHandler):
             if not s:
                 return self._send(404, {"error": "session not found"})
             return self._send(200, {"items": self.product.list_turns(user["id"], match.group(1))})
+        workspace = re.fullmatch(
+            r"/api/sessions/([0-9a-f-]+)/workspace(?:/artifacts(?:/([0-9a-f-]+)/download)?)?",
+            self.path)
+        if workspace:
+            session_id, artifact_id = workspace.groups()
+            session = self.product.get_session(user["id"], session_id)
+            if not session:
+                return self._send(404, {"error": "workspace not found"})
+            if self.path.endswith("/workspace"):
+                return self._send(200, {"id": session_id, "session_id": session_id,
+                                        "project_id": session["project_id"]})
+            entries = self.product.workspace_artifacts(user["id"], session_id, artifact_id)
+            if not artifact_id:
+                for entry in entries:
+                    entry.pop("object_key")
+                return self._send(200, {"items": entries})
+            if not entries or not entries[0]["object_key"]:
+                return self._send(404, {"error": "artifact not found"})
+            artifact = entries[0]
+            data = self.s3.get(self.TURN_ARTIFACT_BUCKET, artifact["object_key"])
+            if data is None:
+                return self._send(503, {"error": "artifact storage unavailable"})
+            self._download_filename = artifact["name"]
+            return self._send(200, data, "application/octet-stream")
+
         match = re.match(r"^/api/sessions/([0-9a-f-]+)/files$", self.path)
         if match:
             return self._send(200, {"items": self.product.list_files(user["id"], match.group(1))})
