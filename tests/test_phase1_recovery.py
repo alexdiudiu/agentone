@@ -42,7 +42,7 @@ class FakeAdapter:
 
 
 class BoomLedger:
-    def get(self, job_id):
+    def get(self, job_id, *, across_tenants=False):
         raise RuntimeError("db down")
 
 
