@@ -3,6 +3,7 @@
 集群版历史：[基础部署至 v46 迭代记录](集群版迭代记录-v1-v46.md)（版本口径、验收里程碑及未完成项）。
 
 - [v64 修复至 v72 分阶段交付计划](AgentOne-v64修复至v72-分阶段交付计划.md)：现网修复、多租户、Workspace、工具审批、Loop 治理、外部接入、UI、运维和弹性。
+- **v66 Workspace 与 Artifact**：[正式发布](v66-Workspace与Artifact-正式发布-20261214.md)（双租户预览验收、生产滚动发布及回退演练）。
 - **v65 多租户隔离**：[设计规格](v65-多租户隔离-设计规格-20261211.md)（身份模型、租户路由、配额、迁移/回退，决策已确认）、[第一阶段实施](v65-多租户隔离-第一阶段-实施-20261214.md)（RLS 请求租户上下文、租户/成员/配额 API、资源写入收敛、worker job 租户绑定；服务器验证 5+4 passed、既有回归 57 passed；双租户端到端待下一阶段）。
 
 - [v64.1 出口代理恢复（2026-12-09）](v64.1-出口代理诊断-20261209.md)（egress-proxy 0/2→2/2；根因=Multus net1 接管 default 后 eth0 strict rp_filter 丢 tailscale 源 ARP + CGNAT 回程走 net1；修复=init 提权写入 rp_filter=2 并加 100.64/10 via eth0；真实 pypi/github 外部链路 200，npmjs.com 按 ACL 拒绝；仅动 agentone-system，有备份回退）。
