@@ -298,11 +298,9 @@ class Worker:
                 time.sleep(config.CLAIM_IDLE_SECONDS)
                 continue
             try:
-                # Every job carries its tenant; bind it so RLS-scoped product
-                # writes during job handling use the job's tenant, not the
-                # default.  Background threads have no request context, so the
-                # explicit set is the only correct source of truth here.
-                tok = _set_request_tenant(job.get("tenant"))
+                # The ledger tenant still identifies the owner for legacy jobs.
+                # Product RLS uses the tenant captured when the turn was queued.
+                tok = _set_request_tenant((job.get("payload") or {}).get("rls_tenant_id"))
                 try:
                     self.handle(job)
                 finally:
