@@ -661,9 +661,9 @@ class ProductStore:
             # explicit baseline; do not invent historical switches.
             con.run("""
                 INSERT INTO agent_service_revisions(
-                    id,deployment_id,owner_id,generation,publication_id,version_id,
+                    tenant_id,id,deployment_id,owner_id,generation,publication_id,version_id,
                     previous_revision_id,action,actor_user_id,reason)
-                SELECT 'rev-base-' || d.id, d.id, d.owner_id, d.generation,
+                SELECT d.tenant_id,'rev-base-' || d.id, d.id, d.owner_id, d.generation,
                        d.publication_id, d.active_version_id, NULL,
                        'MIGRATED_BASELINE', NULL, 'schema migration baseline'
                   FROM agent_deployments d
@@ -675,8 +675,8 @@ class ProductStore:
             # Physical storage remains the shared PostgreSQL pool; the store
             # id is the product isolation and listing boundary.
             con.run("""
-                INSERT INTO session_stores(id,owner_id,deployment_id,name)
-                SELECT 'store-' || d.id, d.owner_id, d.id, d.name
+                INSERT INTO session_stores(tenant_id,id,owner_id,deployment_id,name)
+                SELECT d.tenant_id,'store-' || d.id, d.owner_id, d.id, d.name
                   FROM agent_deployments d
                  WHERE d.state!='DEBUG' AND NOT EXISTS (
                        SELECT 1 FROM session_stores s
@@ -741,10 +741,10 @@ class ProductStore:
             if not self._own_agent(con, owner, agent_id):
                 raise ProductError('agent not found')
             rows = con.run(
-                """INSERT INTO agent_drafts(id,agent_id,owner_id,mode,system_prompt,source,
+                """INSERT INTO agent_drafts(tenant_id,id,agent_id,owner_id,mode,system_prompt,source,
                        source_sha256,dependency_profile,runtime_kind,model_connection_id,
                        capabilities,image_ref,image_digest,updated_at)
-                   VALUES(:i,:a,:o,:m,:s,:src,:h,:d,:r,:mc,(:cap)::jsonb,
+                   VALUES(current_setting('app.tenant_id'),:i,:a,:o,:m,:s,:src,:h,:d,:r,:mc,(:cap)::jsonb,
                           :img,:dig,now())
                    ON CONFLICT(agent_id) DO UPDATE SET mode=excluded.mode,
                      system_prompt=excluded.system_prompt, source=excluded.source,
@@ -805,11 +805,11 @@ class ProductStore:
             seq = rows[0][0]
             vid = _id()
             con.run(
-                """INSERT INTO agent_versions(id,agent_id,owner_id,seq,mode,system_prompt,
+                """INSERT INTO agent_versions(tenant_id,id,agent_id,owner_id,seq,mode,system_prompt,
                        source,source_sha256,dependency_profile,runtime_kind,
                        model_connection_id,capabilities,image_ref,image_digest,
                        debug)
-                   VALUES(:i,:a,:o,:seq,:m,:s,:src,:h,:d,:r,:mc,
+                   VALUES(current_setting('app.tenant_id'),:i,:a,:o,:seq,:m,:s,:src,:h,:d,:r,:mc,
                           (:cap)::jsonb,:img,:dig,:dbg)""",
                 i=vid, a=agent_id, o=owner, seq=seq, m=mode, s=system_prompt,
                 src=source, h=digest, d=dependency_profile, r=runtime_kind,
@@ -881,8 +881,8 @@ class ProductStore:
                 return {'id': existing[0][0], 'version_id': version_id,
                         'idempotent': True}
             pid = _id()
-            con.run("""INSERT INTO agent_publications(id,agent_id,owner_id,version_id,state)
-                       VALUES(:i,:a,:o,:v,'ONLINE')""",
+            con.run("""INSERT INTO agent_publications(tenant_id,id,agent_id,owner_id,version_id,state)
+                       VALUES(current_setting('app.tenant_id'),:i,:a,:o,:v,'ONLINE')""",
                     i=pid, a=agent_id, o=owner, v=version_id)
             return {'id': pid, 'version_id': version_id, 'idempotent': False}
 
@@ -914,25 +914,25 @@ class ProductStore:
             lock_owner(con, owner)
             require_active(con, owner, 'agents', agent_id)
             pid = _id()
-            con.run("""INSERT INTO agent_publications(id,agent_id,owner_id,version_id,state)
-                       VALUES(:i,:a,:o,:v,'DEBUG')""",
+            con.run("""INSERT INTO agent_publications(tenant_id,id,agent_id,owner_id,version_id,state)
+                       VALUES(current_setting('app.tenant_id'),:i,:a,:o,:v,'DEBUG')""",
                     i=pid, a=agent_id, o=owner, v=version['id'])
             did = _id()
             token = secrets.token_urlsafe(24)
-            con.run("""INSERT INTO agent_deployments(id,agent_id,owner_id,name,publication_id,
+            con.run("""INSERT INTO agent_deployments(tenant_id,id,agent_id,owner_id,name,publication_id,
                        active_version_id,state,endpoint_token_hash)
-                       VALUES(:i,:a,:o,'debug',:p,:v,'DEBUG',:h)""",
+                       VALUES(current_setting('app.tenant_id'),:i,:a,:o,'debug',:p,:v,'DEBUG',:h)""",
                     i=did, a=agent_id, o=owner, p=pid, v=version['id'], h=_sha(token))
             rid = _id()
             self._require_model_connection(con, owner, draft['model_connection_id'])
             con.run("""INSERT INTO agent_service_revisions(
-                       id,deployment_id,owner_id,generation,publication_id,version_id,
+                       tenant_id,id,deployment_id,owner_id,generation,publication_id,version_id,
                        action,actor_user_id,model_connection_id)
-                       VALUES(:i,:d,:o,1,:p,:v,'DEBUG',:o,:m)""",
+                       VALUES(current_setting('app.tenant_id'),:i,:d,:o,1,:p,:v,'DEBUG',:o,:m)""",
                     i=rid,d=did,o=owner,p=pid,v=version['id'],m=draft['model_connection_id'])
             sid = _id()
-            con.run("""INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,version_id,title,service_revision_id)
-                       VALUES(:i,:a,:o,:d,:v,'调试会话',:r)""",
+            con.run("""INSERT INTO agent_sessions(tenant_id,id,agent_id,owner_id,deployment_id,version_id,title,service_revision_id)
+                       VALUES(current_setting('app.tenant_id'),:i,:a,:o,:d,:v,'调试会话',:r)""",
                     i=sid, a=agent_id, o=owner, d=did, v=version['id'],r=rid)
             return {'session_id': sid, 'deployment_id': did,
                     'version_id': version['id'], 'seq': version['seq']}
@@ -1176,9 +1176,9 @@ class ProductStore:
                 con.run("""UPDATE memory_instances SET is_default=FALSE,updated_at=now()
                            WHERE owner_id=:o AND is_default""", o=owner)
             rows = con.run(
-                """INSERT INTO memory_instances(id,owner_id,name,engine,model_connection_id,
+                """INSERT INTO memory_instances(tenant_id,id,owner_id,name,engine,model_connection_id,
                        description,retention_days,is_default)
-                   VALUES(:i,:o,:n,:e,:m,:d,:r,:default_flag)
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:n,:e,:m,:d,:r,:default_flag)
                    ON CONFLICT (owner_id,name) DO NOTHING
                    RETURNING created_at""",
                 i=instance_id, o=owner, n=name, e=engine, m=model_connection_id,
@@ -1399,9 +1399,9 @@ class ProductStore:
                       'knowledge': len((capability_bindings or {}).get('knowledge_version_ids') or []),
                       'skills': len((capability_bindings or {}).get('skill_version_ids') or [])}
             con.run(
-                """INSERT INTO agent_deployments(id,agent_id,owner_id,name,publication_id,
+                """INSERT INTO agent_deployments(tenant_id,id,agent_id,owner_id,name,publication_id,
                        active_version_id,endpoint_token_hash,service_mode,memory_scope,identity_id)
-                   VALUES(:i,:a,:o,:n,:p,:v,:h,:mode,:scope,:idv)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:a,:o,:n,:p,:v,:h,:mode,:scope,:idv)""",
                 i=did, a=agent_id, o=owner, n=name, p=publication_id,
                 v=rows[0][0], h=_sha(token), mode=mode, scope=memory_scope,
                 idv=identity_id)
@@ -1412,8 +1412,8 @@ class ProductStore:
                 s=json.dumps(scopes))
             store_id = 'store-' + did
             con.run(
-                """INSERT INTO session_stores(id,owner_id,deployment_id,name)
-                   VALUES(:i,:o,:d,:n)""",
+                """INSERT INTO session_stores(tenant_id,id,owner_id,deployment_id,name)
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:d,:n)""",
                 i=store_id, o=owner, d=did, n=name)
             if memory_instance_id:
                 bound = con.run(
@@ -1431,9 +1431,9 @@ class ProductStore:
             rid = _id()
             con.run(
                 """INSERT INTO agent_service_revisions(
-                       id,deployment_id,owner_id,generation,publication_id,version_id,
+                       tenant_id,id,deployment_id,owner_id,generation,publication_id,version_id,
                        previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id,memory_policy,capability_bindings,source_type,runtime_config,backup_model_connection_id)
-                   VALUES(:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'' ,:mc,:mi,CAST(:pol AS jsonb),CAST(:cb AS jsonb),:st,CAST(:rc AS jsonb),:bmc)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:d,:o,1,:p,:v,NULL,'CREATE',:a,'' ,:mc,:mi,CAST(:pol AS jsonb),CAST(:cb AS jsonb),:st,CAST(:rc AS jsonb),:bmc)""",
                 i=rid, d=did, o=owner, p=publication_id, v=rows[0][0], a=owner,
                 mc=model_connection_id, bmc=backup_model_connection_id,
                 mi=memory_instance_id, pol=json.dumps(policy),
@@ -1743,9 +1743,9 @@ class ProductStore:
                 raise ProductError('projects are only available in session mode')
             pid = _id()
             con.run(
-                """INSERT INTO projects(id,owner_id,deployment_id,name,external_ref,
+                """INSERT INTO projects(tenant_id,id,owner_id,deployment_id,name,external_ref,
                        memory_scope_key,workspace_key)
-                   VALUES(:i,:o,:d,:n,:r,:m,:w)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:d,:n,:r,:m,:w)""",
                 i=pid, o=owner, d=deployment_id, n=name,
                 r=str(external_ref or '')[:300], m='project:' + pid,
                 w='project:' + pid)
@@ -1872,9 +1872,9 @@ class ProductStore:
             rid = _id()
             con.run(
                 """INSERT INTO agent_service_revisions(
-                       id,deployment_id,owner_id,generation,publication_id,version_id,
+                       tenant_id,id,deployment_id,owner_id,generation,publication_id,version_id,
                        previous_revision_id,action,actor_user_id,reason,model_connection_id,memory_instance_id,memory_policy,capability_bindings,source_type,runtime_config,backup_model_connection_id)
-                   VALUES(:i,:d,:o,:g,:p,:v,:prev,:act,:a,:r,:mc,:mi,CAST(:pol AS jsonb),CAST(:cb AS jsonb),:st,CAST(:rc AS jsonb),:bmc)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:d,:o,:g,:p,:v,:prev,:act,:a,:r,:mc,:mi,CAST(:pol AS jsonb),CAST(:cb AS jsonb),:st,CAST(:rc AS jsonb),:bmc)""",
                 i=rid, d=deployment_id, o=owner, g=next_gen, p=publication_id,
                 v=vid, prev=previous_id, act=revision_action, a=actor_id,
                 r=str(reason or '')[:500],
@@ -2120,8 +2120,8 @@ class ProductStore:
         with self.ledger._tx() as con:
             lock_owner(con, principal['owner_id'])
             rows = con.run(
-                """INSERT INTO end_user_access_tokens(token_hash, credential_id, session_id, expires_at, widget_origin)
-                   SELECT :h,c.id,s.id,now() + interval '15 minutes',:origin::text
+                """INSERT INTO end_user_access_tokens(tenant_id,token_hash, credential_id, session_id, expires_at, widget_origin)
+                   SELECT d.tenant_id,:h,c.id,s.id,now() + interval '15 minutes',:origin::text
                    FROM agent_sessions s
                    JOIN customer_applications a ON a.id=s.application_id
                    JOIN application_credentials c ON c.application_id=a.id AND c.id=:c
@@ -2181,8 +2181,8 @@ class ProductStore:
         with self.ledger._tx() as con:
             aid = _id()
             con.run(
-                """INSERT INTO customer_applications(id,owner_id,name)
-                   VALUES(:i,:o,:n)""", i=aid, o=owner, n=name)
+                """INSERT INTO customer_applications(tenant_id,id,owner_id,name)
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:n)""", i=aid, o=owner, n=name)
             return {'id': aid, 'name': name, 'state': 'ACTIVE'}
 
     def list_applications(self, owner):
@@ -2265,8 +2265,8 @@ class ProductStore:
             require_active(con, owner, 'applications', application_id)
             con.run(
                 """INSERT INTO application_ui_profiles(
-                       application_id,title,welcome,theme,features,allowed_origins)
-                   VALUES(:a,:t,:w,(:th)::jsonb,(:f)::jsonb,:o)
+                       tenant_id,application_id,title,welcome,theme,features,allowed_origins)
+                   VALUES(current_setting('app.tenant_id'),:a,:t,:w,(:th)::jsonb,(:f)::jsonb,:o)
                    ON CONFLICT (application_id) DO UPDATE SET
                        title=EXCLUDED.title, welcome=EXCLUDED.welcome,
                        theme=EXCLUDED.theme, features=EXCLUDED.features,
@@ -2287,9 +2287,9 @@ class ProductStore:
             lock_owner(con, owner)
             require_active(con, owner, 'applications', application_id)
             con.run(
-                """INSERT INTO application_credentials(id,application_id,label,
+                """INSERT INTO application_credentials(tenant_id,id,application_id,label,
                        token_hash,expires_at)
-                   VALUES(:i,:a,:l,:h,
+                   VALUES(current_setting('app.tenant_id'),:i,:a,:l,:h,
                      CASE WHEN :ttl > 0 THEN now() + make_interval(secs => :ttl)
                           ELSE NULL END)""",
                 i=cid, a=application_id, l=str(label or '')[:80],
@@ -2330,8 +2330,8 @@ class ProductStore:
             if not dep:
                 raise ProductError('deployment not found or not active')
             con.run(
-                """INSERT INTO application_deployments(application_id,deployment_id)
-                   VALUES(:a,:d) ON CONFLICT DO NOTHING""",
+                """INSERT INTO application_deployments(tenant_id,application_id,deployment_id)
+                   VALUES(current_setting('app.tenant_id'),:a,:d) ON CONFLICT DO NOTHING""",
                 a=application_id, d=deployment_id)
             return True
 
@@ -2426,10 +2426,10 @@ class ProductStore:
 
             sid = _id()
             con.run(
-                """INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,
+                """INSERT INTO agent_sessions(tenant_id,id,agent_id,owner_id,deployment_id,
                        version_id,application_id,end_user_id,title,service_revision_id,
                        session_store_id,project_id)
-                   VALUES(:i,:a,:o,:d,:v,:app,:eu,:t,:sr,:store,:project)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:a,:o,:d,:v,:app,:eu,:t,:sr,:store,:project)""",
                 i=sid, a=rows[0][0], o=owner, d=deployment_id,
                 v=rows[0][1], app=application_id, eu=end_user_id,
                 t=title or '新会话', sr=rows[0][3], store=store_id,
@@ -2620,8 +2620,8 @@ class ProductStore:
                     """UPDATE agent_sessions SET state='CLOSED',closed_at=now()
                         WHERE id=:i AND state='ACTIVE'""", i=session_id)
                 con.run(
-                    """INSERT INTO audit_events(id,owner_id,actor,action,resource,detail)
-                       VALUES(:i,:o,'system','session.idle_reclaim',:r,CAST(:d AS jsonb))""",
+                    """INSERT INTO audit_events(tenant_id,id,owner_id,actor,action,resource,detail)
+                       VALUES(current_setting('app.tenant_id'),:i,:o,'system','session.idle_reclaim',:r,CAST(:d AS jsonb))""",
                     i=_id(), o=owner, r='session:' + session_id,
                     d=json.dumps({'deployment': deployment_id,
                                   'idle_seconds': idle}))
@@ -2981,11 +2981,11 @@ class ProductStore:
             admission_state, wait_seconds = self._admission_decision(
                 con, owner, parent[0][1], app, eu)
             con.run(
-                """INSERT INTO agent_turns(id,session_id,owner_id,application_id,
+                """INSERT INTO agent_turns(tenant_id,id,session_id,owner_id,application_id,
                        end_user_id,seq,input_text,state,resume_of,resume_checkpoint,
                        admission_state,admission_queued_at,admission_deadline,
                        admission_admitted_at)
-                   VALUES(:i,:s,:o,:app,:eu,:n,:x,'QUEUED',:ro,
+                   VALUES(current_setting('app.tenant_id'),:i,:s,:o,:app,:eu,:n,:x,'QUEUED',:ro,
                           (:rc)::jsonb,:ad,
                           CASE WHEN :ad='WAITING' THEN now() END,
                           CASE WHEN :ad='WAITING' THEN
@@ -3104,9 +3104,9 @@ class ProductStore:
                 return {"id": rows[0][0], "state": rows[0][1]}
             approval_id = _id()
             con.run(
-                """INSERT INTO tool_approvals(id,owner_id,parent_job_id,kind,
+                """INSERT INTO tool_approvals(tenant_id,id,owner_id,parent_job_id,kind,
                        payload,payload_sha)
-                   VALUES(:i,:o,:j,:k,(:p)::jsonb,:h)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:j,:k,(:p)::jsonb,:h)""",
                 i=approval_id, o=owner, j=parent_job, k=kind,
                 p=raw, h=digest)
         return {"id": approval_id, "state": "PENDING"}
@@ -3420,8 +3420,8 @@ class ProductStore:
             if not updated:
                 return False
             con.run(
-                """INSERT INTO agent_execution_events(job_id,stage,detail)
-                   VALUES(:j,'loop_checkpoint',(:d)::jsonb)""",
+                """INSERT INTO agent_execution_events(tenant_id,job_id,stage,detail)
+                   VALUES(current_setting('app.tenant_id'),:j,'loop_checkpoint',(:d)::jsonb)""",
                 j=job_id, d=json.dumps({"seq": seq, "safe": bool(safe)}))
         return True
 
@@ -3649,8 +3649,8 @@ class ProductStore:
                            s=session_id, o=owner):
                 raise ProductError('session not found')
             con.run(
-                """INSERT INTO workspace_staging(object_key,owner_id,session_id)
-                   VALUES(:k,:o,:s)""", k=object_key, o=owner, s=session_id)
+                """INSERT INTO workspace_staging(tenant_id,object_key,owner_id,session_id)
+                   VALUES(current_setting('app.tenant_id'),:k,:o,:s)""", k=object_key, o=owner, s=session_id)
 
     def discard_workspace_stage(self, object_key):
         with self.ledger._tx() as con:
@@ -3668,8 +3668,8 @@ class ProductStore:
         if not rows:
             # Preserve internal callers that already have a committed locator.
             con.run(
-                """INSERT INTO workspace_staging(object_key,owner_id,session_id,state)
-                   SELECT :k,s.owner_id,v.session_id,'COMMITTED'
+                """INSERT INTO workspace_staging(tenant_id,object_key,owner_id,session_id,state)
+                   SELECT s.tenant_id,:k,s.owner_id,v.session_id,'COMMITTED'
                      FROM session_file_versions v JOIN agent_sessions s ON s.id=v.session_id
                     WHERE v.object_key=:k LIMIT 1 ON CONFLICT DO NOTHING""", k=object_key)
             return
@@ -3725,15 +3725,15 @@ class ProductStore:
             if version > MAX_FILE_VERSIONS:
                 raise ProductError('file version quota exceeded')
             con.run(
-                """INSERT INTO session_file_versions(session_id,name,version,sha256,
+                """INSERT INTO session_file_versions(tenant_id,session_id,name,version,sha256,
                        bytes,revision,artifact,object_key)
-                   VALUES(:s,:n,:v,:h,:b,:r,:a,:k)""",
+                   VALUES(current_setting('app.tenant_id'),:s,:n,:v,:h,:b,:r,:a,:k)""",
                 s=session_id, n=name, v=version, h=digest, b=len(data),
                 r=rev, a=artifact, k=object_key)
             con.run(
-                """INSERT INTO session_files(session_id,name,sha256,bytes,revision,
+                """INSERT INTO session_files(tenant_id,session_id,name,sha256,bytes,revision,
                        version,artifact)
-                   VALUES(:s,:n,:h,:b,:r,:v,:a)
+                   VALUES(current_setting('app.tenant_id'),:s,:n,:h,:b,:r,:v,:a)
                    ON CONFLICT(session_id,name) DO UPDATE SET sha256=excluded.sha256,
                      bytes=excluded.bytes,revision=excluded.revision,
                      version=excluded.version,artifact=excluded.artifact,
@@ -3775,8 +3775,8 @@ class ProductStore:
         with self.ledger._tx() as con:
             cid = _id()
             con.run(
-                """INSERT INTO model_connections(id,owner_id,name,base_url,model,secret_ref)
-                   VALUES(:i,:o,:n,:b,:m,:s)""",
+                """INSERT INTO model_connections(tenant_id,id,owner_id,name,base_url,model,secret_ref)
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:n,:b,:m,:s)""",
                 i=cid, o=owner, n=name, b=base_url, m=model, s=secret_ref)
             return cid
 
@@ -3934,9 +3934,9 @@ class ProductStore:
         with self.ledger._tx() as con:
             eid = _id()
             rows = con.run(
-                """INSERT INTO agent_executions(id,turn_id,job_id,runtime_kind,
+                """INSERT INTO agent_executions(tenant_id,id,turn_id,job_id,runtime_kind,
                        version_id,application_id,end_user_id,state)
-                   SELECT :i,t.id,:j,:k,:v,t.application_id,t.end_user_id,'QUEUED'
+                   SELECT t.tenant_id,:i,t.id,:j,:k,:v,t.application_id,t.end_user_id,'QUEUED'
                      FROM agent_turns t WHERE t.id=:t
                    ON CONFLICT (job_id) DO UPDATE SET
                      turn_id=excluded.turn_id, runtime_kind=excluded.runtime_kind,
@@ -4021,8 +4021,8 @@ class ProductStore:
                 return False
             self.lock_session_events(con, job_id)
             con.run(
-                """INSERT INTO agent_execution_events(job_id,stage,detail)
-                   VALUES(:j,'model_text_delta',(:d)::jsonb)""",
+                """INSERT INTO agent_execution_events(tenant_id,job_id,stage,detail)
+                   VALUES(current_setting('app.tenant_id'),:j,'model_text_delta',(:d)::jsonb)""",
                 j=job_id, d=json.dumps({"text": text}))
             return True
 
@@ -4036,8 +4036,8 @@ class ProductStore:
                         j=job_id, s=stage):
                     return
             con.run(
-                """INSERT INTO agent_execution_events(job_id,stage,detail)
-                   VALUES(:j,:s,(:d)::jsonb)""",
+                """INSERT INTO agent_execution_events(tenant_id,job_id,stage,detail)
+                   VALUES(current_setting('app.tenant_id'),:j,:s,(:d)::jsonb)""",
                 j=job_id, s=str(stage), d=json.dumps(detail or {}))
 
     def session_sources(self, owner, session_id):
@@ -4101,8 +4101,8 @@ class ProductStore:
                 return False
             inserted = con.run(
                 """INSERT INTO agent_steps
-                       (turn_id,job_id,step_no,model,input_tokens,output_tokens,finish_reason)
-                   VALUES(:t,:j,:n,:m,:i,:o,:f)
+                       (tenant_id,turn_id,job_id,step_no,model,input_tokens,output_tokens,finish_reason)
+                   VALUES(current_setting('app.tenant_id'),:t,:j,:n,:m,:i,:o,:f)
                    ON CONFLICT (turn_id,step_no) DO NOTHING RETURNING id""",
                 t=turn_id, j=job_id, n=step, m=model,
                 i=usage[0], o=usage[1], f=finish_reason)
@@ -4110,8 +4110,8 @@ class ProductStore:
                 return True
             for name, status, duration_ms in tools:
                 con.run(
-                    """INSERT INTO agent_tool_calls(turn_id,job_id,step_no,tool,status,duration_ms)
-                       VALUES(:t,:j,:n,:x,:s,:d)""",
+                    """INSERT INTO agent_tool_calls(tenant_id,turn_id,job_id,step_no,tool,status,duration_ms)
+                       VALUES(current_setting('app.tenant_id'),:t,:j,:n,:x,:s,:d)""",
                     t=turn_id, j=job_id, n=step, x=name, s=status, d=duration_ms)
             return True
 
@@ -4199,8 +4199,8 @@ class ProductStore:
                     con.run("DELETE FROM owner_quotas WHERE owner_id=:o "
                             "AND key=:k", o=owner, k=key)
                 else:
-                    con.run("""INSERT INTO owner_quotas(owner_id,key,limit_value)
-                                  VALUES(:o,:k,:v)
+                    con.run("""INSERT INTO owner_quotas(tenant_id,owner_id,key,limit_value)
+                                  VALUES(current_setting('app.tenant_id'),:o,:k,:v)
                                ON CONFLICT (owner_id,key) DO UPDATE
                                  SET limit_value=EXCLUDED.limit_value,
                                      updated_at=now()""",

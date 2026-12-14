@@ -12,6 +12,7 @@ import secrets
 import uuid
 
 from . import config, mcp as mcp_client, memory_index
+from provider.task_ledger import _effective_tenant
 
 MCP_SERVICE = 'runtime-docs-v1'
 MCP_TOOLS = ('runtime_info', 'workspace_rules')
@@ -665,7 +666,7 @@ class CapabilityStore:
                            VALUES(:i,:t,:o,:s,:v,:k,'ACTIVE',
                                   CASE WHEN :ttl>0 THEN now()+make_interval(secs => :ttl)
                                        ELSE NULL END,:stv)""",
-                        stv=version.get('sandbox_template_version_id'), i=sid, t=config.TENANT_ID, o=owner, s=agent_session_id,
+                        stv=version.get('sandbox_template_version_id'), i=sid, t=_effective_tenant(), o=owner, s=agent_session_id,
                         v=tool_version_id, k=version.get('tool_kind'),
                         ttl=ttl)
             else:
@@ -721,7 +722,7 @@ class CapabilityStore:
                    ON CONFLICT (tool_session_id, invocation_key)
                      WHERE invocation_key IS NOT NULL DO NOTHING
                    RETURNING id""",
-                i=iid, t=config.TENANT_ID, s=tool_session_id, o=owner,
+                i=iid, t=_effective_tenant(), s=tool_session_id, o=owner,
                 turn=turn_id, job=job_id, v=tool_version_id, h=args_sha256,
                 k=invocation_key, mb=managed_by,
                 m=_json.dumps(input_manifest) if input_manifest is not None else None)
@@ -1022,8 +1023,8 @@ class CapabilityStore:
             if duplicate:
                 raise CapabilityError('tool with this name already exists')
             tool_id = _id()
-            con.run("""INSERT INTO tools(id,owner_id,scope,name,description)
-                       VALUES(:i,:o,'tenant',:n,:d)""",
+            con.run("""INSERT INTO tools(tenant_id,id,owner_id,scope,name,description)
+                       VALUES(current_setting('app.tenant_id'),:i,:o,'tenant',:n,:d)""",
                     i=tool_id, o=owner, n=name, d=str(description or '')[:500])
         return self.get_tool(owner, tool_id)
 
@@ -1095,11 +1096,11 @@ class CapabilityStore:
             checksum = hashlib.sha256(json.dumps(
                 payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             con.run("""INSERT INTO tool_versions(
-                           id,tool_id,seq,execution_mode,tool_kind,image,
+                           tenant_id,id,tool_id,seq,execution_mode,tool_kind,image,
                            image_digest,command,input_schema,resource_profile,
                            network_policy,timeout_seconds,idle_ttl_seconds,
                            approval_required,checksum,sandbox_template_version_id)
-                       VALUES(:i,:t,:n,:m,:k,:img,:dg,:cmd,(:s)::jsonb,
+                       VALUES(current_setting('app.tenant_id'),:i,:t,:n,:m,:k,:img,:dg,:cmd,(:s)::jsonb,
                               (:rp)::jsonb,(:np)::jsonb,:to,:ttl,:ar,:c,:stv)""",
                     i=vid, t=tool_id, n=seq, m=mode, k=tool_kind, img=image,
                     dg=image_digest, cmd=command, s=json.dumps(schema),
@@ -1302,10 +1303,10 @@ class CapabilityStore:
             raise CapabilityError('skill content too large')
         with self.ledger._tx() as con:
             sid, vid = _id(), _id()
-            con.run("""INSERT INTO skills(id,owner_id,name,content)
-                       VALUES(:i,:o,:n,:c)""", i=sid, o=owner, n=name, c=content)
-            con.run("""INSERT INTO skill_versions(id,skill_id,seq,content,
-                       content_sha256) VALUES(:v,:s,1,:c,:h)""",
+            con.run("""INSERT INTO skills(tenant_id,id,owner_id,name,content)
+                       VALUES(current_setting('app.tenant_id'),:i,:o,:n,:c)""", i=sid, o=owner, n=name, c=content)
+            con.run("""INSERT INTO skill_versions(tenant_id,id,skill_id,seq,content,
+                       content_sha256) VALUES(current_setting('app.tenant_id'),:v,:s,1,:c,:h)""",
                     v=vid, s=sid, c=content, h=_sha(content))
             return {'id': sid, 'version_id': vid, 'name': name, 'seq': 1}
 
@@ -1356,8 +1357,8 @@ class CapabilityStore:
             if int(seq) > 32:
                 raise CapabilityError('skill version quota exceeded')
             vid = _id()
-            con.run("""INSERT INTO skill_versions(id,skill_id,seq,content,
-                       content_sha256) VALUES(:v,:s,:n,:c,:h)""",
+            con.run("""INSERT INTO skill_versions(tenant_id,id,skill_id,seq,content,
+                       content_sha256) VALUES(current_setting('app.tenant_id'),:v,:s,:n,:c,:h)""",
                     v=vid, s=skill_id, n=seq, c=content, h=digest)
             return {'id': vid, 'seq': seq, 'skill_revision': revision,
                     'content_sha256': digest}
@@ -1440,7 +1441,7 @@ class CapabilityStore:
             con.run("""INSERT INTO knowledge_upload_staging(
                            object_key,owner_id,tenant_id)
                        VALUES(:k,:o,:t) ON CONFLICT (object_key) DO NOTHING""",
-                    k=object_key, o=owner, t=config.TENANT_ID)
+                    k=object_key, o=owner, t=_effective_tenant())
 
     def commit_knowledge_object(self, owner, object_key):
         with self.ledger._tx() as con:
@@ -1489,7 +1490,7 @@ class CapabilityStore:
         con.run("""INSERT INTO knowledge_bases(id,owner_id,tenant_id,name)
                        VALUES(:i,:o,:t,'默认知识库')
                     ON CONFLICT (id) DO NOTHING""",
-                i=base_id, o=owner, t=config.TENANT_ID)
+                i=base_id, o=owner, t=_effective_tenant())
         rows = con.run("""SELECT chunk_size,chunk_overlap,embedding_connection_id
                             FROM knowledge_bases WHERE id=:i AND state='ACTIVE'""",
                        i=base_id)
@@ -1518,14 +1519,14 @@ class CapabilityStore:
             if embedding_connection_id is None:
                 embedding_connection_id = base_embedding
             did, vid = _id(), _id()
-            con.run("""INSERT INTO knowledge_documents(id,owner_id,application_id,
+            con.run("""INSERT INTO knowledge_documents(tenant_id,id,owner_id,application_id,
                        end_user_id,title,content,base_id,source_type,bytes)
-                       VALUES(:i,:o,:a,:u,:t,:c,:b,'text',:n)""",
+                       VALUES(current_setting('app.tenant_id'),:i,:o,:a,:u,:t,:c,:b,'text',:n)""",
                     i=did, o=owner, a=application_id, u=end_user_id,
                     t=title, c=content, b=base_id, n=len(content.encode()))
-            con.run("""INSERT INTO knowledge_versions(id,document_id,seq,content,
+            con.run("""INSERT INTO knowledge_versions(tenant_id,id,document_id,seq,content,
                        content_sha256,embedding_connection_id,parser,chunk_size,
-                       chunk_overlap) VALUES(:v,:d,1,:c,:h,:e,'text',:s,:o2)""",
+                       chunk_overlap) VALUES(current_setting('app.tenant_id'),:v,:d,1,:c,:h,:e,'text',:s,:o2)""",
                     v=vid, d=did, c=content, h=_sha(content), e=embedding_connection_id,
                     s=chunk_size, o2=chunk_overlap)
             result = {'id': did, 'version_id': vid, 'title': title, 'seq': 1,
@@ -1607,14 +1608,14 @@ class CapabilityStore:
             if duplicate:
                 raise CapabilityError('skill with this name already exists')
             sid, vid = _id(), _id()
-            con.run("""INSERT INTO skills(id,owner_id,name,description,content)
-                       VALUES(:i,:o,:n,:d,:c)""",
+            con.run("""INSERT INTO skills(tenant_id,id,owner_id,name,description,content)
+                       VALUES(current_setting('app.tenant_id'),:i,:o,:n,:d,:c)""",
                     i=sid, o=owner, n=name, d=str(description or '')[:500],
                     c=instructions)
             con.run("""INSERT INTO skill_versions(
-                           id,skill_id,seq,content,content_sha256,description,
+                           tenant_id,id,skill_id,seq,content,content_sha256,description,
                            parameters,manifest,checksum,size_bytes,entry,state)
-                       VALUES(:v,:s,1,:c,:h,:d,(:p)::jsonb,(:m)::jsonb,:ck,:b,'SKILL.md',:st)""",
+                       VALUES(current_setting('app.tenant_id'),:v,:s,1,:c,:h,:d,(:p)::jsonb,(:m)::jsonb,:ck,:b,'SKILL.md',:st)""",
                     v=vid, s=sid, c=instructions, h=_sha(instructions),
                     d=str(description or '')[:500],
                     p=json.dumps(parameters), m=json.dumps({'files': manifest}),
@@ -1654,9 +1655,9 @@ class CapabilityStore:
                            else rows[0][1] or '')[:500]
             vid = _id()
             con.run("""INSERT INTO skill_versions(
-                           id,skill_id,seq,content,content_sha256,description,
+                           tenant_id,id,skill_id,seq,content,content_sha256,description,
                            parameters,manifest,checksum,size_bytes,entry,state)
-                       VALUES(:v,:s,:n,:c,:h,:d,(:p)::jsonb,(:m)::jsonb,:ck,:b,'SKILL.md',:st)""",
+                       VALUES(current_setting('app.tenant_id'),:v,:s,:n,:c,:h,:d,(:p)::jsonb,(:m)::jsonb,:ck,:b,'SKILL.md',:st)""",
                     v=vid, s=skill_id, n=seq, c=instructions,
                     h=_sha(instructions), d=description,
                     p=json.dumps(parameters), m=json.dumps({'files': manifest}),
@@ -1818,7 +1819,7 @@ class CapabilityStore:
                        id,owner_id,tenant_id,application_id,name,
                        embedding_connection_id,chunk_size,chunk_overlap)
                    VALUES(:i,:o,:t,:a,:n,:e,:s,:ov)""",
-                i=base_id, o=owner, t=config.TENANT_ID, a=application_id,
+                i=base_id, o=owner, t=_effective_tenant(), a=application_id,
                 n=name, e=embedding_connection_id, s=size, ov=overlap)
             rows = con.run(
                 """SELECT id,owner_id,application_id,name,embedding_connection_id,
@@ -1948,19 +1949,19 @@ class CapabilityStore:
             did, vid = _id(), _id()
             con.run(
                 """INSERT INTO knowledge_documents(
-                       id,owner_id,application_id,title,content,base_id,
+                       tenant_id,id,owner_id,application_id,title,content,base_id,
                        source_type,original_name,mime,bytes,object_key)
-                   VALUES(:i,:o,:a,:t,:c,:b,:st,:on,:m,:n,:k)""",
+                   VALUES(current_setting('app.tenant_id'),:i,:o,:a,:t,:c,:b,:st,:on,:m,:n,:k)""",
                 i=did, o=owner, a=base_application, t=title,
                 c=parsed['text'], b=base_id,
                 st=parsed['source_type'], on=str(name)[:200], m=str(mime or ''),
                 n=len(raw), k=object_key)
             con.run(
                 """INSERT INTO knowledge_versions(
-                       id,document_id,seq,content,content_sha256,
+                       tenant_id,id,document_id,seq,content,content_sha256,
                        embedding_connection_id,parser,chunk_size,chunk_overlap,
                        original_name,mime,bytes,object_key)
-                   VALUES(:v,:d,1,:c,:h,:e,:p,:s,:ov,:on,:m,:n,:k)""",
+                   VALUES(current_setting('app.tenant_id'),:v,:d,1,:c,:h,:e,:p,:s,:ov,:on,:m,:n,:k)""",
                 v=vid, d=did, c=parsed['text'], h=_sha(parsed['text']),
                 e=embedding, p=parsed['parser'], s=size_cfg, ov=overlap_cfg,
                 on=str(name)[:200], m=str(mime or ''), n=len(raw), k=object_key)
@@ -2008,10 +2009,10 @@ class CapabilityStore:
             vid = _id()
             con.run(
                 """INSERT INTO knowledge_versions(
-                       id,document_id,seq,content,content_sha256,
+                       tenant_id,id,document_id,seq,content,content_sha256,
                        embedding_connection_id,parser,chunk_size,chunk_overlap,
                        original_name,mime,bytes,object_key)
-                   VALUES(:v,:d,:n,:c,:h,:e,:p,:s,:ov,:on,:m,:b,:k)""",
+                   VALUES(current_setting('app.tenant_id'),:v,:d,:n,:c,:h,:e,:p,:s,:ov,:on,:m,:b,:k)""",
                 v=vid, d=document_id, n=seq, c=parsed['text'],
                 h=_sha(parsed['text']), e=embedding, p=parsed['parser'],
                 s=chunk_size, ov=chunk_overlap, on=str(name)[:200],
@@ -2216,9 +2217,9 @@ class CapabilityStore:
             chunk_size, chunk_overlap = ((settings[0][0], settings[0][1])
                                          if settings else (800, 100))
             vid = _id()
-            con.run("""INSERT INTO knowledge_versions(id,document_id,seq,content,
+            con.run("""INSERT INTO knowledge_versions(tenant_id,id,document_id,seq,content,
                        content_sha256,embedding_connection_id,parser,chunk_size,
-                       chunk_overlap) VALUES(:v,:d,:n,:c,:h,:e,'text',:s,:o2)""",
+                       chunk_overlap) VALUES(current_setting('app.tenant_id'),:v,:d,:n,:c,:h,:e,'text',:s,:o2)""",
                     v=vid, d=document_id, n=seq, c=content, h=_sha(content),
                     e=embedding_connection_id, s=chunk_size, o2=chunk_overlap)
             con.run("""UPDATE knowledge_documents SET bytes=:n WHERE id=:d""",
@@ -2452,11 +2453,11 @@ class CapabilityStore:
                 if int(count) >= MAX_MEMORY_KEYS:
                     raise CapabilityError('memory key quota exceeded')
                 item_id = _id()
-                con.run("""INSERT INTO memory_items(id,owner_id,application_id,
+                con.run("""INSERT INTO memory_items(tenant_id,id,owner_id,application_id,
                            end_user_id,agent_id,session_id,scope,key,value,memory_instance_id,
                            deployment_id,project_id,
                            revision,state,provenance,content_sha256,index_state)
-                           VALUES(:i,:o,:a,:u,:g,:s,:sc,:k,:v,:m,:d,:pj,1,'ACTIVE',
+                           VALUES(current_setting('app.tenant_id'),:i,:o,:a,:u,:g,:s,:sc,:k,:v,:m,:d,:pj,1,'ACTIVE',
                                   (:p)::jsonb,:h,'PENDING')""",
                         i=item_id, o=scope_ctx['owner_id'],
                         a=scope_ctx.get('application_id'),
@@ -2752,8 +2753,8 @@ class CapabilityStore:
                 i=item_id, o=owner)
             if not rows:
                 return None
-            con.run("""INSERT INTO memory_events(owner_id,item_id,action,actor,detail)
-                       VALUES(:o,:i,'reveal',:a,'{}'::jsonb)""",
+            con.run("""INSERT INTO memory_events(tenant_id,owner_id,item_id,action,actor,detail)
+                       VALUES(current_setting('app.tenant_id'),:o,:i,'reveal',:a,'{}'::jsonb)""",
                     o=owner, i=item_id, a=actor)
             return {'id': item_id, 'key': rows[0][0], 'value': rows[0][1],
                     'scope': rows[0][2], 'revision': rows[0][3]}
@@ -2767,8 +2768,8 @@ class CapabilityStore:
                 i=fact_id, o=owner)
             if not rows:
                 return None
-            con.run("""INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
-                       VALUES(:o,:f,'reveal',:a,'{}'::jsonb)""",
+            con.run("""INSERT INTO memory_events(tenant_id,owner_id,fact_id,action,actor,detail)
+                       VALUES(current_setting('app.tenant_id'),:o,:f,'reveal',:a,'{}'::jsonb)""",
                     o=owner, f=fact_id, a=actor)
             return {'id': fact_id, 'text': rows[0][0], 'scope': rows[0][1],
                     'state': rows[0][2]}
@@ -2896,8 +2897,8 @@ class CapabilityStore:
                 if not fact:
                     raise CapabilityError('fact is not active')
                 revision = fact[0][0]
-            con.run("""INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
-                       VALUES(:o,:f,:a,:u,(:d)::jsonb)""",
+            con.run("""INSERT INTO memory_events(tenant_id,owner_id,fact_id,action,actor,detail)
+                       VALUES(current_setting('app.tenant_id'),:o,:f,:a,:u,(:d)::jsonb)""",
                     o=owner, f=fact_id, a='change.' + action, u=actor,
                     d=json.dumps({'change_id': change_id, 'kind': kind}))
             if action == 'accept' and kind == 'delete':
@@ -2957,8 +2958,8 @@ class CapabilityStore:
                 if not old:
                     raise CapabilityError(
                         'superseded fact changed; review both candidates')
-            con.run("""INSERT INTO memory_events(owner_id,fact_id,action,actor,detail)
-                       VALUES(:o,:f,:a,:u,(:d)::jsonb)""",
+            con.run("""INSERT INTO memory_events(tenant_id,owner_id,fact_id,action,actor,detail)
+                       VALUES(current_setting('app.tenant_id'),:o,:f,:a,:u,(:d)::jsonb)""",
                     o=owner, f=fact_id, a=action, u=actor,
                     d=json.dumps({'state': target,
                                   'supersedes': supersedes}))
@@ -3077,7 +3078,7 @@ class CapabilityStore:
                 """INSERT INTO mcp_servers(id,owner_id,tenant_id,name,url,
                        transport,auth_ciphertext,timeout_seconds)
                    VALUES(:i,:o,:t,:n,:u,'http',:a,:to)""",
-                i=server_id, o=owner, t=config.TENANT_ID, n=name, u=url,
+                i=server_id, o=owner, t=_effective_tenant(), n=name, u=url,
                 a=ciphertext, to=timeout)
             row = self._mcp_row(con, owner, server_id)
         return self._mcp_public(row)
@@ -3254,7 +3255,7 @@ class CapabilityStore:
             existing = con.run(
                 """SELECT id,state,result,owner_id,server_id,tool,args_sha256 FROM external_mcp_calls
                     WHERE tenant_id=:t AND call_key=:k""",
-                t=config.TENANT_ID, k=call_key)
+                t=_effective_tenant(), k=call_key)
             if existing:
                 if tuple(existing[0][3:]) != (owner,server_id,tool,args_sha):
                     raise CapabilityError('MCP invocation key already belongs to different arguments or scope')
@@ -3279,7 +3280,7 @@ class CapabilityStore:
                    VALUES(:i,:o,:t,:s,:tool,:h,:turn,:job,:k,'STARTED',:projection)
                    ON CONFLICT (tenant_id,call_key) WHERE call_key IS NOT NULL
                    DO NOTHING RETURNING id""",
-                i=call_id, o=owner, t=config.TENANT_ID, s=server_id,
+                i=call_id, o=owner, t=_effective_tenant(), s=server_id,
                 tool=tool, h=args_sha, turn=turn_id, job=job_id, k=call_key, projection=projection_id)
             if not inserted:
                 raise CapabilityError(
@@ -3319,10 +3320,10 @@ class CapabilityStore:
                             t=scope_ctx.get('turn_id'))[0][0]
             if int(count) >= MAX_MCP_CALLS_PER_TURN:
                 raise CapabilityError('MCP call quota exceeded')
-            con.run("""INSERT INTO mcp_calls(id,owner_id,application_id,end_user_id,
+            con.run("""INSERT INTO mcp_calls(tenant_id,id,owner_id,application_id,end_user_id,
                        agent_id,session_id,turn_id,execution_id,service_id,tool,
                        args_sha256,state)
-                       VALUES(:i,:o,:a,:u,:g,:s,:t,:e,:sv,:tool,:h,'PENDING')""",
+                       VALUES(current_setting('app.tenant_id'),:i,:o,:a,:u,:g,:s,:t,:e,:sv,:tool,:h,'PENDING')""",
                     i=call_id, o=scope_ctx['owner_id'],
                     a=scope_ctx.get('application_id'),
                     u=scope_ctx.get('end_user_id'), g=scope_ctx.get('agent_id'),

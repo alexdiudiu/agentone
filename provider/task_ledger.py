@@ -73,6 +73,16 @@ def reset_request_tenant(token):
         pass
 
 
+@contextlib.contextmanager
+def tenant_context(tenant_id):
+    """Bind a tenant for this block, restoring the outer context on exit."""
+    token = set_request_tenant(tenant_id)
+    try:
+        yield
+    finally:
+        _TENANT_CTX.reset(token)
+
+
 def _effective_tenant(tenant=None):
     return tenant or _TENANT_CTX.get() or TENANT_ID
 

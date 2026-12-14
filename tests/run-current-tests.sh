@@ -48,6 +48,7 @@ case "$mode" in
       tests/test_identity_pg.py tests/test_mcp_builtin_pg.py tests/test_memory_instances_pg.py
       tests/test_sandbox_services_pg.py tests/test_service_bindings_pg.py tests/test_session_store_pg.py
       tests/test_batch_service_revisions.py
+      tests/test_v65_multitenant_pg.py tests/test_v65_endtoend_pg.py
     )
     ;;
   *)

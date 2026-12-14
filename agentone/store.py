@@ -238,12 +238,13 @@ class PlatformStore:
 
     # ----------------------------------------------------------------- agents
     def create_agent(self, user_id, name, runtime_kind, spec):
+        from provider.task_ledger import _effective_tenant
         with self.ledger._tx() as con:
             rows = con.run(
-                """INSERT INTO platform_agents(id,user_id,name,runtime_kind,spec)
-                   VALUES(:id,:u,:n,:k,(:s)::jsonb) RETURNING id""",
+                """INSERT INTO platform_agents(id,user_id,name,runtime_kind,spec,tenant_id)
+                   VALUES(:id,:u,:n,:k,(:s)::jsonb,:t) RETURNING id""",
                 id=str(uuid.uuid4()), u=user_id, n=name, k=runtime_kind,
-                s=json.dumps(spec or {}),
+                s=json.dumps(spec or {}), t=_effective_tenant(),
             )
             return rows[0][0]
 
