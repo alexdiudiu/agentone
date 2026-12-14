@@ -1157,10 +1157,6 @@ class Handler(BaseHTTPRequestHandler):
                                             name, raw, artifact=False)
             self._write_workspace(
                 dep["owner_id"], session["agent_id"], session["id"], name, raw,
-                application_id=session.get("application_id"),
-                end_user_id=session.get("end_user_id"))
-            self._write_workspace(
-                dep["owner_id"], session["agent_id"], session["id"], name, raw,
                 version=meta["version"],
                 application_id=session.get("application_id"),
                 end_user_id=session.get("end_user_id"))
@@ -1289,13 +1285,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _write_workspace(self, owner, agent_id, session_id, name, data,
                          version=None, application_id=None, end_user_id=None):
+        path = self._workspace_path(agent_id, session_id, name,
+                                    application_id, end_user_id)
         if version is None:
-            path = self._workspace_path(agent_id, session_id, name,
-                                        application_id, end_user_id)
+            result = self.files.write(owner, path, data)
         else:
-            path = self._versioned_workspace_path(
+            versioned = self._versioned_workspace_path(
                 agent_id, session_id, name, version, application_id, end_user_id)
-        result = self.files.write(owner, path, data)
+            result = self.files.write_copies(owner, (path, versioned), data)
         if "OK" not in str(result):
             raise ProductError("workspace write failed")
 
@@ -1615,10 +1612,6 @@ class Handler(BaseHTTPRequestHandler):
                 meta = self.product.commit_file(
                     session["owner_id"], session["id"], name, raw,
                     artifact=True, object_key=key)
-                self._write_workspace(session["owner_id"], session["agent_id"],
-                                      session["id"], name, raw,
-                                      application_id=session.get("application_id"),
-                                      end_user_id=session.get("end_user_id"))
                 self._write_workspace(session["owner_id"], session["agent_id"],
                                       session["id"], name, raw,
                                       version=meta["version"],
@@ -4664,10 +4657,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.s3.put(self.TURN_ARTIFACT_BUCKET, key, raw)
                 meta = self.product.commit_file(user["id"], session["id"], name,
                                                 raw, artifact=False, object_key=key)
-                self._write_workspace(user["id"], session["agent_id"],
-                                      session["id"], name, raw,
-                                      application_id=session.get("application_id"),
-                                      end_user_id=session.get("end_user_id"))
                 self._write_workspace(user["id"], session["agent_id"],
                                       session["id"], name, raw,
                                       version=meta["version"],

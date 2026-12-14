@@ -119,19 +119,28 @@ class FileWorkspace:
         return self._run(user_id, "cat /files/%s 2>&1 | head -c 524288" % path)
 
     def write(self, user_id, path, content):
-        path = self._check(path)
+        return self.write_copies(user_id, (path,), content)
+
+    def write_copies(self, user_id, paths, content):
+        """Write the same bytes to multiple paths with one mounted helper."""
+        targets = ["/files/" + self._check(path) for path in paths]
+        if not targets:
+            raise ValueError("no file paths")
         raw = content if isinstance(content, bytes) else str(content).encode()
         if len(raw) > 524288:
             raise ValueError("file exceeds 512KB")
         import base64
-        encoded = base64.b64encode(raw).decode()
-        return self._run(
-            user_id,
-            "mkdir -p \"$(dirname /files/%s)\" && "
-            "printf '%%s' \"$CONTENT\" | base64 -d > /files/%s && echo OK"
-            % (path, path),
-            env={"CONTENT": encoded},
+        import shlex
+
+        # Only signal success after every destination was written.
+        command = (
+            "set -e; for target in " + " ".join(map(shlex.quote, targets)) + "; do "
+            'mkdir -p "$(dirname "$target")"; '
+            """printf '%s' "$CONTENT" | base64 -d > "$target"; """
+            "done; echo OK"
         )
+        return self._run(user_id, command,
+                         env={"CONTENT": base64.b64encode(raw).decode()})
 
     def delete(self, user_id, path):
         path = self._check(path)
