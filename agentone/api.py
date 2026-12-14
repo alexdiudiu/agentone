@@ -12,7 +12,7 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from provider.task_ledger import IdempotencyConflict, Ledger
+from provider.task_ledger import IdempotencyConflict, Ledger, set_request_tenant as _set_request_tenant
 
 from . import agent_templates, config, knowledge_parse, openapi, principal as principal_model, tenancy, metrics, startup
 from .capabilities import CapabilityError, CapabilityStore, normalize_loop, budget_memory_facts
@@ -321,7 +321,15 @@ class Handler(BaseHTTPRequestHandler):
             self.request_id = (incoming if re.fullmatch(r"[A-Za-z0-9._-]{8,64}", incoming)
                                else uuid.uuid4().hex)
             self._request_started = time.monotonic()
-        return ok
+            # Bind the RLS tenant for this request/thread.  _tx() reads this
+            # context for app.tenant_id, so user data stays tenant-scoped even
+            # under keep-alive and threaded concurrency.
+            try:
+                principal = self._principal()
+                if principal and principal.get("tenant_id"):
+                    self._tenant_ctx_token = _set_request_tenant(principal["tenant_id"])
+            except Exception:
+                pass
 
     # ------------------------------------------------------------- plumbing
     def _fail_turn_after_approval(self, turn, job, decision):
@@ -1205,6 +1213,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def _is_admin(self, user):
         return bool(user) and user.get("role") == "admin"
+
+    def _tenant_admin(self, user_id, tenant_id):
+        """True if the user is an admin member of the given tenant.
+
+        RLS is enabled on tenant_members; this runs the check inside a
+        transaction that sets app.tenant_id to the target tenant so the
+        membership row is visible to filters.
+        """
+        try:
+            with self.ledger._tx(tenant=tenant_id) as con:
+                rows = con.run(
+                    """SELECT 1 FROM tenant_members
+                        WHERE tenant_id=:t AND user_id=:u AND role='admin'""",
+                    t=tenant_id, u=user_id)
+                return bool(rows)
+        except Exception:
+            return False
 
     def _agent(self, user, agent_id):
         agent = self.store.get_agent(user["id"], agent_id)
@@ -2124,6 +2149,24 @@ class Handler(BaseHTTPRequestHandler):
             if not self._is_admin(user):
                 return self._send(403, {"error": "admin required"})
             return self._send(200, {"items": self.store.list_users()})
+        if self.path == "/api/admin/tenants":
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            return self._send(200, {"items": self.store.list_tenants()})
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/members$", self.path)
+        if match:
+            tenant_id = match.group(1)
+            if not self._tenant_admin(user["id"], tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            return self._send(200, {"items": self.store.list_tenant_members(tenant_id)})
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/quota$", self.path)
+        if match:
+            tenant_id = match.group(1)
+            if not self._tenant_admin(user["id"], tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            return self._send(200,
+                              self.store.get_tenant_quota(tenant_id)
+                              or {"tenant_id": tenant_id})
         if self.path == "/api/admin/audit":
             if not self._is_admin(user):
                 return self._send(403, {"error": "admin required"})
@@ -4027,6 +4070,84 @@ class Handler(BaseHTTPRequestHandler):
                                "user:" + username, {"role": role})
             return self._send(201, {"id": uid, "username": username, "role": role,
                                     "token": token})
+
+        # ------------------------------------------------------ tenant admin
+        if self.path == "/api/admin/tenants":
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            body = self._body()
+            name = str(body.get("name") or "").strip()
+            if not name:
+                return self._send(400, {"error": "tenant name required"})
+            try:
+                result = self.store.create_tenant(name, user["id"])
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"], "admin.tenant.create",
+                               "tenant:" + result["id"], {"name": name})
+            return self._send(201, result)
+
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/members$", self.path)
+        if match:
+            try:
+                tenant_id = match.group(1)
+                if not self._tenant_admin(user["id"], tenant_id):
+                    return self._send(403, {"error": "tenant admin required"})
+                body = self._body()
+                member_id = str(body.get("user_id") or "")
+                role = str(body.get("role") or "user")
+                if not member_id or role not in ("admin", "user"):
+                    return self._send(400, {"error": "user_id and role=admin|user required"})
+                result = self.store.add_tenant_member(
+                    tenant_id, member_id, role, actor_user_id=user["id"])
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.member.add",
+                                   "tenant:" + tenant_id, {"user": member_id, "role": role})
+                return self._send(200, result)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/members/([0-9a-f-]+)/role$",
+                         self.path)
+        if match:
+            try:
+                tenant_id, member_id = match.group(1), match.group(2)
+                if not self._tenant_admin(user["id"], tenant_id):
+                    return self._send(403, {"error": "tenant admin required"})
+                body = self._body()
+                role = str(body.get("role") or "")
+                try:
+                    result = self.store.set_tenant_member_role(
+                        tenant_id, member_id, role)
+                except ValueError as exc:
+                    return self._send(400, {"error": str(exc)})
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.member.role",
+                                   "tenant:" + tenant_id,
+                                   {"user": member_id, "role": role})
+                return self._send(200, result)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/quota$", self.path)
+        if match:
+            tenant_id = match.group(1)
+            if not self._tenant_admin(user["id"], tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            body = self._body()
+            version_limit = body.get("version_limit")
+            session_limit = body.get("session_limit")
+            usage_limit = body.get("usage_limit")
+            try:
+                result = self.store.set_tenant_quota(
+                    tenant_id, version_limit, session_limit, usage_limit)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "tenant.quota.set", "tenant:" + tenant_id,
+                               {k: v for k, v in body.items()
+                                if v is not None})
+            return self._send(200, result)
 
         match = re.match(r"^/api/agents/([0-9a-f-]+)/draft$", self.path)
         if match:

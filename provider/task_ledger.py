@@ -30,6 +30,7 @@ Requires pg8000. DSN: postgresql://user:password@host:5432/database
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import os
 import json
@@ -51,6 +52,29 @@ POOL_IDLE_SECONDS = 120.0
 POOL_WAIT_SECONDS = 5.0
 TENANT_ID = os.environ.get("AGENTONE_TENANT_ID", "default")
 APP_ROLE = os.environ.get("AGENTONE_DB_APP_ROLE", "agentone_app")
+
+# Request-scoped tenant for RLS.  ThreadingHTTPServer runs one handler per
+# thread, so a ContextVar keeps concurrent requests from leaking each other's
+# tenant.  _tx() sets app.tenant_id from this (or the explicit tenant= kwarg),
+# falling back to TENANT_ID for the single-tenant default path.
+_TENANT_CTX = contextvars.ContextVar("agentone_tenant", default=None)
+
+
+def set_request_tenant(tenant_id):
+    """Set the RLS tenant for the current request/thread."""
+    return _TENANT_CTX.set(tenant_id or TENANT_ID)
+
+
+def reset_request_tenant(token):
+    """Clear a request-scoped tenant set by set_request_tenant."""
+    try:
+        _TENANT_CTX.reset(token)
+    except (ValueError, LookupError):
+        pass
+
+
+def _effective_tenant(tenant=None):
+    return tenant or _TENANT_CTX.get() or TENANT_ID
 
 QUEUED = "QUEUED"
 CLAIMED = "CLAIMED"
@@ -282,7 +306,7 @@ class Ledger:
             self._drop(con)
 
     @contextlib.contextmanager
-    def _tx(self, privileged=False):
+    def _tx(self, privileged=False, tenant=None):
         con = self._checkout()
         try:
             try:
@@ -296,7 +320,7 @@ class Ledger:
                 self._drop(con)
                 con = self._connect()
                 con.run("BEGIN")
-            con.run("SELECT set_config('app.tenant_id', :t, true)", t=TENANT_ID)
+            con.run("SELECT set_config('app.tenant_id', :t, true)", t=_effective_tenant(tenant))
             if not privileged and APP_ROLE:
                 con.run('SET LOCAL ROLE "%s"' % APP_ROLE)
             yield con

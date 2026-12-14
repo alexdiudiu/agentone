@@ -17,6 +17,7 @@ import uuid
 from . import config
 from .lifecycle import (LifecycleError as ProductError, lock_owner,
                         require_active, validate_bindings)
+from provider.task_ledger import _effective_tenant
 
 log = logging.getLogger("agentone.product")
 
@@ -569,6 +570,14 @@ CREATE TABLE IF NOT EXISTS tenant_members (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS tenant_quotas (
+  tenant_id TEXT PRIMARY KEY,
+  version_limit INT,
+  session_limit INT,
+  usage_limit BIGINT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS notification_channels (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -780,6 +789,10 @@ class ProductStore:
         if not debug and not self.check_quota(owner, 'versions_per_agent',
                                               agent_id=agent_id):
             raise ProductError('version quota exceeded')
+        if not debug:
+            self.check_tenant_quota(
+                connection=None, check_version=True, increment=1,
+                owner=owner, agent_id=agent_id)
         digest = _sha(source) if mode == MODE_BYO else None
         with self.ledger._tx() as con:
             lock_owner(con, owner)
@@ -1583,7 +1596,7 @@ class ProductStore:
                           (SELECT s.id FROM session_stores s WHERE s.deployment_id=d.id)
                      FROM agent_deployments d
                     WHERE d.id=:i AND d.owner_id=:o AND d.tenant_id=:t""",
-                i=deployment_id, o=owner, t=config.TENANT_ID)
+                i=deployment_id, o=owner, t=_effective_tenant())
             if not rows:
                 return None
             r = rows[0]
@@ -1773,7 +1786,7 @@ class ProductStore:
                          AND deployment_id=:d AND publication_id=:p
                          AND target_version_id=:v AND recovery_protocol=1
                        FOR UPDATE""",
-                    i=_release_ticket_id, o=owner, t=config.TENANT_ID,
+                    i=_release_ticket_id, o=owner, t=_effective_tenant(),
                     d=deployment_id, p=publication_id, v=vid)
                 if not ticket or ticket[0][0] != 'RUNNING':
                     raise ProductError('release ticket is no longer running')
@@ -1917,7 +1930,7 @@ class ProductStore:
                 """SELECT d.generation FROM agent_deployments d
                     WHERE d.id=:d AND d.owner_id=:o AND d.tenant_id=:t
                       AND d.state='ACTIVE' FOR UPDATE""",
-                d=deployment_id, o=owner, t=config.TENANT_ID)
+                d=deployment_id, o=owner, t=_effective_tenant())
             if not rows:
                 raise ProductError('deployment not found or not active')
             generation = int(rows[0][0])
@@ -1942,7 +1955,7 @@ class ProductStore:
                        target_version_id,previous_revision_id,action,state,
                        traffic_percent,reason,actor_user_id,recovery_protocol)
                    VALUES(:i,:t,:o,:d,:p,:v,:prev,:a,'RUNNING',100,:r,:actor,1)""",
-                i=ticket_id, t=config.TENANT_ID, o=owner, d=deployment_id,
+                i=ticket_id, t=_effective_tenant(), o=owner, d=deployment_id,
                 p=publication_id, v=target[0][0],
                 prev=previous[0][0] if previous else None,
                 a=action, r=str(reason or '')[:500], actor=actor_id)
@@ -1990,7 +2003,7 @@ class ProductStore:
                    WHERE tenant_id=:t AND state='RUNNING'
                      AND created_at < now() - :age * interval '1 second'
                    ORDER BY created_at,id LIMIT :l""",
-                t=config.TENANT_ID, age=timeout_seconds,
+                t=_effective_tenant(), age=timeout_seconds,
                 l=max(1, min(500, int(limit))))
         counts = {'FAILED': 0, 'UNKNOWN': 0}
         for ticket_id, owner, deployment_id in candidates:
@@ -2001,13 +2014,13 @@ class ProductStore:
                     lock_owner(con, owner)
                     con.run("""SELECT id FROM agent_deployments
                                WHERE id=:d AND owner_id=:o AND tenant_id=:t FOR UPDATE""",
-                            d=deployment_id, o=owner, t=config.TENANT_ID)
+                            d=deployment_id, o=owner, t=_effective_tenant())
                     rows = con.run(
                         """SELECT recovery_protocol,revision_id FROM release_tickets
                            WHERE id=:i AND tenant_id=:t AND state='RUNNING'
                              AND created_at < now() - :age * interval '1 second'
                            FOR UPDATE""",
-                        i=ticket_id, t=config.TENANT_ID, age=timeout_seconds)
+                        i=ticket_id, t=_effective_tenant(), age=timeout_seconds)
                     if not rows:
                         continue
                     protocol, revision_id = rows[0]
@@ -2185,7 +2198,7 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,owner_id,name,state FROM customer_applications
                     WHERE id=:i AND owner_id=:o AND tenant_id=:t""",
-                i=application_id, o=owner, t=config.TENANT_ID)
+                i=application_id, o=owner, t=_effective_tenant())
             if not rows:
                 return None
             r = rows[0]
@@ -2407,6 +2420,10 @@ class ProductStore:
                     raise ProductError('deployment is not bound to the application')
             if not self.check_quota(owner, 'sessions_per_agent', connection=con, agent_id=rows[0][0]):
                 raise ProductError('session quota exceeded')
+            self.check_tenant_quota(connection=con, check_session=True,
+                                    check_version=False, check_usage=False,
+                                    increment=1)
+
             sid = _id()
             con.run(
                 """INSERT INTO agent_sessions(id,agent_id,owner_id,deployment_id,
@@ -2438,7 +2455,7 @@ class ProductStore:
                      LEFT JOIN agent_service_revisions r
                        ON r.id=s.service_revision_id
                     WHERE s.id=:i AND s.owner_id=:o AND s.tenant_id=:t""",
-                i=session_id, o=owner, t=config.TENANT_ID)
+                i=session_id, o=owner, t=_effective_tenant())
             if not rows:
                 return None
             r = rows[0]
@@ -2665,7 +2682,7 @@ class ProductStore:
             policy = self._admission_policy(con, deployment_id)
         if policy is None:
             policy = {'deployment_id': deployment_id,
-                      'tenant_id': config.TENANT_ID, 'owner_id': owner,
+                      'tenant_id': _effective_tenant(), 'owner_id': owner,
                       'enabled': False, 'max_inflight': 4,
                       'max_inflight_per_end_user': 1, 'queue_limit': 16,
                       'queue_timeout_seconds': 120, 'revision': 0}
@@ -2809,7 +2826,7 @@ class ProductStore:
                                queue_limit,queue_timeout_seconds,revision,
                                updated_by)
                            VALUES(:d,:t,:o,:e,:m,:u,:q,:qt,1,:by)""",
-                        d=deployment_id, t=config.TENANT_ID, o=owner,
+                        d=deployment_id, t=_effective_tenant(), o=owner,
                         e=merged['enabled'], m=merged['max_inflight'],
                         u=merged['max_inflight_per_end_user'],
                         q=merged['queue_limit'], qt=merged['queue_timeout_seconds'],
@@ -2838,7 +2855,7 @@ class ProductStore:
         con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
                 k='admission:' + str(deployment_id))
         con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
-                k='admission-tenant:' + str(config.TENANT_ID))
+                k='admission-tenant:' + str(_effective_tenant()))
         admitted = con.run(
             """SELECT count(*) FROM agent_turns t
                  JOIN agent_sessions s ON s.id=t.session_id
@@ -2849,7 +2866,7 @@ class ProductStore:
             """SELECT count(*) FROM agent_turns
                 WHERE state IN ('QUEUED','RUNNING','RECOVERING')
                   AND admission_state='ADMITTED'
-                  AND tenant_id=:t""", t=config.TENANT_ID)[0][0]
+                  AND tenant_id=:t""", t=_effective_tenant())[0][0]
         if application_id and end_user_id:
             scope = con.run(
                 """SELECT count(*) FROM agent_turns
@@ -3298,7 +3315,7 @@ class ProductStore:
                           assistant_message,result,checkpoint,error,
                           application_id,end_user_id,resume_of,admission_state
                      FROM agent_turns WHERE id=:i AND tenant_id=:t""",
-                i=turn_id, t=config.TENANT_ID)
+                i=turn_id, t=_effective_tenant())
             if not rows:
                 return None
             r = rows[0]
@@ -3777,13 +3794,15 @@ class ProductStore:
     def record_usage(self, owner, kind, quantity=1, unit='count', agent_id=None,
                      session_id=None, execution_id=None, detail=None,
                      application_id=None, end_user_id=None):
+        from provider.task_ledger import _effective_tenant
+        tenant = _effective_tenant()
         with self.ledger._tx() as con:
             con.run(
                 """INSERT INTO usage_events(id,owner_id,tenant_id,application_id,
                        end_user_id,agent_id,session_id,execution_id,kind,quantity,
                        unit,detail)
                    VALUES(:i,:o,:t,:app,:eu,:a,:s,:e,:k,:q,:u,(:d)::jsonb)""",
-                i=_id(), o=owner, t=config.TENANT_ID, app=application_id,
+                i=_id(), o=owner, t=tenant, app=application_id,
                 eu=end_user_id, a=agent_id, s=session_id, e=execution_id,
                 k=kind, q=quantity, u=unit, d=json.dumps(detail or {}))
 
@@ -3878,7 +3897,7 @@ class ProductStore:
                 """INSERT INTO audit_events(id,owner_id,tenant_id,application_id,
                        end_user_id,actor,action,resource,detail)
                    VALUES(:i,:o,:t,:app,:eu,:a,:ac,:r,(:d)::jsonb)""",
-                i=_id(), o=owner, t=config.TENANT_ID, app=application_id,
+                i=_id(), o=owner, t=_effective_tenant(), app=application_id,
                 eu=end_user_id, a=actor, ac=action, r=resource,
                 d=json.dumps(detail or {}))
 
@@ -4274,7 +4293,7 @@ class ProductStore:
             con.run("""INSERT INTO notification_channels(
                            id,owner_id,tenant_id,url,events,secret_ciphertext)
                        VALUES(:i,:o,:t,:u,:e,:s)""",
-                    i=channel_id, o=owner, t=config.TENANT_ID, u=url,
+                    i=channel_id, o=owner, t=_effective_tenant(), u=url,
                     e=selected, s=ciphertext)
         return self.get_notification(owner, channel_id)
 
@@ -4374,6 +4393,54 @@ class ProductStore:
         if not ok:
             raise ProductError('notification test failed')
         return {'id': channel_id, 'delivered': True}
+
+    def check_tenant_quota(self, tenant_id=None, connection=None, **ctx):
+        """Tenant-level aggregate limits (v65).
+
+        Distinct from owner quotas: a tenant groups many members/owners, so
+        limits apply to the tenant's aggregates (versions, active sessions,
+        total usage).  If no explicit tenant_quotas row exists, no tenant
+        limit is enforced (single-tenant / unconfigured behaviour unchanged);
+        an explicitly configured limit blocks the increment with ProductError.
+        """
+        from provider.task_ledger import _effective_tenant
+        tenant = tenant_id or _effective_tenant()
+        with (nullcontext(connection) if connection is not None
+              else self.ledger._tx()) as con:
+            rows = con.run(
+                """SELECT version_limit,session_limit,usage_limit
+                     FROM tenant_quotas WHERE tenant_id=:t""", t=tenant)
+            if not rows:
+                return True  # unconfigured: no tenant limit
+            version_limit, session_limit, usage_limit = rows[0]
+            if ctx.get("check_version"):
+                if version_limit is not None:
+                    cnt = con.run(
+                        """SELECT count(*) FROM agent_versions
+                           WHERE owner_id IN (SELECT user_id FROM tenant_members
+                                               WHERE tenant_id=:t)
+                             AND debug=FALSE""", t=tenant)[0][0]
+                    if int(cnt) + int(ctx.get("increment", 1)) > int(version_limit):
+                        raise ProductError("tenant version limit reached")
+            if ctx.get("check_session"):
+                if session_limit is not None:
+                    cnt = con.run(
+                        """SELECT count(*) FROM agent_sessions
+                           WHERE owner_id IN (SELECT user_id FROM tenant_members
+                                               WHERE tenant_id=:t)
+                             AND state='ACTIVE'""", t=tenant)[0][0]
+                    if int(cnt) >= int(session_limit):
+                        raise ProductError("tenant session limit reached")
+            if ctx.get("check_usage"):
+                if usage_limit is not None:
+                    used = con.run(
+                        """SELECT COALESCE(SUM(quantity),0) FROM usage_events
+                           WHERE owner_id IN (SELECT user_id FROM tenant_members
+                                               WHERE tenant_id=:t)""",
+                        t=tenant)[0][0]
+                    if int(used) + int(ctx.get("quantity", 0)) > int(usage_limit):
+                        raise ProductError("tenant usage limit reached")
+            return True
 
     def check_quota(self, owner, key, increment=1, connection=None, **ctx):
         limits = {name: spec[0] for name, spec in DEFAULT_QUOTAS.items()}

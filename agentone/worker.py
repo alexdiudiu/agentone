@@ -13,6 +13,8 @@ import urllib.request
 from provider.task_ledger import (
     Ledger, LeaseExpired, StaleFence, StaleObservation, InvalidState, LedgerError,
     SUCCEEDED, FAILED, CANCELLED,
+    set_request_tenant as _set_request_tenant,
+    reset_request_tenant as _reset_request_tenant,
 )
 
 from . import config, knowledge_index, memory_engine, memory_index, workload_token, startup
@@ -296,7 +298,15 @@ class Worker:
                 time.sleep(config.CLAIM_IDLE_SECONDS)
                 continue
             try:
-                self.handle(job)
+                # Every job carries its tenant; bind it so RLS-scoped product
+                # writes during job handling use the job's tenant, not the
+                # default.  Background threads have no request context, so the
+                # explicit set is the only correct source of truth here.
+                tok = _set_request_tenant(job.get("tenant"))
+                try:
+                    self.handle(job)
+                finally:
+                    _reset_request_tenant(tok)
             except Exception:
                 log.exception("job %s failed unexpectedly", job.get("id"))
 
