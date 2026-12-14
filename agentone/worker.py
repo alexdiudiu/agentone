@@ -1,4 +1,5 @@
 """Worker and reconciler for the Phase 1 platform."""
+import contextvars
 import json
 import hashlib
 import logging
@@ -13,8 +14,7 @@ import urllib.request
 from provider.task_ledger import (
     Ledger, LeaseExpired, StaleFence, StaleObservation, InvalidState, LedgerError,
     SUCCEEDED, FAILED, CANCELLED,
-    set_request_tenant as _set_request_tenant,
-    reset_request_tenant as _reset_request_tenant,
+    tenant_context,
 )
 
 from . import config, knowledge_index, memory_engine, memory_index, workload_token, startup
@@ -99,7 +99,8 @@ class MemoryGatewayLLM:
             config.WORKLOAD_KEY, self.job["tenant"], self.payload["agent_id"],
             self.job["id"], ttl=90, resources=("memory_model",),
             identity_id=self.payload.get("identity_id"),
-            service_id=self.payload.get("deployment_id"))
+            service_id=self.payload.get("deployment_id"),
+            tenant_id=self.job.get("tenant_id"))
         claims = workload_token.verify(config.WORKLOAD_KEY, token)
         claims.update(worker=self.worker, fence=self.job["fence_token"])
         token = workload_token.sign(config.WORKLOAD_KEY, claims)
@@ -162,7 +163,7 @@ class Worker:
                 return True
             return self.ledger.check_lease(job_id, self.worker_id, fence)
 
-        threading.Thread(target=heartbeat, daemon=True).start()
+        threading.Thread(target=contextvars.copy_context().run, args=(heartbeat,), daemon=True).start()
         try:
             decision = self.ledger.begin_effect(
                 job_id, "run", request_hash(payload), self.worker_id, fence
@@ -263,7 +264,7 @@ class Worker:
             try:
                 job = self.ledger.claim(
                     self.worker_id, config.LEASE_SECONDS,
-                    kinds=("code_tool", "browser_tool"))
+                    kinds=("code_tool", "browser_tool"), across_tenants=True)
             except Exception:
                 log.exception("tool claim failed")
                 time.sleep(2)
@@ -272,7 +273,8 @@ class Worker:
                 time.sleep(config.CLAIM_IDLE_SECONDS)
                 continue
             try:
-                self.handle(job)
+                with tenant_context(job["tenant_id"]):
+                    self.handle(job)
             except Exception:
                 log.exception("tool job %s failed unexpectedly", job.get("id"))
 
@@ -289,7 +291,7 @@ class Worker:
                 job = self.ledger.claim(
                     self.worker_id, config.LEASE_SECONDS,
                     exclude_kinds=(("code_tool", "browser_tool")
-                                   if config.TOOL_CONSUMER_ENABLED else None))
+                                   if config.TOOL_CONSUMER_ENABLED else None), across_tenants=True)
             except Exception:
                 log.exception("claim failed")
                 time.sleep(2)
@@ -298,13 +300,8 @@ class Worker:
                 time.sleep(config.CLAIM_IDLE_SECONDS)
                 continue
             try:
-                # The ledger tenant still identifies the owner for legacy jobs.
-                # Product RLS uses the tenant captured when the turn was queued.
-                tok = _set_request_tenant((job.get("payload") or {}).get("rls_tenant_id"))
-                try:
+                with tenant_context(job["tenant_id"]):
                     self.handle(job)
-                finally:
-                    _reset_request_tenant(tok)
             except Exception:
                 log.exception("job %s failed unexpectedly", job.get("id"))
 
@@ -326,7 +323,8 @@ class Worker:
             end_user_id=payload.get("end_user_id"),
             fence=job.get("fence_token"),
             identity_id=payload.get("identity_id"),
-            service_id=payload.get("deployment_id"))
+            service_id=payload.get("deployment_id"),
+            tenant_id=job.get("tenant_id"))
         url = (config.DATA_API_URL_MICROVM
                if payload.get("runtime_kind") == "cube" else config.DATA_API_URL)
         return {"data_token": token, "data_prefix": prefix, "data_url": url}
@@ -420,7 +418,7 @@ class Worker:
                 except Exception:
                     log.exception("heartbeat failed for %s", job_id)
 
-        beat = threading.Thread(target=heartbeat, daemon=True)
+        beat = threading.Thread(target=contextvars.copy_context().run, args=(heartbeat,), daemon=True)
         beat.start()
         ref = None
         pool_hit = False
@@ -539,7 +537,7 @@ class Worker:
                                 log.exception("cancel signal failed for %s", job_id)
                             return
 
-                threading.Thread(target=watch_cancel, daemon=True).start()
+                threading.Thread(target=contextvars.copy_context().run, args=(watch_cancel,), daemon=True).start()
             timeout = (config.BROWSER_TOOL_TIMEOUT_SECONDS
                        if payload.get("tool_kind") == "browser"
                        else config.CODE_TOOL_TIMEOUT_SECONDS
@@ -1121,7 +1119,7 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
             if not job_id:
                 continue
             try:
-                job = ledger.get(job_id)
+                job = ledger.get(job_id, across_tenants=True)
             except Exception:
                 log.exception("orphan scan db lookup failed for %s; skipping", job_id)
                 continue
@@ -1134,7 +1132,7 @@ def sweep_orphans(ledger, min_age=600, adapter_factory=None):
                     continue  # release loop owns it
                 if job["release_state"] == "TRANSFERRED":
                     try:
-                        if ledger.runtime_has_active_owner(kind, ref):
+                        if ledger.runtime_has_active_owner(kind, ref, across_tenants=True):
                             continue
                     except Exception:
                         log.exception("could not resolve transferred runtime ownership")
@@ -1295,14 +1293,16 @@ def reconcile_loop(ledger, adapter_factory=None):
     last_sweep = 0
     while True:
         try:
-            ledger.expire_leases()
-            for job in ledger.list_recovering():
-                try:
-                    reconcile_recovering(ledger, job, adapter_factory)
-                except LedgerError:
-                    log.exception("recovery failed for %s", job.get("id"))
-            for row in ledger.list_unreleased():
-                release_unreleased(ledger, row, adapter_factory)
+            for tenant_id in ledger.maintenance_tenants():
+                with tenant_context(tenant_id):
+                    ledger.expire_leases()
+                    for job in ledger.list_recovering():
+                        try:
+                            reconcile_recovering(ledger, job, adapter_factory)
+                        except LedgerError:
+                            log.exception("recovery failed for %s", job.get("id"))
+                    for row in ledger.list_unreleased():
+                        release_unreleased(ledger, row, adapter_factory)
             if time.time() - last_sweep > 60:
                 sweep_orphans(ledger, adapter_factory=adapter_factory)
                 last_sweep = time.time()

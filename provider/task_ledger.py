@@ -356,7 +356,7 @@ class Ledger:
 
     def _event(self, con, job_id, event, detail=None):
         con.run(
-            "INSERT INTO ledger_events(job_id,event,detail) VALUES(:j,:e,(:d)::jsonb)",
+            "INSERT INTO ledger_events(job_id,event,detail,tenant_id) SELECT id,:e,(:d)::jsonb,tenant_id FROM ledger_jobs WHERE id=:j",
             j=job_id, e=event, d=json.dumps(detail or {}),
         )
 
@@ -385,8 +385,8 @@ class Ledger:
         request_hash = request_hash or _hash(payload_json)
         with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
             rows = con.run(
-                """INSERT INTO ledger_jobs(id,tenant,kind,payload,request_hash,state,idempotency_key)
-                   VALUES(:id,:t,:kind,(:payload)::jsonb,:hash,'QUEUED',:idem)
+                """INSERT INTO ledger_jobs(id,tenant,kind,payload,request_hash,state,idempotency_key,tenant_id)
+                   VALUES(:id,:t,:kind,(:payload)::jsonb,:hash,'QUEUED',:idem,current_setting('app.tenant_id'))
                    ON CONFLICT (tenant,kind,idempotency_key)
                      WHERE idempotency_key IS NOT NULL
                    DO NOTHING
@@ -412,7 +412,7 @@ class Ledger:
             return job_id
 
     def claim(self, worker, lease_seconds=60, *, job_id=None, connection=None,
-              kinds=None, exclude_kinds=None):
+              kinds=None, exclude_kinds=None, across_tenants=False):
         """Atomically claim one QUEUED job; increments the fence token.
 
         ``kinds``/``exclude_kinds`` let a dedicated tool consumer reserve
@@ -435,7 +435,7 @@ class Ledger:
                 params[key] = kind
             filters.append('AND kind NOT IN (' + ','.join(placeholders) + ')')
         kind_filter = ' '.join(filters)
-        with (contextlib.nullcontext(connection) if connection is not None else self._tx()) as con:
+        with (contextlib.nullcontext(connection) if connection is not None else self._tx(privileged=across_tenants)) as con:
             rows = con.run(
                 """WITH candidate AS (
                      SELECT id FROM ledger_jobs
@@ -456,7 +456,7 @@ class Ledger:
                           updated_at=now()
                      FROM candidate c
                     WHERE j.id=c.id
-                RETURNING j.id,j.kind,j.state,j.owner,j.fence_token,j.attempts,j.payload,j.tenant""",
+                RETURNING j.id,j.kind,j.state,j.owner,j.fence_token,j.attempts,j.payload,j.tenant,j.tenant_id""",
                 **params,
             )
             if not rows:
@@ -466,7 +466,7 @@ class Ledger:
             return {
                 "id": row[0], "kind": row[1], "state": row[2],
                 "owner": row[3], "fence_token": row[4],
-                "attempts": row[5], "payload": row[6], "tenant": row[7],
+                "attempts": row[5], "payload": row[6], "tenant": row[7], "tenant_id": row[8],
             }
 
     # ------------------------------------------------------------------ worker
@@ -632,8 +632,8 @@ class Ledger:
                 )
             obs = con.run(
                 """INSERT INTO ledger_observations
-                       (job_id,recovery_epoch,runtime_ref,alive,note)
-                   VALUES(:j,:e,:r,:a,:n) RETURNING id""",
+                       (job_id,recovery_epoch,runtime_ref,alive,note,tenant_id)
+                   VALUES(:j,:e,:r,:a,:n,current_setting('app.tenant_id')) RETURNING id""",
                 j=job_id, e=recovery_epoch, r=runtime_ref, a=bool(alive), n=note,
             )
             self._event(con, job_id, "runtime_observed",
@@ -666,8 +666,8 @@ class Ledger:
                 )
             obs = con.run(
                 """INSERT INTO ledger_observations
-                       (job_id,recovery_epoch,runtime_ref,alive,note)
-                   VALUES(:j,:e,:r,NULL,:n) RETURNING id""",
+                       (job_id,recovery_epoch,runtime_ref,alive,note,tenant_id)
+                   VALUES(:j,:e,:r,NULL,:n,current_setting('app.tenant_id')) RETURNING id""",
                 j=job_id, e=recovery_epoch, r=runtime_ref, n=note,
             )
             self._event(con, job_id, "runtime_unknown",
@@ -834,8 +834,8 @@ class Ledger:
             self._event(con, job_id, "release_failed", {"error": str(error)})
             return True
 
-    def runtime_has_active_owner(self, kind, ref):
-        with self._tx() as con:
+    def runtime_has_active_owner(self, kind, ref, *, across_tenants=False):
+        with self._tx(privileged=across_tenants) as con:
             return bool(con.run(
                 """SELECT id FROM ledger_jobs WHERE runtime_kind=:k AND runtime_ref=:r
                     AND (state IN ('CLAIMED','RUNNING','RECOVERING')
@@ -871,8 +871,8 @@ class Ledger:
             if not rows:
                 con.run(
                     """INSERT INTO ledger_effects
-                           (job_id,effect_key,request_hash,state,fence_token,owner)
-                       VALUES(:j,:k,:h,'PENDING',:f,:w)""",
+                           (job_id,effect_key,request_hash,state,fence_token,owner,tenant_id)
+                       VALUES(:j,:k,:h,'PENDING',:f,:w,current_setting('app.tenant_id'))""",
                     j=job_id, k=effect_key, h=request_hash, f=fence, w=worker,
                 )
                 self._event(con, job_id, "effect_intent",
@@ -1083,8 +1083,8 @@ class Ledger:
             return rows[0][0]
 
     # -------------------------------------------------------------------- read
-    def get(self, job_id):
-        with self._tx() as con:
+    def get(self, job_id, *, across_tenants=False):
+        with self._tx(privileged=across_tenants) as con:
             rows = con.run(
                 """SELECT id,tenant,kind,state,owner,fence_token,recovery_epoch,
                           attempts,runtime_kind,runtime_ref,runtime_state,
@@ -1120,6 +1120,14 @@ class Ledger:
                     "runtime_state", "release_state", "attempts", "payload",
                     "last_error", "created_at"]
             return [dict(zip(keys, r)) for r in rows]
+
+    def maintenance_tenants(self):
+        """Return tenants whose active jobs or releases require maintenance."""
+        with self._tx(privileged=True) as con:
+            return [row[0] for row in con.run(
+                """SELECT DISTINCT tenant_id FROM ledger_jobs
+                    WHERE state IN ('CLAIMED','RUNNING','RECOVERING')
+                       OR release_state IN ('PENDING','FAILED')""")]
 
     def list_recovering(self):
         with self._tx() as con:

@@ -2,8 +2,6 @@
 import json
 import time
 
-from provider.task_ledger import _effective_tenant
-
 from . import config
 from .capabilities import normalize_loop
 from .lifecycle import LifecycleError as ProductError
@@ -99,7 +97,6 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
             digest = runtime_cfg.get("image_digest") or version.get("image_digest")
             if digest:
                 payload["image_digest"] = digest
-    payload["rls_tenant_id"] = _effective_tenant()
     job_id = ledger.enqueue("agent_turn", payload,
                             idempotency_key=turn_id, tenant=owner)
     product.attach_turn_job(turn_id, job_id)

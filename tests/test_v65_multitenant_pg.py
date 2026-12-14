@@ -50,19 +50,33 @@ class V65MultitenantPGTests(unittest.TestCase):
         self.store.add_tenant_member(self.tenant_a["id"], self.u_a, "admin")
         self.store.add_tenant_member(self.tenant_b["id"], self.u_b, "admin")
 
-    def tearDown(self):
-        with self.db._tx(privileged=True) as con:
-            for table in ("usage_events", "agent_sessions", "tenant_members",
-                          "tenant_quotas", "tenants", "platform_users"):
-                try:
-                    con.run("DELETE FROM " + table)
-                except Exception:
-                    pass
-
     def _make_user(self):
         name = "v65-" + uuid.uuid4().hex[:10]
         uid = self.store.create_user(name, token_hash(name), "user")
         return uid
+
+    def test_worker_claim_preserves_job_tenant_and_fence(self):
+        a, b = self.tenant_a["id"], self.tenant_b["id"]
+        with L.tenant_context(a):
+            job_id = self.db.enqueue("tenant_test", tenant=self.u_a)
+        with L.tenant_context(b):
+            self.assertIsNone(self.db.get(job_id))
+            self.assertIsNone(self.db.claim("wrong-tenant", job_id=job_id))
+        job = self.db.claim("tenant-worker", job_id=job_id, across_tenants=True)
+        self.assertEqual(job["tenant_id"], a)
+        self.assertEqual(job["tenant"], self.u_a)
+        with L.tenant_context(a):
+            fence = job["fence_token"]
+            self.db.start(job_id, "tenant-worker", fence)
+            self.db.heartbeat(job_id, "tenant-worker", fence)
+            self.db.complete(job_id, "tenant-worker", fence)
+            self.assertEqual(self.db.get(job_id)["state"], "SUCCEEDED")
+            with self.db._tx() as con:
+                self.assertEqual(con.run(
+                    "SELECT DISTINCT tenant_id FROM ledger_events WHERE job_id=:j",
+                    j=job_id), [[a]])
+        with L.tenant_context(b):
+            self.assertIsNone(self.db.get(job_id))
 
     def test_cross_tenant_membership_isolated(self):
         """Tenant A's member list must not include Tenant B's members."""

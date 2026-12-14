@@ -12,7 +12,7 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from provider.task_ledger import IdempotencyConflict, Ledger, reset_request_tenant, set_request_tenant as _set_request_tenant
+from provider.task_ledger import IdempotencyConflict, Ledger, reset_request_tenant, set_request_tenant as _set_request_tenant, tenant_context
 
 from . import agent_templates, config, knowledge_parse, openapi, principal as principal_model, tenancy, metrics, startup
 from .capabilities import CapabilityError, CapabilityStore, normalize_loop, budget_memory_facts
@@ -416,11 +416,15 @@ class Handler(BaseHTTPRequestHandler):
             return {"kind": "user", "user": wrapped, "tenant": user["id"],
                     "tenant_id": wrapped.tenant_id}
         payload = workload_token.verify(config.WORKLOAD_KEY, token)
-        if payload and workload_token.active(self.ledger.get, payload):
-            if payload.get("sid") and not self.product.identity_active(payload["sid"]):
-                return None
+        if payload:
+            tenant_id = payload.get("tenant_id") or config.TENANT_ID
+            with tenant_context(tenant_id):
+                if not workload_token.active(self.ledger.get, payload):
+                    return None
+                if payload.get("sid") and not self.product.identity_active(payload["sid"]):
+                    return None
             return {"kind": "workload", "tenant": payload["t"],
-                    "tenant_id": config.TENANT_ID,
+                    "tenant_id": tenant_id,
                     "agent": payload["a"], "prefixes": payload["p"],
                     "resources": payload["r"], "payload": payload}
         return None
