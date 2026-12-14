@@ -227,14 +227,16 @@ class PlatformStore:
     def user_by_token(self, token):
         if not token:
             return None
-        with self.ledger._tx() as con:
+        # The token establishes the tenant before a request has an RLS context.
+        with self.ledger._tx(privileged=True) as con:
             rows = con.run(
-                "SELECT id,username,role FROM platform_users WHERE token_hash=:h",
+                "SELECT id,username,role,tenant_id FROM platform_users WHERE token_hash=:h",
                 h=token_hash(token),
             )
             if not rows:
                 return None
-            return {"id": rows[0][0], "username": rows[0][1], "role": rows[0][2]}
+            return {"id": rows[0][0], "username": rows[0][1], "role": rows[0][2],
+                    "tenant_id": rows[0][3]}
 
     # ----------------------------------------------------------------- agents
     def create_agent(self, user_id, name, runtime_kind, spec):

@@ -12,7 +12,7 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from provider.task_ledger import IdempotencyConflict, Ledger, set_request_tenant as _set_request_tenant
+from provider.task_ledger import IdempotencyConflict, Ledger, reset_request_tenant, set_request_tenant as _set_request_tenant
 
 from . import agent_templates, config, knowledge_parse, openapi, principal as principal_model, tenancy, metrics, startup
 from .capabilities import CapabilityError, CapabilityStore, normalize_loop, budget_memory_facts
@@ -324,12 +324,18 @@ class Handler(BaseHTTPRequestHandler):
             # Bind the RLS tenant for this request/thread.  _tx() reads this
             # context for app.tenant_id, so user data stays tenant-scoped even
             # under keep-alive and threaded concurrency.
-            try:
-                principal = self._principal()
-                if principal and principal.get("tenant_id"):
-                    self._tenant_ctx_token = _set_request_tenant(principal["tenant_id"])
-            except Exception:
-                pass
+            principal = self._principal()
+            if principal and principal.get("tenant_id"):
+                self._tenant_ctx_token = _set_request_tenant(principal["tenant_id"])
+        return ok
+
+    def handle_one_request(self):
+        self._tenant_ctx_token = None
+        try:
+            super().handle_one_request()
+        finally:
+            if self._tenant_ctx_token is not None:
+                reset_request_tenant(self._tenant_ctx_token)
 
     # ------------------------------------------------------------- plumbing
     def _fail_turn_after_approval(self, turn, job, decision):
