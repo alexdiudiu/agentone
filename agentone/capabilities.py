@@ -543,6 +543,26 @@ class CapabilityStore:
             from . import tenancy
             tenancy.ensure_columns(con, tenancy.CAPABILITY_TABLES)
             tenancy.enable_rls(con)
+            # The platform catalog is shared for reads. Tenant policies still
+            # govern every write and all tenant-owned tools and versions.
+            con.run("""DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_policies WHERE schemaname='public'
+                    AND tablename='tools' AND policyname='builtin_tool_read'
+                ) THEN
+                    CREATE POLICY builtin_tool_read ON tools FOR SELECT
+                        USING (scope='builtin' AND owner_id IS NULL);
+                    CREATE POLICY builtin_tool_read ON tool_versions FOR SELECT
+                        USING (EXISTS (
+                            SELECT 1 FROM tools t
+                            WHERE t.id=tool_versions.tool_id
+                              AND t.tenant_id=tool_versions.tenant_id
+                              AND t.scope='builtin' AND t.owner_id IS NULL
+                        ));
+                END IF;
+            END $$;""")
+            sandbox_templates.enable_catalog_reads(con)
             tenancy.ensure_app_role(con)
             # Legacy text documents join a per-owner default knowledge base.
             con.run("""

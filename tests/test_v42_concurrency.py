@@ -51,8 +51,10 @@ class V42ConcurrencyTests(unittest.TestCase):
         cls.db.init_schema(reset=True)
         from agentone.store import PlatformStore
         from agentone.product import ProductStore
+        from agentone.policy import PolicyStore
         PlatformStore(cls.db).init()
         ProductStore(cls.db).init()
+        PolicyStore(cls.db).init()
         capabilities.CapabilityStore(cls.db).init()
 
     def setUp(self):
@@ -247,6 +249,24 @@ class V42ConcurrencyTests(unittest.TestCase):
             product.resume_turn("u2", "t1")
         with self.assertRaises(ProductError):
             product.resume_turn("u1", resumed["id"])
+
+    def test_resume_refuses_exhausted_loop_budget(self):
+        from agentone import loop_budget
+        from agentone.product import ProductError
+
+        job_id, fence = self._running_job()
+        product = ProductStore(self.db)
+        product.save_turn_checkpoint(job_id, {"messages": [], "round": 1}, 1, True)
+        with self.db._tx() as con:
+            loop_budget.start(con, job_id, {}, {})
+            con.run("UPDATE loop_budgets SET exhausted='model' WHERE job_id=:j",
+                    j=job_id)
+        self.db.fail(job_id, "w1", fence, "Loop model budget exhausted")
+        product.finish_turn("t1", "FAILED", error="Loop model budget exhausted")
+
+        with self.assertRaisesRegex(ProductError, "budget exhausted"):
+            product.resume_turn("u1", "t1")
+        self.assertEqual(len(product.list_turns("u1", "s1")), 1)
 
     def test_auto_resume_safe_turn_once_when_enabled(self):
         from agentone import auto_resume
@@ -530,6 +550,46 @@ class V42ConcurrencyTests(unittest.TestCase):
                              ["CLAIMED", job_id])
         self.assertNotIn("data_token", adapter.create_pool.call_args.args[2])
 
+    def test_claimed_cube_guest_is_retired_after_task_release(self):
+        from agentone import warm_pool
+        manager, reserved, adapter = self._ready_pool()
+        job_id, fence = self._running_job()
+        self.assertEqual(warm_pool.claim(self.db, job_id, "w1", fence), "warm-ref")
+        self.assertTrue(self.db.runtime_pool_claim(job_id, "warm-ref"))
+        self.assertFalse(self.db.runtime_pool_claim(job_id, "other-ref"))
+        manager._sync()
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0],
+                             "CLAIMED")
+        self.assertTrue(self.db.complete(job_id, "w1", fence, {"ok": True}))
+        self.assertTrue(self.db.release_succeeded(job_id, runtime_ref="warm-ref"))
+        self.assertFalse(self.db.runtime_pool_claim(job_id, "warm-ref"))
+        manager._sync()
+        with self.db._tx() as con:
+            self.assertEqual(con.run("SELECT state FROM runtime_pool_entries")[0][0],
+                             "RETIRED")
+
+    def test_cube_pool_claim_works_for_non_default_tenant(self):
+        from agentone import warm_pool
+        from provider.task_ledger import tenant_context
+        manager, reserved, adapter = self._ready_pool()
+        try:
+            with tenant_context("tenant-other"):
+                job_id = self.db.enqueue(
+                    "agent_turn", {"kind": "agent_turn"}, tenant="u-other")
+                claimed = self.db.claim("w9", lease_seconds=60)
+                self.db.start(job_id, "w9", claimed["fence_token"])
+                self.assertEqual(warm_pool.claim(
+                    self.db, job_id, "w9", claimed["fence_token"]), "warm-ref")
+            self.assertTrue(self.db.runtime_pool_claim(job_id, "warm-ref"))
+            looked_up = self.db.get_privileged(job_id)
+            self.assertEqual(looked_up["tenant_id"], "tenant-other")
+        finally:
+            with self.db._tx(privileged=True) as con:
+                con.run("DELETE FROM runtime_pool_entries")
+                con.run("DELETE FROM ledger_effects WHERE job_id=:j", j=job_id)
+                con.run("DELETE FROM ledger_jobs WHERE id=:j", j=job_id)
+
     def test_stale_claim_fence_leaves_the_guest_ready(self):
         from agentone import warm_pool
         _, reserved, _ = self._ready_pool()
@@ -704,10 +764,20 @@ class V42ConcurrencyTests(unittest.TestCase):
         product = ProductStore(self.db)
         turn = product.get_turn("t1")
         key = "u1/s1/staged/report.md"
+        from provider.task_ledger import StaleFence
+        with self.assertRaises(StaleFence):
+            product.complete_turn(turn, [("report.md", b"stale", key)], "stale",
+                                  {}, None, expected_fence=fence - 1)
+        with self.assertRaises(StaleFence):
+            product.finish_turn("t1", "FAILED", error="stale",
+                                expected_fence=fence - 1)
+        self.assertEqual(product.list_files("u1", "s1"), [])
         self.assertTrue(product.complete_turn(
-            turn, [("report.md", b"done", key)], "done", {"answer": 42}, None))
+            turn, [("report.md", b"done", key)], "done", {"answer": 42}, None,
+            expected_fence=fence))
         self.assertFalse(product.complete_turn(
-            turn, [("other.md", b"duplicate", "loser")], "dup", {}, None))
+            turn, [("other.md", b"duplicate", "loser")], "dup", {}, None,
+            expected_fence=fence))
         self.assertTrue(_close_adopted_atomic(
             self.db, product, None, job_id, None, "w1", fence,
             "t1", error="adopted execution timed out"))

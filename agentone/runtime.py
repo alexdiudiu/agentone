@@ -17,6 +17,10 @@ from . import config
 
 log = logging.getLogger("agentone.runtime")
 
+RECOVERY_CREDENTIAL_VOLUME = "recovery-credential"
+RECOVERY_CREDENTIAL_PATH = "/var/run/agentone-recovery"
+CUBE_RECOVERY_DIR = "/tmp/agentone-recovery"
+
 
 def _truncate(text, limit=None):
     text = text or ""
@@ -90,6 +94,14 @@ def _data_env(spec):
     }
 
 
+def _cube_data_env(spec):
+    """Cube guest environment; agent turns get the control-plane delivery dir."""
+    env = _data_env(spec)
+    if env.get("AGENTONE_DATA_TOKEN") and spec.get("kind") == "agent_turn":
+        env["AGENTONE_RECOVERY_DIR"] = CUBE_RECOVERY_DIR
+    return env
+
+
 def vm_user_data(name, command, vpc=None, data=None):
     """cloud-init that configures the optional VPC NIC, exports the egress
     proxy, runs the command, and writes its exit code + output to the data
@@ -123,7 +135,7 @@ def vm_user_data(name, command, vpc=None, data=None):
 class ContainerRuntime:
     kind = "container"
 
-    def __init__(self, namespace=None, image=None):
+    def __init__(self, namespace=None, image=None, ledger=None):
         from kubernetes import client, config as k8s_config
 
         k8s_config.load_incluster_config()
@@ -131,6 +143,7 @@ class ContainerRuntime:
         self._core = client.CoreV1Api()
         self.namespace = namespace or config.RUNTIME_NAMESPACE
         self.image = image or config.CONTAINER_IMAGE
+        self._ledger = ledger
 
     def _labels(self, job_id, tenant, fence=None):
         labels = {
@@ -159,6 +172,10 @@ class ContainerRuntime:
         is_sandbox_tool = is_code_tool or is_browser_tool
         volumes = None
         mounts = None
+        recovery_credential = bool(
+            spec.get("data_token") and spec.get("kind") == "agent_turn"
+            and spec.get("fence") is not None)
+        pod_name = "agentone-task-" + job_id.replace("-", "")[:16]
         if is_sandbox_tool:
             volumes = [self._client.V1Volume(
                 name="tmp", empty_dir=self._client.V1EmptyDirVolumeSource())]
@@ -167,9 +184,18 @@ class ContainerRuntime:
             volumes.append(self._client.V1Volume(
                 name="shm", empty_dir=self._client.V1EmptyDirVolumeSource()))
             mounts.append(self._client.V1VolumeMount(name="shm", mount_path="/dev/shm"))
+        if recovery_credential:
+            volumes = [*(volumes or []), self._client.V1Volume(
+                name=RECOVERY_CREDENTIAL_VOLUME,
+                secret=self._client.V1SecretVolumeSource(
+                    secret_name=pod_name + "-recovery", optional=True,
+                    default_mode=0o400))]
+            mounts = [*(mounts or []), self._client.V1VolumeMount(
+                name=RECOVERY_CREDENTIAL_VOLUME, mount_path=RECOVERY_CREDENTIAL_PATH,
+                read_only=True)]
         body = V1Pod(
             metadata=self._client.V1ObjectMeta(
-                name="agentone-task-" + job_id.replace("-", "")[:16],
+                name=pod_name,
                 labels=labels,
                 annotations=annotations or None,
             ),
@@ -219,6 +245,8 @@ class ContainerRuntime:
                         env=[
                             self._client.V1EnvVar(name=k, value=v)
                             for k, v in {**_proxy_env(), **_data_env(spec),
+                                         **({"AGENTONE_RECOVERY_TOKEN_FILE": RECOVERY_CREDENTIAL_PATH + "/token"}
+                                            if recovery_credential else {}),
                                          **((spec.get("browser_env") or {})
                                             if is_browser_tool else {})}.items()
                         ],
@@ -267,6 +295,52 @@ class ContainerRuntime:
             raise RuntimeError("pod name collision with another job")
         return body.metadata.name
 
+    def publish_recovery_credential(self, ref, job, token):
+        """Deliver only through the existing runtime's private Secret mount."""
+        pod = self._pod(ref)
+        if not pod or pod.metadata.deletion_timestamp:
+            return False
+        labels = pod.metadata.labels or {}
+        if (labels.get("agentone.io/job") != job["id"]
+                or labels.get("agentone.io/tenant") != job["tenant"]):
+            raise RuntimeError("recovery credential target does not match the job")
+        name = ref + "-recovery"
+        if not any(v.name == RECOVERY_CREDENTIAL_VOLUME and v.secret
+                   and v.secret.secret_name == name for v in pod.spec.volumes or []):
+            return False
+        uid = pod.metadata.uid
+        fence = int(job["fence_token"])
+        owner = {"apiVersion": "v1", "kind": "Pod", "name": ref, "uid": uid}
+        body = {"metadata": {"name": name, "ownerReferences": [owner],
+                             "annotations": {"agentone.io/fence": str(fence)}},
+                "stringData": {"token": token}}
+        for _ in range(3):
+            try:
+                current = self._core.read_namespaced_secret(name, self.namespace)
+            except Exception as exc:
+                if getattr(exc, "status", None) != 404:
+                    raise
+                body["metadata"].pop("resourceVersion", None)
+                try:
+                    self._core.create_namespaced_secret(self.namespace, body)
+                    return True
+                except Exception as race:
+                    if getattr(race, "status", None) != 409:
+                        raise
+                continue
+            if not any(r.kind == "Pod" and r.uid == uid for r in current.metadata.owner_references or []):
+                raise RuntimeError("recovery credential Secret belongs to another Pod")
+            if int((current.metadata.annotations or {}).get("agentone.io/fence", -1)) >= fence:
+                return True
+            body["metadata"]["resourceVersion"] = current.metadata.resource_version
+            try:
+                self._core.patch_namespaced_secret(name, self.namespace, body)
+                return True
+            except Exception as race:
+                if getattr(race, "status", None) != 409:
+                    raise
+        raise RuntimeError("recovery credential update conflicted")
+
     def _pod(self, ref):
         try:
             return self._core.read_namespaced_pod(ref, self.namespace)
@@ -275,8 +349,26 @@ class ContainerRuntime:
                 return None
             raise
 
+    def _pool_state(self, ref):
+        """Pool Pod evidence from its runner heartbeat (no cluster RBAC)."""
+        ledger = getattr(self, "_ledger", None)
+        if ledger is None or not ref:
+            return None
+        try:
+            from . import container_pool
+            return container_pool.ContainerPool(ledger).pod_state(ref)
+        except Exception:
+            return None
+
     def inspect(self, ref):
         """missing | alive | completed | unknown (with exit_code/stdout)."""
+        pool = self._pool_state(ref)
+        if pool is not None:
+            # Reusable pool Pods live outside the runtime namespace.  A fresh
+            # runner heartbeat proves the assigned guest is still executing.
+            if pool.get("state") == "CLAIMED" and pool.get("fresh"):
+                return {"status": "alive"}
+            return {"status": "completed"}
         try:
             pod = self._pod(ref)
         except Exception:
@@ -339,6 +431,10 @@ class ContainerRuntime:
         raise RuntimeError("container runtime does not support resume")
 
     def delete(self, ref):
+        if self._pool_state(ref) is not None:
+            # Reusable pool Pods are owned by their Deployment; releasing a
+            # task returns the ledger obligation without destroying capacity.
+            return True
         try:
             self._core.delete_namespaced_pod(
                 ref, self.namespace,
@@ -403,12 +499,12 @@ class CubeRuntime:
         # same worker, so keeping them on the adapter is sufficient.
         self._data_envs = {}
 
-    def template_fingerprint(self):
+    def template_fingerprint(self, template=None):
         import hashlib
         import json
         from cubesandbox import Template
 
-        info = Template.get(config.CUBE_TEMPLATE_ID, config=self._cfg)
+        info = Template.get(template or config.CUBE_TEMPLATE_ID, config=self._cfg)
         if info.status not in ("READY", "PARTIALLY_READY"):
             raise RuntimeError("pool template is not ready")
         profile = {key: getattr(info, key, None) for key in (
@@ -427,25 +523,41 @@ class CubeRuntime:
         return self._create(job_id, tenant, spec, "agentone.pool_job")
 
     def _create(self, job_id, tenant, spec, identity_key):
-        network = {
-            "allow_internet_access": True,
-            "allow_out": list(config.CUBE_EGRESS_ALLOW),
-            "deny_out": ["0.0.0.0/0"],
-        }
+        raw_network = spec.get("network")
+        if isinstance(raw_network, dict) and raw_network:
+            network = {
+                "allow_internet_access": bool(
+                    raw_network.get("allow_internet_access", True)),
+                "allow_out": list(
+                    raw_network.get("allow_out") or config.CUBE_EGRESS_ALLOW),
+                "deny_out": list(
+                    raw_network.get("deny_out") or ["0.0.0.0/0"]),
+            }
+        else:
+            network = {
+                "allow_internet_access": True,
+                "allow_out": list(config.CUBE_EGRESS_ALLOW),
+                "deny_out": ["0.0.0.0/0"],
+            }
+        metadata = {identity_key: job_id, "agentone.tenant": tenant,
+                    "agentone.fence": str(spec.get("fence") or "")}
+        if spec.get("pool_key"):
+            metadata["agentone.pool_key"] = str(spec["pool_key"])
+        if spec.get("template"):
+            metadata["agentone.template"] = str(spec["template"])
         sandbox = self._Sandbox.create(
             template=spec.get("template") or config.CUBE_TEMPLATE_ID,
             config=self._cfg,
             timeout=config.TASK_TIMEOUT_SECONDS + 300,
             network=network,
-            metadata={identity_key: job_id, "agentone.tenant": tenant,
-                      "agentone.fence": str(spec.get("fence") or "")},
+            metadata=metadata,
         )
-        self._data_envs[sandbox.sandbox_id] = _data_env(spec)
+        self._data_envs[sandbox.sandbox_id] = _cube_data_env(spec)
         return sandbox.sandbox_id
 
     def bind(self, ref, spec):
         """Inject task credentials only after a pool guest is transferred."""
-        self._data_envs[ref] = _data_env(spec)
+        self._data_envs[ref] = _cube_data_env(spec)
 
     def _connect(self, ref):
         from cubesandbox import SandboxNotFoundError
@@ -475,6 +587,71 @@ class CubeRuntime:
             "stdout": _truncate(getattr(result, "stdout", "")),
             "stderr": _truncate(getattr(result, "stderr", "")),
         }
+
+    def publish_recovery_credential(self, ref, job, token):
+        """Deliver a replacement credential through Cube's control plane.
+
+        The sandbox is looked up read-only (never resumed), its metadata must
+        match the ledger-confirmed job/tenant (or a ledger-verified pool
+        transfer), and credentials are written as per-fence files so a stale
+        delivery can never replace a newer one.
+        """
+        import json
+        import re
+
+        from cubesandbox import SandboxNotFoundError
+
+        fence = int(job["fence_token"])
+        if not job.get("id") or not job.get("tenant"):
+            raise RuntimeError("recovery credential requires job identity")
+        if job.get("runtime_ref") is not None and job.get("runtime_ref") != ref:
+            raise RuntimeError("recovery credential target does not match the job")
+        sandbox = self._Sandbox({"sandboxID": ref}, config=self._cfg)
+        try:
+            info = sandbox.get_info()
+        except SandboxNotFoundError:
+            return False
+        state = str(getattr(info, "state", "") or "").lower()
+        if "running" not in state:
+            return False
+        meta = getattr(info, "metadata", None) or {}
+        meta_tenant = meta.get("agentone.tenant")
+        normal = (meta.get("agentone.job") == job["id"]
+                  and meta_tenant == job["tenant"])
+        pooled = (bool(meta.get("agentone.pool_job"))
+                  and job.get("pool_transfer") == "cube"
+                  and meta_tenant == "platform:warm-pool")
+        if not (normal or pooled):
+            raise RuntimeError("recovery credential target does not match the job")
+        if getattr(info, "sandbox_id", None) and info.sandbox_id != ref:
+            raise RuntimeError("recovery credential target does not match the job")
+        # Monotonic fence: a stale delivery must not overwrite a newer one.
+        try:
+            entries = sandbox.files.list(CUBE_RECOVERY_DIR, user="root") or []
+        except Exception:
+            entries = []
+        max_fence = None
+        for entry in entries:
+            if isinstance(entry, dict):
+                name = entry.get("name") or entry.get("path") or ""
+            else:
+                name = str(entry)
+            found = re.search(r"fence-(\d+)\.json$", str(name))
+            if found:
+                value = int(found.group(1))
+                max_fence = value if max_fence is None else max(max_fence, value)
+        if max_fence is not None and max_fence > fence:
+            return True
+        path = "%s/fence-%d.json" % (CUBE_RECOVERY_DIR, fence)
+        body = json.dumps({"fence": fence, "job_id": job["id"], "token": token})
+        try:
+            sandbox.files.write(path, body, user="root")
+        except Exception:
+            sandbox.commands.run(
+                "mkdir -p %s && chmod 700 %s" % (CUBE_RECOVERY_DIR, CUBE_RECOVERY_DIR),
+                timeout=15)
+            sandbox.files.write(path, body, user="root")
+        return True
 
     def inspect(self, ref):
         """Cube cannot distinguish "exited" from "state unreadable": both are
@@ -548,6 +725,21 @@ class CubeRuntime:
                 return item.get("sandboxID") or item.get("sandbox_id")
         return None
 
+    def find_all_by_job(self, job_id):
+        """All Cube refs carrying this job's metadata (duplicate detection)."""
+        try:
+            items = self._Sandbox.list(config=self._cfg)
+        except Exception:
+            return []
+        out = []
+        for item in items:
+            meta = item.get("metadata") or {}
+            if (meta.get("agentone.job") or meta.get("agentone.pool_job")) == job_id:
+                ref = item.get("sandboxID") or item.get("sandbox_id")
+                if ref:
+                    out.append(ref)
+        return out
+
     def list_managed(self):
         from datetime import datetime, timezone
 
@@ -575,16 +767,16 @@ class CubeRuntime:
         return out
 
 
-def get_runtime(kind, spec=None):
+def get_runtime(kind, spec=None, ledger=None):
     spec = spec or {}
     if kind == "byo_image" or spec.get("kind") == "byo_image_turn":
         from .http_runtime import HttpContainerRuntime
-        return HttpContainerRuntime()
+        return HttpContainerRuntime(ledger=ledger)
     if kind == "cube":
         return CubeRuntime()
     if kind == "vm":
         return VmRuntime()
-    return ContainerRuntime(image=spec.get("image"))
+    return ContainerRuntime(image=spec.get("image"), ledger=ledger)
 
 
 class VmRuntime:
@@ -764,8 +956,16 @@ class VmRuntime:
         )
         self._core.create_namespaced_persistent_volume_claim(self.namespace, pvc)
 
+        env_data = _data_env(spec)
+        if spec.get("kind") == "agent_turn" and env_data.get("AGENTONE_DATA_TOKEN"):
+            from . import runtime_credentials
+
+            proof = runtime_credentials.runtime_proof(
+                spec.get("tenant_id") or tenant, job_id, name)
+            if proof:
+                env_data["AGENTONE_REKEY_PROOF"] = proof
         user_data = vm_user_data(name, spec.get("command") or "", vpc=vpc,
-                                 data=_data_env(spec))
+                                 data=env_data)
         # KubeVirt caps inline userData at 2048 bytes; a VPC netplan plus the
         # egress/data environment exceeds that, so keep it in a Secret.
         ci_secret = name + "-cloudinit"

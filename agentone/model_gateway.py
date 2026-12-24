@@ -103,9 +103,9 @@ def create(ledger, owner, name, provider, base_url, model, api_key, *,
     with ledger._tx() as con:
         con.run(
             """INSERT INTO model_connections(
-                   id,owner_id,name,base_url,model,secret_ref,provider,
+                   tenant_id,id,owner_id,name,base_url,model,secret_ref,provider,
                    secret_ciphertext,state,model_kind,embedding_dimensions)
-               VALUES(:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE',:k,:d)""",
+               VALUES(current_setting('app.tenant_id'),:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE',:k,:d)""",
             i=cid, o=owner, n=name, b=base_url, m=model, p=provider,
             c=ciphertext, r='fernet' if ciphertext else 'none', k=model_kind, d=embedding_dimensions)
     return {'id': cid, 'name': name, 'provider': provider,

@@ -11,7 +11,7 @@
   <div class="login-card">
     <div class="row" style="margin-bottom:14px"><div class="logo">A</div><div><b style="font-size:18px">AgentOne</b><div class="small muted">智能体平台控制台</div></div></div>
     <h1>登录控制台</h1>
-    <p class="small muted">使用平台预建的访问令牌登录。当前为单区域、单租户受控版本。</p>
+    <p class="small muted">使用平台预建的访问令牌登录。可见范围由账户所属租户和角色决定。</p>
     <form id="login-form">
       <div class="field"><label for="login-token">访问令牌</label><input id="login-token" class="input" type="password" autocomplete="current-password" required></div>
       <button class="btn primary" style="width:100%;justify-content:center" type="submit">登录</button>
@@ -24,7 +24,7 @@
 <div id="app" class="shell hidden">
   <aside>
     <div class="brand"><div class="logo">A</div><div><b>AgentOne</b><small>智能体平台控制台</small></div></div>
-    <div class="workspace"><strong>默认项目</strong><span>单租户部署</span></div>
+    <div class="workspace"><strong id="tenant-name">-</strong><span id="tenant-state">活动租户</span></div>
     <div class="navgroup">工作台</div>
     <nav>
       <button class="navitem" data-route="overview"><span class="label">概览</span></button>
@@ -56,7 +56,7 @@
       <button class="navitem" data-route="apidocs"><span class="label">API 文档</span></button>
     </nav>
     <div class="navgroup" id="admin-group">管理</div>
-    <nav id="admin-nav"><button class="navitem" data-route="admin"><span class="label">管理控制台</span></button></nav>
+    <nav id="admin-nav"><button class="navitem" data-route="tenant"><span class="label">租户与配额</span></button><button class="navitem" data-route="policy"><span class="label">策略</span></button><button class="navitem" data-route="admin"><span class="label">管理控制台</span></button></nav>
     <div class="sidefoot">
       <div class="small" style="color:var(--muted)">AgentOne 智能体平台 · 控制台</div>
       <div class="user"><div class="avatar" id="user-avatar">A</div><div><b id="who">-</b><span id="role">-</span></div></div>
@@ -65,15 +65,15 @@
   </aside>
   <div class="main">
     <header class="topbar">
-      <div class="crumbs"><span>控制台</span><span>/</span><span>默认项目</span><span>/</span><b id="crumb">概览</b></div>
-      <div class="top-actions"><span class="region">默认区域 · 单区域</span><span class="badge gray">单租户受控版</span><span id="model-badge" class="small muted"></span></div>
+      <div class="crumbs"><span>控制台</span><span>/</span><span id="tenant-crumb">租户</span><span>/</span><b id="crumb">概览</b></div>
+      <div class="top-actions"><span class="region">默认区域 · 单区域</span><select class="select" id="tenant-switch" style="display:none;max-width:200px" aria-label="切换租户"></select><span class="badge gray" id="tenant-badge">-</span><span id="model-badge" class="small muted"></span></div>
     </header>
     <main id="view" class="content"></main>
-    <footer class="mockfoot">AgentOne 智能体平台 · 当前为单区域/单租户受控版本；未启用的公共云能力不进入主导航。</footer>
+    <footer class="mockfoot">AgentOne 智能体平台 · 单区域受控版本；未启用的公共云能力不进入主导航。</footer>
   </div>
 </div>
 <div id="modal-root"></div>
 <div id="toast-root" role="status" aria-live="polite" aria-atomic="true"></div>
-<script type="module" src="/next/app.js?v=20261207-61"></script>
+<script type="module" src="/next/app.js?v=20261214-66b"></script>
 </body>
 </html>

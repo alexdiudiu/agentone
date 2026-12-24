@@ -50,5 +50,13 @@ class TemplateTests(unittest.TestCase):
 
  def test_template_rows_obey_tenant_rls(self):
   with self.db._tx() as c:
+   c.run("SELECT set_config('app.tenant_id','another-tenant',true)")
+   c.run("""INSERT INTO sandbox_templates(id,tenant_id,name)
+            VALUES('isolated-template','another-tenant','tenant fixture')
+            ON CONFLICT (id) DO NOTHING""")
    c.run("SELECT set_config('app.tenant_id','foreign-tenant',true)")
-   with self.assertRaises(LifecycleError):sandbox_templates.version(c,'builtin-code-sandbox-v1')
+   self.assertEqual(c.run("SELECT id FROM sandbox_templates WHERE id='isolated-template'"),[])
+   self.assertEqual(sandbox_templates.version(c,'builtin-code-sandbox-v1',
+                                              for_new=True)['tool_kind'],'code')
+   self.assertEqual(c.run("""UPDATE sandbox_templates SET state='OFFLINE'
+                             WHERE id='builtin-code-sandbox' RETURNING id"""),[])

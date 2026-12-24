@@ -5,6 +5,8 @@ import os
 import pathlib
 import time
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -25,6 +27,29 @@ def load_bootstrap(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "save_checkpoint", lambda *args, **kwargs: None)
     monkeypatch.setattr(module, "api", lambda *args, **kwargs: {})
     return module
+
+
+def test_completion_waits_past_an_intermediate_recovery_credential(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    token_file = tmp_path / "recovery-token"
+    token_file.write_text("fence-2")
+    monkeypatch.setenv("AGENTONE_RECOVERY_TOKEN_FILE", str(token_file))
+    attempted = []
+    result = {"state": "SUCCEEDED", "assistant_message": "result"}
+
+    def request(method, path, body, token, timeout):
+        assert body == result
+        attempted.append(token)
+        if token == "fence-3":
+            return 200, {"ok": True}
+        return 409, {"error": "job fence has changed"}
+
+    monkeypatch.setattr(module, "_request", request)
+    monkeypatch.setattr(module.time, "sleep", lambda _: token_file.write_text("fence-3"))
+    assert module._authenticated_request("POST", "/api/runtime/complete", result, 60) == (
+        200, {"ok": True})
+    assert attempted == ["test", "fence-2", "fence-3"]
+    assert module.TOKEN == "fence-3"
 
 
 def test_supervisor_parallel_fanout_isolated_workspaces(monkeypatch, tmp_path):
@@ -76,3 +101,206 @@ def test_supervisor_parallel_fanout_isolated_workspaces(monkeypatch, tmp_path):
     for ws in workspaces:
         assert (ws / "data.csv").is_file()
     assert not (tmp_path / "shared.txt").exists()
+
+
+def test_completion_waits_for_newer_credential_in_cube_directory(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    (recovery / "fence-2.json").write_text(
+        '{"fence": 2, "job_id": "job-test", "token": "fence-2"}')
+    monkeypatch.setenv("AGENTONE_RECOVERY_DIR", str(recovery))
+    attempted = []
+    result = {"state": "SUCCEEDED", "assistant_message": "result"}
+
+    def request(method, path, body, token, timeout):
+        attempted.append(token)
+        if token == "fence-3":
+            return 200, {"ok": True}
+        return 409, {"error": "job fence has changed"}
+
+    def sleep(_):
+        (recovery / "fence-3.json").write_text(
+            '{"fence": 3, "job_id": "job-test", "token": "fence-3"}')
+
+    monkeypatch.setattr(module, "_request", request)
+    monkeypatch.setattr(module.time, "sleep", sleep)
+    assert module._authenticated_request(
+        "POST", "/api/runtime/complete", result, 60) == (200, {"ok": True})
+    assert attempted == ["test", "fence-2", "fence-3"]
+    assert module.TOKEN == "fence-3"
+
+
+def test_cube_recovery_ignores_other_job_and_higher_fence_wins(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    (recovery / "fence-2.json").write_text(
+        '{"fence": 2, "job_id": "other-job", "token": "wrong-job"}')
+    (recovery / "fence-4.json").write_text(
+        '{"fence": 4, "job_id": "job-test", "token": "fence-4"}')
+    (recovery / "fence-3.json").write_text(
+        '{"fence": 3, "job_id": "job-test", "token": "fence-3"}')
+    monkeypatch.setenv("AGENTONE_RECOVERY_DIR", str(recovery))
+    candidates = module._recovery_candidates()
+    assert [token for _, token in candidates] == ["fence-4", "fence-3"]
+
+
+def test_accepted_request_is_never_resent_and_other_409_does_not_wait(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    token_file = tmp_path / "recovery-token"
+    token_file.write_text("fence-2")
+    monkeypatch.setenv("AGENTONE_RECOVERY_TOKEN_FILE", str(token_file))
+    calls = []
+
+    def ok(method, path, body, token, timeout):
+        calls.append(token)
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(module, "_request", ok)
+    assert module._authenticated_request("POST", "/api/runtime/complete", {}, 60) == (
+        200, {"ok": True})
+    assert calls == ["test"]
+    assert module.TOKEN == "test"
+
+    def terminal(method, path, body, token, timeout):
+        calls.append(token)
+        return 409, {"error": "turn is already terminal"}
+
+    monkeypatch.setattr(module, "_request", terminal)
+    assert module._authenticated_request("POST", "/api/runtime/complete", {}, 60) == (
+        409, {"error": "turn is already terminal"})
+    assert calls == ["test", "test"]
+
+
+def test_vm_rekey_channel_waits_past_intermediate_fence(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    monkeypatch.setenv("AGENTONE_REKEY_PROOF", "proof-value")
+    issued = iter([(2, "vm-2"), (3, "vm-3")])
+    rekey_calls = []
+    attempted = []
+
+    def rekey():
+        rekey_calls.append(True)
+        return next(issued, None)
+
+    def request(method, path, body, token, timeout):
+        attempted.append(token)
+        if token == "vm-3":
+            return 200, {"ok": True}
+        return 409, {"error": "job fence has changed"}
+
+    monkeypatch.setattr(module, "_rekey_token", rekey)
+    monkeypatch.setattr(module, "_request", request)
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    assert module._authenticated_request(
+        "POST", "/api/runtime/complete", {}, 60) == (200, {"ok": True})
+    assert attempted == ["test", "vm-2", "vm-3"]
+    assert len(rekey_calls) >= 2
+    assert module.TOKEN == "vm-3"
+
+
+def test_vm_rekey_channel_not_used_for_non_fence_409(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    monkeypatch.setenv("AGENTONE_REKEY_PROOF", "proof-value")
+    called = []
+
+    def rekey():
+        called.append(True)
+        return (2, "vm-2")
+
+    def request(method, path, body, token, timeout):
+        return 409, {"error": "turn is already terminal"}
+
+    monkeypatch.setattr(module, "_rekey_token", rekey)
+    monkeypatch.setattr(module, "_request", request)
+    assert module._authenticated_request("POST", "/api/runtime/complete", {}, 60) == (
+        409, {"error": "turn is already terminal"})
+    assert called == []
+
+
+def test_cube_control_plane_delivery_is_bound_and_monotonic(monkeypatch):
+    import json
+    import sys
+    import types
+
+    from agentone.runtime import CubeRuntime
+
+    class NotFound(Exception):
+        pass
+
+    class FakeFiles:
+        def __init__(self, entries=None):
+            self.entries = entries or []
+            self.writes = []
+
+        def list(self, path, user=None):
+            return self.entries
+
+        def write(self, path, data, user=None):
+            self.writes.append((path, data, user))
+
+    class FakeCommands:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, command, timeout=None):
+            self.calls.append(command)
+            return types.SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+    class FakeSandbox:
+        infos = {}
+        default_entries = []
+
+        def __init__(self, data, config=None):
+            self.data = data
+            self.sandbox_id = data["sandboxID"]
+            self.files = FakeFiles(list(FakeSandbox.default_entries))
+            self.commands = FakeCommands()
+            FakeSandbox.last = self
+
+        def get_info(self):
+            return self.infos[self.sandbox_id]
+
+    fake = types.SimpleNamespace(SandboxNotFoundError=NotFound, Sandbox=FakeSandbox)
+    monkeypatch.setitem(sys.modules, "cubesandbox", fake)
+    info = types.SimpleNamespace(
+        state="running", sandbox_id="cube-ref",
+        metadata={"agentone.job": "job-1", "agentone.tenant": "tenant-1"})
+    FakeSandbox.infos["cube-ref"] = info
+    rt = object.__new__(CubeRuntime)
+    rt._cfg = None
+    rt._Sandbox = FakeSandbox
+    job = {"id": "job-1", "tenant": "tenant-1", "fence_token": 2,
+           "runtime_ref": "cube-ref"}
+    assert rt.publish_recovery_credential("cube-ref", job, "token-2") is True
+    path, raw, user = FakeSandbox.last.files.writes[0]
+    assert path == "/tmp/agentone-recovery/fence-2.json" and user == "root"
+    assert json.loads(raw) == {"fence": 2, "job_id": "job-1", "token": "token-2"}
+
+    # A target with another job/tenant is rejected without writing.
+    FakeSandbox.last.files.writes.clear()
+    with pytest.raises(RuntimeError):
+        rt.publish_recovery_credential(
+            "cube-ref", dict(job, tenant="other-tenant"), "token-2")
+    assert FakeSandbox.last.files.writes == []
+
+    # Pooled guests are accepted only with the ledger-verified transfer flag.
+    pooled = types.SimpleNamespace(
+        state="running", sandbox_id="cube-ref",
+        metadata={"agentone.pool_job": "pool-1",
+                  "agentone.tenant": "platform:warm-pool"})
+    FakeSandbox.infos["cube-ref"] = pooled
+    with pytest.raises(RuntimeError):
+        rt.publish_recovery_credential("cube-ref", job, "token-2")
+    FakeSandbox.last.files.writes.clear()
+    assert rt.publish_recovery_credential(
+        "cube-ref", dict(job, pool_transfer="cube"), "token-2") is True
+    assert len(FakeSandbox.last.files.writes) == 1
+
+    # A newer file already present makes a stale delivery a no-op.
+    FakeSandbox.default_entries = [{"name": "fence-3.json"}]
+    FakeSandbox.last.files.writes.clear()
+    assert rt.publish_recovery_credential(
+        "cube-ref", dict(job, pool_transfer="cube", fence_token=2), "token-2") is True
+    assert FakeSandbox.last.files.writes == []

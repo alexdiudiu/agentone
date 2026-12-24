@@ -4,6 +4,7 @@ Environment: AGENTONE_DATA_URL, AGENTONE_DATA_TOKEN, AGENTONE_JOB_ID.
 No provider credential is present in the guest.
 """
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -15,6 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 BASE = os.environ['AGENTONE_DATA_URL'].rstrip('/')
@@ -28,6 +30,16 @@ for _key in ('NO_PROXY', 'no_proxy'):
         os.environ[_key] = (_value + ',' + _host).strip(',')
 TOKEN = os.environ['AGENTONE_DATA_TOKEN']
 JOB = os.environ['AGENTONE_JOB_ID']
+RECOVERY_TOKEN_FILE = os.environ.get('AGENTONE_RECOVERY_TOKEN_FILE')
+RECOVERY_DIR = os.environ.get('AGENTONE_RECOVERY_DIR')
+REKEY_PROOF = os.environ.get('AGENTONE_REKEY_PROOF')
+FENCE_ERROR = 'job fence has changed'
+if RECOVERY_DIR:
+    try:
+        os.makedirs(RECOVERY_DIR, mode=0o700, exist_ok=True)
+        os.chmod(RECOVERY_DIR, 0o700)
+    except OSError:
+        pass
 ROOT = pathlib.Path('/tmp/agentone-workspace')
 ROOT.mkdir(parents=True, exist_ok=True)
 DATA = ROOT
@@ -61,12 +73,144 @@ def _renew():
     return False
 
 
+def _parse_recovery_token(raw, default_fence=None):
+    raw = (raw or '').strip()
+    if not raw:
+        return None
+    if raw.startswith('{'):
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(value, dict):
+            return None
+        owner = value.get('job_id')
+        if owner is not None and str(owner) != str(JOB):
+            return None
+        token = value.get('token')
+        if not isinstance(token, str) or not token:
+            return None
+        try:
+            fence = int(value.get('fence', default_fence if default_fence is not None else 0))
+        except (TypeError, ValueError):
+            fence = 0
+        return fence, token
+    return default_fence or 0, raw
+
+
+def _recovery_candidates():
+    """Private replacement credentials, highest fence first."""
+    found = []
+    token_file = os.environ.get('AGENTONE_RECOVERY_TOKEN_FILE') or RECOVERY_TOKEN_FILE
+    recovery_dir = os.environ.get('AGENTONE_RECOVERY_DIR') or RECOVERY_DIR
+    if token_file:
+        try:
+            raw = pathlib.Path(token_file).read_text().strip()
+        except OSError:
+            raw = ''
+        item = _parse_recovery_token(raw)
+        if item:
+            found.append(item)
+    if recovery_dir:
+        try:
+            paths = sorted(pathlib.Path(recovery_dir).glob('*.json'))
+        except OSError:
+            paths = []
+        for path in paths:
+            try:
+                raw = path.read_text()
+            except OSError:
+                continue
+            match = re.search(r'fence-(\d+)', path.name)
+            item = _parse_recovery_token(raw, int(match.group(1)) if match else None)
+            if item:
+                found.append(item)
+    best = {}
+    for fence, token in found:
+        if token not in best or fence > best[token]:
+            best[token] = fence
+    return sorted(((fence, token) for token, fence in best.items()),
+                  key=lambda pair: -pair[0])
+
+
+def _rekey_token():
+    """Fetch a replacement credential for the VM guest channel (proof only)."""
+    proof = os.environ.get('AGENTONE_REKEY_PROOF') or REKEY_PROOF
+    if not proof:
+        return None
+    data = json.dumps({'job_id': JOB}).encode()
+    request = urllib.request.Request(
+        BASE + '/api/runtime/rekey', data=data, method='POST',
+        headers={'Content-Type': 'application/json',
+                 'X-AgentOne-Rekey-Proof': proof})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            body = json.loads(response.read(20000) or b'{}')
+    except Exception:
+        return None
+    token = body.get('token') if isinstance(body, dict) else None
+    if not isinstance(token, str) or not token:
+        return None
+    try:
+        fence = int(body.get('fence') or 0)
+    except (TypeError, ValueError):
+        fence = 0
+    return fence, token
+
+
+def _authenticated_request(method, path, body, timeout):
+    global TOKEN
+    used_token = TOKEN
+    status, payload = _request(method, path, body, token=used_token, timeout=timeout)
+    attempted = {used_token}
+    if status == 401 and _renew():
+        used_token = TOKEN
+        attempted.add(used_token)
+        status, payload = _request(method, path, body, token=used_token, timeout=timeout)
+    has_channel = (os.environ.get('AGENTONE_RECOVERY_TOKEN_FILE')
+                   or os.environ.get('AGENTONE_RECOVERY_DIR')
+                   or os.environ.get('AGENTONE_REKEY_PROOF')
+                   or RECOVERY_TOKEN_FILE or RECOVERY_DIR or REKEY_PROOF)
+    if (status == 409 and isinstance(payload, dict)
+            and payload.get("error") == FENCE_ERROR
+            and has_channel):
+        deadline = time.monotonic() + 150
+        attempted_fences = set()
+        while time.monotonic() < deadline:
+            candidates = [(fence, token, 'file')
+                          for fence, token in _recovery_candidates()
+                          if token not in attempted]
+            if os.environ.get('AGENTONE_REKEY_PROOF') or REKEY_PROOF:
+                item = _rekey_token()
+                if item:
+                    fence, token = item
+                    if (fence not in attempted_fences
+                            and token not in attempted
+                            and all(token != item_token
+                                    for _, item_token, _ in candidates)):
+                        candidates.append((fence, token, 'rekey'))
+            for fence, token, source in candidates:
+                attempted.add(token)
+                if source == 'rekey':
+                    attempted_fences.add(fence)
+                status, payload = _request(method, path, body, token=token, timeout=timeout)
+                if not (status == 409 and isinstance(payload, dict)
+                        and payload.get("error") == FENCE_ERROR):
+                    if status < 400:
+                        TOKEN = token
+                    return status, payload
+            time.sleep(1)
+    return status, payload
+
+
 def api(method, path, body=None, timeout=60):
-    status, payload = _request(method, path, body, token=TOKEN, timeout=timeout)
-    if status == 401:
-        # one renewal attempt for long turns
-        if _renew():
-            status, payload = _request(method, path, body, timeout=timeout)
+    if method == 'POST' and path in (
+            '/api/runtime/memory', '/api/runtime/knowledge/search',
+            '/api/runtime/mcp', '/api/runtime/tools/code', '/api/runtime/tools/browser',
+            '/api/runtime/budget/tool'):
+        body = dict(body or {})
+        body.setdefault('budget_request_id', uuid.uuid4().hex)
+    status, payload = _authenticated_request(method, path, body, timeout)
     if status >= 400:
         raise RuntimeError(payload.get('error') or ('http %s' % status))
     return payload
@@ -83,10 +227,11 @@ def run_code(code, invocation=None, files=None, outputs=None):
             'outputs': [str(x) for x in (outputs or [])][:32],
             'persist_outputs': bool(outputs),
         }
-    status, direct = _request(
+    status, direct = _authenticated_request(
         'POST', '/api/runtime/tools/code/execute',
-        dict({'code': code, 'invocation': invocation}, **extra),
-        token=TOKEN, timeout=240)
+        dict({'code': code, 'invocation': invocation,
+              'budget_request_id': uuid.uuid4().hex}, **extra),
+        timeout=240)
     if status == 200:
         return direct
     if status not in (404, 405):
@@ -112,11 +257,12 @@ def run_browser(url, action='inspect', invocation=None, persist=False):
         raise ValueError('invalid browser action')
     resident_action = {'inspect': 'content', 'screenshot': 'screenshot',
                        'pdf': 'pdf'}[action]
-    status, direct = _request(
+    status, direct = _authenticated_request(
         'POST', '/api/runtime/tools/browser/execute',
         {'url': url, 'action': resident_action, 'invocation': invocation,
+         'budget_request_id': uuid.uuid4().hex,
          'files': {'persist_outputs': bool(persist)}},
-        token=TOKEN, timeout=240)
+        timeout=240)
     if status == 200:
         value = {'url': direct.get('url'), 'title': direct.get('title'),
                  'text': direct.get('text')}
@@ -163,11 +309,10 @@ def safe(name):
 
 
 def model_call(messages, tools, system):
-    status, body = _request('POST', '/api/runtime/model', {
-        'messages': messages, 'tools': tools, 'system': system, 'stream': True}, token=TOKEN)
-    if status == 401 and _renew():
-        status, body = _request('POST', '/api/runtime/model', {
-            'messages': messages, 'tools': tools, 'system': system, 'stream': True}, token=TOKEN)
+    request = {'messages': messages, 'tools': tools, 'system': system,
+               'stream': True, 'budget_request_id': uuid.uuid4().hex}
+    status, body = _authenticated_request(
+        'POST', '/api/runtime/model', request, 60)
     if status >= 400:
         raise RuntimeError(body.get('error') or ('model http %s' % status))
     return body
@@ -186,25 +331,48 @@ def report_step(step, reply, events):
 
 
 _checkpoint_seq = 0
+_checkpoint_files = set()
 
 
-def save_checkpoint(messages, round_number, safe):
+def save_checkpoint(messages, round_number, safe, plan=''):
     """Persist a bounded, monotonic mid-turn safe point for recovery evidence."""
     global _checkpoint_seq
     _checkpoint_seq += 1
     trimmed, total = [], 0
     for message in reversed(messages[-12:]):
-        raw = json.dumps(message, ensure_ascii=False)
+        raw = json.dumps(message, ensure_ascii=False).encode()
         if total + len(raw) > 16384:
             break
         trimmed.append(message)
         total += len(raw)
+    # A tool result needs the preceding assistant tool call on resume.
+    if trimmed and isinstance(trimmed[0].get('content'), list) and any(
+            block.get('type') == 'tool_result' for block in trimmed[0]['content']):
+        safe = safe and len(trimmed) >= 2
+    if trimmed and isinstance(trimmed[-1].get('content'), list) and any(
+            block.get('type') == 'tool_result' for block in trimmed[-1]['content']):
+        trimmed.pop()
+    safe = safe and bool(trimmed)
+    checkpoint = {'messages': list(reversed(trimmed)), 'round': round_number,
+                  'plan': plan}
+    if safe and _checkpoint_files:
+        checkpoint['files'] = {
+            name: base64.b64encode((DATA / name).read_bytes()).decode()
+            for name in sorted(_checkpoint_files)}
+    if len(json.dumps(checkpoint, ensure_ascii=False).encode()) > 32768:
+        # Never pause with a checkpoint that would lose local state.
+        checkpoint.pop('files', None)
+        checkpoint.pop('plan', None)
+        safe = False
     try:
-        api('POST', '/api/runtime/checkpoint', {
-            'checkpoint': {'messages': list(reversed(trimmed)),
-                           'round': round_number},
+        result = api('POST', '/api/runtime/checkpoint', {
+            'checkpoint': checkpoint,
             'seq': _checkpoint_seq, 'safe': bool(safe)})
+        if result.get('paused'):
+            raise SystemExit(0)
     except (OSError, RuntimeError, ValueError):
+        if not safe:
+            raise
         print('checkpoint evidence unavailable', file=sys.stderr)
 
 
@@ -260,6 +428,8 @@ def write_file(name, content, workspace=None):
     if not isinstance(content, str) or len(content.encode()) > 8000:
         raise ValueError('file too large')
     ((workspace or DATA) / name).write_text(content, encoding='utf-8')
+    if workspace is None or workspace == DATA:
+        _checkpoint_files.add(name)
     return {'saved': name, 'bytes': len(content.encode())}
 
 
@@ -369,18 +539,7 @@ def standard_loop(context):
     max_delegations = loop_cfg.get('max_delegations', 4)
     delegate_lock = threading.Lock()
     workspace_seq = 0
-    max_tool_calls = loop_cfg.get('max_tool_calls', 12)
-    tool_calls = 0
-    tool_budget_lock = threading.Lock()
     active_tool_names = None
-
-    def reserve_tool_call():
-        nonlocal tool_calls
-        with tool_budget_lock:
-            if tool_calls >= max_tool_calls:
-                return False
-            tool_calls += 1
-            return True
 
     def reserve_delegations(count):
         nonlocal delegations
@@ -411,6 +570,12 @@ def standard_loop(context):
             raise ValueError('nested delegation is not allowed')
         if allowed is not None and name not in allowed:
             raise ValueError('tool not allowed for this role')
+        if name in ('summarize_csv', 'read_file', 'write_file', 'delegate'):
+            # Bind local effects to the same ledger as remote tools.
+            fingerprint = hashlib.sha256(json.dumps(
+                arguments, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            api('POST', '/api/runtime/budget/tool',
+                {'name': name, 'arguments_sha': fingerprint, 'invocation': invocation})
         base = workspace or DATA
         if name == 'summarize_csv':
             value = summarize_csv(base)
@@ -424,7 +589,7 @@ def standard_loop(context):
             return write_file(arguments['name'], arguments['content'], base)
         if name == 'knowledge_search':
             return api('POST', '/api/runtime/knowledge/search',
-                       {'query': str(arguments.get('query') or '')})
+                       {'query': str(arguments.get('query') or ''), 'invocation': invocation})
         if name == 'code_run':
             return run_code(str(arguments.get('code') or ''), invocation,
                             files=arguments.get('files'),
@@ -446,7 +611,8 @@ def standard_loop(context):
                 'scope': arguments.get('scope') or 'session',
                 'key': arguments.get('key'),
                 'value': arguments.get('value'),
-                'expected_revision': arguments.get('expected_revision')})
+                'expected_revision': arguments.get('expected_revision'),
+                'invocation': invocation})
         if name == 'delegate':
             target = next((item for item in subagents
                            if item.get('name') == arguments.get('agent')), None)
@@ -513,8 +679,6 @@ def standard_loop(context):
                                    'child_step': child_step,
                                    'child_ordinal': ordinal})
                 try:
-                    if not reserve_tool_call():
-                        raise ValueError('tool budget exhausted')
                     value = execute_tool(use.get('name'),
                                          use.get('input') or {},
                                          invocation, workspace, sub_allowed)
@@ -560,7 +724,9 @@ def standard_loop(context):
             event['duration_ms'] = duration_ms
         return event
 
-    if mode == 'plan_execute':
+    resume = context.get('resume_checkpoint') or {}
+    plan = resume.get('plan', '') if isinstance(resume, dict) else ''
+    if mode == 'plan_execute' and not resume:
         plan_reply = model_call(
             [{'role': 'user', 'content': (
                 '请为下面的任务制定最多 6 步的执行计划，只输出编号步骤，不要调用工具。\n任务：'
@@ -568,8 +734,8 @@ def standard_loop(context):
         plan = ''.join(block.get('text', '')
                        for block in plan_reply.get('content') or []
                        if block.get('type') == 'text').strip()
-        if plan:
-            system += '\n\n执行计划（按步骤执行，必要时调整）：\n' + plan[:4000]
+    if plan:
+        system += '\n\n执行计划（按步骤执行，必要时调整）：\n' + plan[:4000]
     if mode == 'router' and routes:
         catalogue = '\n'.join('%s：%s' % (route['name'],
                                           route.get('description') or '')
@@ -606,7 +772,6 @@ def standard_loop(context):
                           'additionalProperties': False}})
 
     messages = []
-    resume = context.get('resume_checkpoint') or {}
     start_round = 1
     if isinstance(resume, dict) and isinstance(resume.get('messages'), list) \
             and resume['messages']:
@@ -623,23 +788,17 @@ def standard_loop(context):
     answer = ''
     budget = loop_cfg
     last_round = start_round - 1
-    for round_number in range(
-            start_round, start_round + budget.get('max_steps', 6)):
+    for round_number in range(start_round, budget.get('max_steps', 6) + 1):
         last_round = round_number
         reply = model_call(messages, tools, system)
         blocks = reply.get('content') or []
         messages.append({'role': 'assistant', 'content': blocks})
         uses = [b for b in blocks if b.get('type') == 'tool_use']
-        save_checkpoint(messages, round_number, not uses)
         if uses:
+            save_checkpoint(messages, round_number, False, plan[:4000])
             results = []
             step_events = []
             if len(uses) > 1 and all(use.get('name') == 'delegate' for use in uses):
-                with tool_budget_lock:
-                    allowed = max(0, max_tool_calls - tool_calls)
-                    allowed = min(allowed, len(uses))
-                    tool_calls += allowed
-                batch, overflow = uses[:allowed], uses[allowed:]
 
                 def invoke(use, ordinal):
                     started = time.monotonic()
@@ -656,12 +815,10 @@ def standard_loop(context):
                     return (use, value, failed, status,
                             int((time.monotonic() - started) * 1000))
 
-                outputs = []
-                if batch:
-                    with ThreadPoolExecutor(max_workers=min(4, len(batch))) as pool:
-                        outputs = list(pool.map(
-                            lambda pair: invoke(pair[1], pair[0]),
-                            enumerate(batch, start=1)))
+                with ThreadPoolExecutor(max_workers=min(4, len(uses))) as pool:
+                    outputs = list(pool.map(
+                        lambda pair: invoke(pair[1], pair[0]),
+                        enumerate(uses, start=1)))
                 for use, value, failed, status, duration in outputs:
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
                                     'content': json.dumps(value, ensure_ascii=False),
@@ -669,26 +826,13 @@ def standard_loop(context):
                     event = tool_event(use.get('name'), value, status)
                     events.append(event)
                     step_events.append({**event, 'duration_ms': duration})
-                for use in overflow:
-                    skipped = {'name': use.get('name'), 'status': 'SKIPPED'}
-                    events.append(skipped)
-                    step_events.append(skipped)
-                    results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': 'tool budget exhausted', 'is_error': True})
                 report_step(round_number, reply, step_events)
                 messages.append({'role': 'user', 'content': results})
-                save_checkpoint(messages, round_number, True)
+                save_checkpoint(messages, round_number, True, plan[:4000])
                 continue
             for ordinal, use in enumerate(uses, start=1):
                 invocation = {'step': round_number, 'ordinal': ordinal}
                 name = use.get('name')
-                if not reserve_tool_call():
-                    skipped = {'name': name, 'status': 'SKIPPED'}
-                    events.append(skipped)
-                    step_events.append(skipped)
-                    results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': 'tool budget exhausted', 'is_error': True})
-                    continue
                 started = time.monotonic()
                 value = None
                 try:
@@ -709,7 +853,7 @@ def standard_loop(context):
                 step_events.append({**event, 'duration_ms': int((time.monotonic() - started) * 1000)})
             report_step(round_number, reply, step_events)
             messages.append({'role': 'user', 'content': results})
-            save_checkpoint(messages, round_number, True)
+            save_checkpoint(messages, round_number, True, plan[:4000])
             continue
         answer = ''.join(b.get('text', '') for b in blocks if b.get('type') == 'text').strip()
         report_step(round_number, reply, [])
@@ -721,6 +865,7 @@ def standard_loop(context):
             messages.append({'role': 'user', 'content':
                              'Verified facts: ' + json.dumps(stats, ensure_ascii=False) +
                              '. Use these facts and answer the question in concise Chinese.'})
+            save_checkpoint(messages, round_number, True, plan[:4000])
             continue
     if answer and loop_cfg.get('self_check'):
         review = model_call(
@@ -811,6 +956,11 @@ def main():
             # by this turn and must be committed again.
             if not item.get('artifact'):
                 _inputs.add(name)
+        for name, content in (context.get('resume_checkpoint') or {}).get('files', {}).items():
+            name = safe(name)
+            (DATA / name).write_bytes(base64.b64decode(content, validate=True))
+            _inputs.discard(name)
+            _checkpoint_files.add(name)
         try:
             api('POST', '/api/runtime/stage', {'stage': 'workspace_ready'})
         except (OSError, RuntimeError, ValueError):

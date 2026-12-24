@@ -55,11 +55,45 @@ def seed(con):
             AND v.id=:i AND s.sandbox_template_version_id IS NULL''',i='builtin-'+kind+'-v1')
 
 
+def enable_catalog_reads(con):
+    platform_tenant = con.run("SELECT quote_literal(CAST(:tenant AS text))",
+                              tenant=config.TENANT_ID)[0][0]
+    con.run(f"""DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies WHERE schemaname='public'
+            AND tablename='sandbox_templates' AND policyname='builtin_sandbox_read'
+        ) THEN
+            CREATE POLICY builtin_sandbox_read ON sandbox_templates FOR SELECT
+                USING (scope='builtin' AND tenant_id={platform_tenant});
+            CREATE POLICY builtin_sandbox_read ON sandbox_template_versions FOR SELECT
+                USING (EXISTS (
+                    SELECT 1 FROM sandbox_templates t
+                    WHERE t.id=sandbox_template_versions.template_id
+                      AND t.tenant_id=sandbox_template_versions.tenant_id
+                      AND t.scope='builtin'
+                      AND t.tenant_id={platform_tenant}
+                ));
+        END IF;
+    END $$;""")
+
+
 def version(con, vid, *, for_new=False, kind=None):
+    if for_new:
+        parents = con.run(
+            """SELECT t.id FROM sandbox_templates t
+               JOIN sandbox_template_versions v ON v.template_id=t.id
+               WHERE v.id=:i AND t.scope='builtin'""", i=vid)
+        if not parents:
+            raise LifecycleError('沙箱模板版本不存在')
+        # Serialize admission with the platform template lifecycle without
+        # requiring write access to the shared catalog rows.
+        con.run("SELECT pg_advisory_xact_lock_shared(hashtext(:k))",
+                k='sandbox-template:'+parents[0][0])
     rows=con.run('''SELECT v.id,v.template_id,v.seq,v.runtime_kind,v.tool_kind,v.image,
         v.resource_profile,v.network_policy,v.idle_ttl_seconds,v.checksum,v.state,t.state,t.name
         FROM sandbox_template_versions v JOIN sandbox_templates t ON t.id=v.template_id
-        WHERE v.id=:i AND t.scope='builtin' ''' + (' FOR SHARE OF t,v' if for_new else ''),i=vid)
+        WHERE v.id=:i AND t.scope='builtin' ''',i=vid)
     if not rows:raise LifecycleError('沙箱模板版本不存在')
     r=rows[0]
     if r[10]=='DELETED' or r[11]=='DELETED' or (for_new and (r[10]!='ACTIVE' or r[11]!='ACTIVE')):

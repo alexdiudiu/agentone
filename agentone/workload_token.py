@@ -65,7 +65,21 @@ def issue(key, tenant, agent_id, job_id, ttl=None, prefixes=None,
 
 
 def verify(key, token):
-    """Return the verified payload, or None.  Never raises on bad input."""
+    """Return the verified workload payload, or None.  Never raises."""
+    payload = _decode(key, token)
+    if not payload or payload.get("k") != "workload":
+        return None
+    if int(payload.get("exp") or 0) <= int(time.time()):
+        return None
+    if not payload.get("t") or not payload.get("a") or not payload.get("j"):
+        return None
+    if not payload.get("p") or not payload.get("r"):
+        return None
+    return payload
+
+
+def _decode(key, token):
+    """Verify the HMAC and return the payload without checking its kind."""
     if not key or not token or "." not in token:
         return None
     raw, _, sig = token.rpartition(".")
@@ -73,16 +87,43 @@ def verify(key, token):
     if not hmac.compare_digest(sig, expected):
         return None
     try:
-        payload = json.loads(_unb64(raw))
+        return json.loads(_unb64(raw))
     except Exception:
         return None
-    if payload.get("k") != "workload":
+
+
+def _tenant_session_key(key):
+    # Domain separation: a tenant session cannot be mistaken for a workload
+    # token or for a user's long-lived account token.
+    return hmac.new(key.encode(), b"agentone/tenant-session/v1",
+                    hashlib.sha256).hexdigest()
+
+
+def issue_tenant_session(key, user_id, tenant_id, ttl=14400):
+    """Issue a short-lived credential for an account inside one tenant.
+
+    The tenant is chosen by the user after login and validated against
+    ``tenant_members`` before this is called.  Requests then carry this token
+    instead of the account credential, so the active tenant comes from the
+    credential (not from a URL, body or client header).
+    """
+    if not key:
+        raise ValueError("tenant session key is not configured")
+    if not user_id or not tenant_id:
+        raise ValueError("user and tenant are required")
+    now = int(time.time())
+    return sign(_tenant_session_key(key), {
+        "k": "tenant-session", "u": user_id, "tid": tenant_id,
+        "iat": now, "exp": now + int(ttl)})
+
+
+def verify_tenant_session(key, token):
+    payload = _decode(_tenant_session_key(key), token)
+    if not payload or payload.get("k") != "tenant-session":
         return None
     if int(payload.get("exp") or 0) <= int(time.time()):
         return None
-    if not payload.get("t") or not payload.get("a") or not payload.get("j"):
-        return None
-    if not payload.get("p") or not payload.get("r"):
+    if not payload.get("u") or not payload.get("tid"):
         return None
     return payload
 

@@ -223,6 +223,8 @@ spec:
         env:
         - name: AGENTONE_DB_DSN
           valueFrom: {secretKeyRef: {name: agentone-db, key: dsn}}
+        - name: AGENTONE_WORKLOAD_KEY
+          valueFrom: {secretKeyRef: {name: agentone-auth, key: token}}
         - name: AWS_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: agentone-s3, key: AWS_ACCESS_KEY_ID}}
         - name: AWS_SECRET_ACCESS_KEY

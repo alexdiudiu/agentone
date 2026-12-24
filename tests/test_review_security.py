@@ -223,11 +223,19 @@ def test_approval_recheck_blocks_cancelled_turn():
     h._job_context = mock.Mock(side_effect=[
         ("job", turn, session, version),
         ProductError("turn is not active")])
-    h.product.create_tool_approval.return_value = {"id": "approval"}
+    h.product.create_tool_approval.return_value = {"id": "approval", "state": "PENDING"}
     h.product.await_tool_approval.return_value = "APPROVED"
+    h.policies = mock.Mock()
+    h.policies.evaluate.return_value = {
+        "decision": "REQUIRE_APPROVAL", "reason": "legacy approval",
+        "platform_policy_version": "platform-v1", "policy_version": "tenant-v1",
+        "rule_id": None, "layer": "tool"}
+    h.policies.revisions.return_value = ("platform-v1", "tenant-v1")
     with mock.patch.object(config, "MCP_EXTERNAL_ENABLED", True):
         result = h.do_POST()
     assert result[0] == 409
+    h.product.await_tool_approval.assert_called_once_with("owner", "approval", timeout=220)
+    assert h._job_context.call_count == 2
     h.capabilities.mcp_external_call.assert_not_called()
 
 

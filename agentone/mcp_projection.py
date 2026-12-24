@@ -31,8 +31,8 @@ def sync(con, owner, row):
             uuid.NAMESPACE_URL,
             'agentone:mcp:'+str(owner)+':'+row['id']+':'+name)))
         seen.append(tid)
-        con.run('''INSERT INTO tools(id,owner_id,source,source_ref,scope,name,description,state)
-            VALUES(:i,:o,'mcp',:s,'tenant',:n,:d,'ACTIVE')
+        con.run('''INSERT INTO tools(tenant_id,id,owner_id,source,source_ref,scope,name,description,state)
+            VALUES(current_setting('app.tenant_id'),:i,:o,'mcp',:s,'tenant',:n,:d,'ACTIVE')
             ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,state='ACTIVE',updated_at=now()''',
             i=tid,o=owner,s=row['id'],n=row['name']+'.'+name,d=tool.get('description') or '')
         schema=tool.get('inputSchema') or {'type':'object','properties':{}}
@@ -41,9 +41,9 @@ def sync(con, owner, row):
         latest=con.run('SELECT checksum FROM tool_versions WHERE tool_id=:i ORDER BY seq DESC LIMIT 1',i=tid)
         if latest and latest[0][0]==checksum:continue
         seq=con.run('SELECT COALESCE(MAX(seq),0)+1 FROM tool_versions WHERE tool_id=:i',i=tid)[0][0]
-        con.run('''INSERT INTO tool_versions(id,tool_id,seq,execution_mode,tool_kind,input_schema,
+        con.run('''INSERT INTO tool_versions(tenant_id,id,tool_id,seq,execution_mode,tool_kind,input_schema,
             server_id,remote_name,catalog_sha256,checksum,timeout_seconds)
-            VALUES(:i,:t,:seq,'remote','mcp',CAST(:schema AS jsonb),:s,:n,:h,:checksum,:timeout)''',
+            VALUES(current_setting('app.tenant_id'),:i,:t,:seq,'remote','mcp',CAST(:schema AS jsonb),:s,:n,:h,:checksum,:timeout)''',
             i=str(uuid.uuid4()),t=tid,seq=seq,s=row['id'],n=name,h=row['catalog_sha256'],
             schema=json.dumps(schema),checksum=checksum,timeout=row['timeout_seconds'])
     con.run("""UPDATE tools SET state='OFFLINE',updated_at=now() WHERE owner_id=:o AND source='mcp'

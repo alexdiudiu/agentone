@@ -80,6 +80,8 @@ class TransactionProbe:
 
     def run(self, sql, **params):
         self.calls.append((sql, params))
+        if 'SELECT state,fence_token FROM ledger_jobs' in sql:
+            return [('RUNNING', 1)]
         if 'FOR UPDATE' in sql:
             return [] if self.state is None else [(self.state,)]
         if sql.startswith('SELECT 1') and self.blocker and self.blocker in sql:
@@ -338,7 +340,7 @@ def test_tool_enqueue_attaches_authoritative_scope():
     session = {'id':'session', 'deployment_id':'service', 'agent_id':'agent',
                'application_id':'app', 'end_user_id':'user', 'state':'ACTIVE'}
     handler._job_context = Mock(return_value=('parent-job', {}, session, {}))
-    handler._enqueue_scoped_tool({'tenant':'owner'}, 'code_tool', {'agent_id':'spoofed'})
+    handler._enqueue_scoped_tool({'tenant':'owner', 'payload':{'fence':1}}, 'code_tool', {'agent_id':'spoofed'})
     payload = probe.enqueue.call_args.args[1]
     assert payload['agent_id'] == 'agent'
     assert payload['session_id'] == 'session'
@@ -353,7 +355,7 @@ def test_tool_cannot_enqueue_after_session_closed():
     handler.ledger.enqueue = Mock()
     handler._job_context = Mock(return_value=({}, {}, {'state':'CLOSED'}, {}))
     with pytest.raises(LifecycleError):
-        handler._enqueue_scoped_tool({'tenant':'owner'}, 'browser_tool', {})
+        handler._enqueue_scoped_tool({'tenant':'owner', 'payload':{'fence':1}}, 'browser_tool', {})
     handler.ledger.enqueue.assert_not_called()
 
 

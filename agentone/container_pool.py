@@ -14,7 +14,7 @@ import secrets
 import time
 import uuid
 
-from . import config
+from . import config, tenant_scheduler
 from .lifecycle import LifecycleError as PoolError
 
 log = logging.getLogger("agentone.container_pool")
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS container_pool_entries (
 ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT 'default';
 ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS runner_id TEXT;
 ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS runner_token_hash TEXT;
+ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS last_assigned_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS container_pool_runner_id
   ON container_pool_entries(runner_id) WHERE runner_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS container_pool_runner_token
@@ -59,11 +60,16 @@ CREATE TABLE IF NOT EXISTS pool_targets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE pool_targets ADD COLUMN IF NOT EXISTS weight INT NOT NULL DEFAULT 1;
+ALTER TABLE pool_targets ADD COLUMN IF NOT EXISTS draining BOOLEAN NOT NULL DEFAULT FALSE;
 """
 
 
 def enabled():
-    return config.CONTAINER_POOL_TARGET > 0 and bool(config.CONTAINER_POOL_TOKEN)
+    if not config.CONTAINER_POOL_TOKEN:
+        return False
+    if getattr(config, "CONTAINER_POOL_AUTOSCALE", False):
+        return True
+    return config.CONTAINER_POOL_TARGET > 0
 
 
 def agent_command():
@@ -136,11 +142,11 @@ class ContainerPool:
                     raise PoolDenied("runner identity does not match pod")
                 if state == "CLAIMED":
                     raise PoolError("pod is already claimed")
-                if state != "READY":
+                if state not in ("READY", "RETIRED"):
                     raise PoolError("pod is not available")
                 con.run(
                     """UPDATE container_pool_entries
-                          SET pod_ip=:ip, updated_at=now(),
+                          SET state='READY', pod_ip=:ip, updated_at=now(),
                               expires_at=now()+make_interval(secs => :ttl)
                         WHERE id=:i""",
                     i=entry_id, ip=pod_ip, ttl=int(config.CONTAINER_POOL_TTL))
@@ -214,29 +220,46 @@ class ContainerPool:
 
     def profile_pending(self):
         """QUEUED agent turns grouped by the pool profile their payload names
-        (payload->>'pool_profile', defaulted to 'default')."""
-        with self.ledger._tx() as con:
+        (payload->>'pool_profile', defaulted to 'default').
+
+        This is a platform capacity view across tenants, so it must not be
+        filtered by one request tenant's RLS context.
+        """
+        with self.ledger._tx(privileged=True) as con:
             rows = con.run(
                 """SELECT COALESCE(payload->>'pool_profile','default'),count(*)
                      FROM ledger_jobs
                     WHERE state='QUEUED' AND kind='agent_turn'
+                      AND COALESCE(payload->>'runtime_kind','container')='container'
                     GROUP BY 1 ORDER BY 1""")
         return {r[0]: int(r[1]) for r in rows}
 
     def assign(self, job_id, worker, fence, profile="default"):
         """Worker side: bind a turn to a READY pod inside one transaction."""
-        with self.ledger._tx() as con:
+        profile = str(profile or "default")
+        with self.ledger._tx(privileged=True) as con:
+            if not tenant_scheduler.allows_job_con(con, job_id):
+                return None
+            if getattr(config, "CONTAINER_POOL_AUTOSCALE", False):
+                gate = con.run(
+                    """SELECT draining FROM pool_targets
+                        WHERE profile=:prf FOR SHARE""", prf=profile)
+                if gate and gate[0][0]:
+                    # Autoscaler drain protects in-flight protection: no new
+                    # assignment while the profile scales down.
+                    return None
             rows = con.run(
                 """SELECT id,pod_name,pod_ip FROM container_pool_entries
                     WHERE state='READY' AND profile=:prf AND expires_at>now()
-                    ORDER BY created_at FOR UPDATE LIMIT 1""",
-                prf=str(profile or "default"))
+                    ORDER BY last_assigned_at ASC NULLS FIRST, created_at
+                    FOR UPDATE LIMIT 1""",
+                prf=profile)
             if not rows:
                 return None
             entry_id, pod_name, pod_ip = rows[0]
             con.run("""UPDATE container_pool_entries
                           SET state='CLAIMED', job_id=:j, delivered_at=NULL,
-                              updated_at=now()
+                              last_assigned_at=now(), updated_at=now()
                         WHERE id=:i""", j=job_id, i=entry_id)
             self.ledger.record_runtime(job_id, "container", pod_name, worker,
                                        fence, connection=con)
@@ -342,6 +365,86 @@ class ContainerPool:
                           updated_at=now(), expires_at=now()+make_interval(secs => :ttl)
                     WHERE id=:i""", i=entry_id, ttl=int(config.CONTAINER_POOL_TTL))
         return {"pod": pod_name, "state": "READY"}
+
+    def target(self, profile):
+        """Current autoscale decision row for one profile (or None)."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT profile,desired,ready,pending,weight,updated_at,
+                          draining, EXTRACT(EPOCH FROM (now()-updated_at))
+                     FROM pool_targets WHERE profile=:p""", p=str(profile))
+        if not rows:
+            return None
+        r = rows[0]
+        return {"profile": r[0], "desired": int(r[1]), "ready": int(r[2]),
+                "pending": int(r[3]), "weight": int(r[4]),
+                "updated_at": r[5], "draining": bool(r[6]),
+                "age_seconds": float(r[7]) if r[7] is not None else None}
+
+    def claimed_count(self, profile):
+        with self.ledger._tx() as con:
+            return int(con.run(
+                """SELECT count(*) FROM container_pool_entries
+                    WHERE profile=:p AND state='CLAIMED'""",
+                p=str(profile))[0][0])
+
+    def begin_drain(self, profile):
+        """Atomically stop assignments for a profile before scaling down.
+
+        The pool_targets row lock serializes with assign()'s FOR SHARE gate:
+        either a Worker assignment commits first (claimed>0, drain aborted) or
+        draining=true is visible first (no new assignment can start).
+        """
+        profile = str(profile)
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """UPDATE pool_targets SET draining=TRUE
+                    WHERE profile=:p RETURNING profile""", p=profile)
+            if not rows:
+                return {"started": False, "reason": "no_target", "claimed": 0}
+            claimed = int(con.run(
+                """SELECT count(*) FROM container_pool_entries
+                    WHERE profile=:p AND state='CLAIMED'""",
+                p=profile)[0][0])
+            if claimed:
+                con.run(
+                    """UPDATE pool_targets SET draining=FALSE
+                        WHERE profile=:p""", p=profile)
+                return {"started": False, "reason": "inflight",
+                        "claimed": claimed}
+        return {"started": True, "reason": None, "claimed": 0}
+
+    def end_drain(self, profile):
+        with self.ledger._tx() as con:
+            con.run("""UPDATE pool_targets SET draining=FALSE
+                        WHERE profile=:p""", p=str(profile))
+
+    def clear_draining(self):
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """UPDATE pool_targets SET draining=FALSE
+                    WHERE draining=TRUE RETURNING profile""")
+        return len(rows)
+
+    def reconcile_entries(self, profile, live_pods):
+        """Mark entries for pods removed by a scale-down as RETIRED."""
+        live = [str(name) for name in (live_pods or []) if name]
+        with self.ledger._tx() as con:
+            if live:
+                rows = con.run(
+                    """UPDATE container_pool_entries
+                          SET state='RETIRED', updated_at=now()
+                        WHERE profile=:p AND state IN ('READY','RETIRING')
+                          AND NOT (pod_name = ANY(:live))
+                        RETURNING pod_name""",
+                    p=str(profile), live=live)
+            else:
+                rows = con.run(
+                    """UPDATE container_pool_entries
+                          SET state='RETIRED', updated_at=now()
+                        WHERE profile=:p AND state IN ('READY','RETIRING')
+                        RETURNING pod_name""", p=str(profile))
+        return len(rows)
 
     def retire(self, pod_name):
         with self.ledger._tx() as con:

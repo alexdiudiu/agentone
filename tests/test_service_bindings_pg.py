@@ -2,6 +2,9 @@
 import os
 import unittest
 import uuid
+from unittest.mock import patch
+
+from agentone import config
 
 from agentone.capabilities import CapabilityStore
 from agentone.product import ProductError, ProductStore
@@ -85,6 +88,7 @@ class ServiceBindingTests(unittest.TestCase):
         self.assertEqual(effective["capabilities"]["tool_version_ids"],
                          ["builtin-code-v1"])
 
+    @patch.object(config, "MCP_TOOL_PROJECTION", True)
     def test_mcp_override_pins_projection(self):
         publication = self._publication()
         version_id = self.product.publication_version_id(

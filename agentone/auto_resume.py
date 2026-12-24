@@ -31,7 +31,7 @@ SELECT t.id, t.session_id, t.owner_id, t.job_id
            AND (j.state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
                 OR j.release_state NOT IN ('NONE','RELEASED')
                 OR (j.runtime_ref IS NOT NULL AND j.release_state<>'RELEASED')
-                OR e.state='UNKNOWN'))
+                OR e.state IN ('PENDING','UNKNOWN')))
  ORDER BY t.completed_at DESC LIMIT :n
 """
 

@@ -26,6 +26,7 @@ spec:
     metadata:
       labels:
         app: agentone-container-pool
+        agentone.io/pool-profile: default
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -51,6 +52,8 @@ spec:
           value: /tmp
         - name: TMPDIR
           value: /tmp
+        - name: AGENTONE_POOL_PROFILE
+          value: default
         - name: AGENTONE_POOL_IDENTITY_FILE
           value: /var/lib/agentone-pool/runner-identity.json
         volumeMounts:

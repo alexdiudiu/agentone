@@ -65,30 +65,81 @@ class PlatformStore:
             )
             return rows[0][0] if rows else None
 
-    def create_user(self, username, token, role="user"):
+    def create_user(self, username, token, role="user", tenant_id=None,
+                    member_role=None):
+        """Create a user whose home tenant is ``tenant_id``.
+
+        ``role`` is the platform role (platform admin vs ordinary user);
+        ``member_role`` is the role inside the tenant (tenant admin vs member).
+        They stay separate on purpose: promoting somebody to tenant admin must
+        not grant platform-wide administration.
+        """
         if role not in ("user", "admin"):
             raise ValueError("invalid role")
-        with self.ledger._tx() as con:
-            try:
+        member_role = member_role or ("admin" if role == "admin" else "user")
+        if member_role not in ("admin", "user"):
+            raise ValueError("invalid member role")
+        tenant_id = tenant_id or config.TENANT_ID
+        with self.ledger._tx(privileged=True) as con:
+            if tenant_id != config.TENANT_ID:
                 rows = con.run(
-                    """INSERT INTO platform_users(id,username,token_hash,role)
-                       VALUES(:i,:u,:h,:r) RETURNING id""",
-                    i=str(uuid.uuid4()), u=username, h=token_hash(token), r=role)
+                    """SELECT 1 FROM tenants WHERE id=:t AND state='ACTIVE'""",
+                    t=tenant_id)
+                if not rows:
+                    raise ValueError("tenant not found")
+            try:
+                inserted = con.run(
+                    """INSERT INTO platform_users(id,username,token_hash,role,tenant_id)
+                       VALUES(:i,:u,:h,:r,:t) RETURNING id""",
+                    i=str(uuid.uuid4()), u=username, h=token_hash(token),
+                    r=role, t=tenant_id)
             except Exception as exc:
                 if getattr(exc, "args", None):
                     raise ValueError("username already exists")
                 raise
             con.run("""INSERT INTO tenant_members(tenant_id,user_id,role)
                           VALUES(:t,:i,:r)
-                       ON CONFLICT (tenant_id,user_id) DO NOTHING""",
-                    t=config.TENANT_ID, i=rows[0][0], r=role)
-            return rows[0][0]
+                       ON CONFLICT (tenant_id,user_id) DO UPDATE
+                         SET role=EXCLUDED.role""",
+                    t=tenant_id, i=inserted[0][0], r=member_role)
+            return inserted[0][0]
 
     def list_users(self):
-        with self.ledger._tx() as con:
-            rows = con.run("SELECT id,username,role,created_at FROM platform_users ORDER BY created_at")
-            return [{"id": r[0], "username": r[1], "role": r[2], "created_at": r[3]}
+        # privileged: platform administration spans all tenants; RLS would
+        # otherwise show only the caller's own tenant.
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run("SELECT id,username,role,created_at,tenant_id "
+                           "FROM platform_users ORDER BY created_at")
+            return [{"id": r[0], "username": r[1], "role": r[2],
+                     "created_at": r[3], "tenant_id": r[4]} for r in rows]
+
+    def get_tenant(self, tenant_id):
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run("SELECT id,name,state FROM tenants WHERE id=:t",
+                           t=tenant_id)
+            if not rows:
+                return None
+            return {"id": rows[0][0], "name": rows[0][1], "state": rows[0][2]}
+
+    def list_user_tenants(self, user_id):
+        """Tenants the user is a member of, with their membership role."""
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT t.id,t.name,t.state,m.role
+                     FROM tenant_members m JOIN tenants t ON t.id=m.tenant_id
+                    WHERE m.user_id=:u ORDER BY t.created_at""", u=user_id)
+            return [{"id": r[0], "name": r[1], "state": r[2], "role": r[3]}
                     for r in rows]
+
+    def list_all_memberships(self):
+        """Every (user, tenant, role) membership for the platform admin view."""
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT m.user_id,t.id,t.name,m.role
+                     FROM tenant_members m JOIN tenants t ON t.id=m.tenant_id
+                    ORDER BY t.created_at""")
+            return [{"user_id": r[0], "tenant_id": r[1], "tenant_name": r[2],
+                    "role": r[3]} for r in rows]
 
     def list_tenant_members(self, tenant_id=None):
         # privileged: membership listing is a tenant-administration read; RLS
@@ -130,9 +181,10 @@ class PlatformStore:
             con.run("UPDATE tenant_members SET role=:r "
                     "WHERE tenant_id=:t AND user_id=:u",
                     r=role, t=tenant_id, u=user_id)
-            con.run("UPDATE platform_users SET role=:r WHERE id=:u",
-                    r=role, u=user_id)
-        return {"user_id": user_id, "role": role}
+            # Deliberately no platform_users.role update: tenant administration
+            # is scoped to this tenant and must not turn the member into a
+            # platform administrator.
+        return {"tenant_id": tenant_id, "user_id": user_id, "role": role}
 
     def create_tenant(self, name, owner_user_id):
         """Create a tenant with the given user as its first admin.
@@ -164,9 +216,14 @@ class PlatformStore:
             return [{"id": r[0], "name": r[1], "state": r[2],
                      "member_count": int(r[3] or 0)} for r in rows]
 
-    def add_tenant_member(self, tenant_id, user_id, role="user", actor_user_id=None):
-        """Add an existing user to a tenant with the given role (privileged:
-        membership is the RLS subject, not something RLS should filter)."""
+    def add_tenant_member(self, tenant_id, user_id=None, role="user",
+                          actor_user_id=None, username=None):
+        """Add an existing account to a tenant by user id or username.
+
+        Invitations target accounts that already exist; account creation is a
+        platform-level operation.  Membership is the RLS subject, so the
+        insert runs privileged.
+        """
         if role not in ("admin", "user"):
             raise ValueError("role must be admin or user")
         with self.ledger._tx(privileged=True) as con:
@@ -175,6 +232,15 @@ class PlatformStore:
                 t=tenant_id)
             if not members_exist:
                 raise ValueError("tenant not found")
+            if not user_id and username:
+                rows = con.run(
+                    """SELECT id FROM platform_users WHERE username=:u""",
+                    u=str(username).strip())
+                if not rows:
+                    raise ValueError("user not found")
+                user_id = rows[0][0]
+            if not user_id:
+                raise ValueError("user_id or username required")
             user_exist = con.run(
                 """SELECT 1 FROM platform_users WHERE id=:u""", u=user_id)
             if not user_exist:
@@ -187,20 +253,89 @@ class PlatformStore:
                 t=tenant_id, u=user_id, r=role)
             return {"tenant_id": tenant_id, "user_id": user_id, "role": role}
 
+    def remove_tenant_member(self, tenant_id, user_id):
+        """Remove a membership.  The last tenant admin cannot be removed."""
+        with self.ledger._tx(privileged=True) as con:
+            con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
+                    k="tenant-admin:" + str(tenant_id))
+            rows = con.run(
+                """SELECT role FROM tenant_members
+                    WHERE tenant_id=:t AND user_id=:u FOR UPDATE""",
+                t=tenant_id, u=user_id)
+            if not rows:
+                raise ValueError("member not found")
+            if rows[0][0] == "admin":
+                remaining = con.run(
+                    """SELECT count(*) FROM tenant_members
+                        WHERE tenant_id=:t AND role='admin' AND user_id<>:u""",
+                    t=tenant_id, u=user_id)[0][0]
+                if int(remaining) == 0:
+                    raise ValueError("tenant must keep at least one admin")
+            con.run("""DELETE FROM tenant_members
+                        WHERE tenant_id=:t AND user_id=:u""",
+                    t=tenant_id, u=user_id)
+            # An account token still falls back to platform_users.tenant_id.
+            # If that fallback tenant was this membership, move it to default
+            # so the account credential cannot point at a tenant it just left.
+            con.run("""UPDATE platform_users SET tenant_id=:d
+                        WHERE id=:u AND tenant_id=:t""",
+                    d=config.TENANT_ID, u=user_id, t=tenant_id)
+            con.run("""INSERT INTO tenant_members(tenant_id,user_id,role)
+                       VALUES(:d,:u,'user')
+                       ON CONFLICT (tenant_id,user_id) DO NOTHING""",
+                    d=config.TENANT_ID, u=user_id)
+        return {"tenant_id": tenant_id, "user_id": user_id}
+
+    def get_user(self, user_id):
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT id,username,role,tenant_id FROM platform_users
+                    WHERE id=:u""", u=user_id)
+            if not rows:
+                return None
+            return {"id": rows[0][0], "username": rows[0][1],
+                    "role": rows[0][2], "tenant_id": rows[0][3]}
+
+    def find_user_by_username(self, username):
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT id,username,role,tenant_id FROM platform_users
+                    WHERE username=:u""", u=str(username or "").strip())
+            if not rows:
+                return None
+            return {"id": rows[0][0], "username": rows[0][1],
+                    "role": rows[0][2], "tenant_id": rows[0][3]}
+
+    def get_tenant_member(self, tenant_id, user_id):
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT role FROM tenant_members
+                    WHERE tenant_id=:t AND user_id=:u""",
+                t=tenant_id, u=user_id)
+            if not rows:
+                return None
+            return {"tenant_id": tenant_id, "user_id": user_id,
+                    "role": rows[0][0]}
+
     def get_tenant_quota(self, tenant_id):
         with self.ledger._tx(privileged=True) as con:
             rows = con.run(
-                """SELECT version_limit,session_limit,usage_limit,updated_at
+                """SELECT version_limit,session_limit,usage_limit,updated_at,
+                          inflight_limit
                      FROM tenant_quotas WHERE tenant_id=:t""", t=tenant_id)
             if not rows:
                 return None
             r = rows[0]
             return {"tenant_id": tenant_id, "version_limit": r[0],
                     "session_limit": r[1], "usage_limit": r[2],
-                    "updated_at": r[3]}
+                    "updated_at": r[3], "inflight_limit": r[4]}
 
     def set_tenant_quota(self, tenant_id, version_limit=None,
-                         session_limit=None, usage_limit=None):
+                         session_limit=None, usage_limit=None,
+                         inflight_limit=None):
+        if inflight_limit is not None:
+            if type(inflight_limit) is not int or not 1 <= inflight_limit <= 10000:
+                raise ValueError("inflight_limit must be 1-10000")
         with self.ledger._tx(privileged=True) as con:
             members_exist = con.run(
                 """SELECT 1 FROM tenants WHERE id=:t AND state='ACTIVE'""",
@@ -209,20 +344,25 @@ class PlatformStore:
                 raise ValueError("tenant not found")
             con.run(
                 """INSERT INTO tenant_quotas(
-                       tenant_id,version_limit,session_limit,usage_limit,updated_at)
-                   VALUES(:t,CAST(:v AS INT),CAST(:s AS INT),CAST(:u AS BIGINT),now())
+                       tenant_id,version_limit,session_limit,usage_limit,
+                       inflight_limit,updated_at)
+                   VALUES(:t,CAST(:v AS INT),CAST(:s AS INT),CAST(:u AS BIGINT),
+                          CAST(:i AS INT),now())
                    ON CONFLICT (tenant_id) DO UPDATE SET
                      version_limit=EXCLUDED.version_limit,
                      session_limit=EXCLUDED.session_limit,
                      usage_limit=EXCLUDED.usage_limit,
+                     inflight_limit=EXCLUDED.inflight_limit,
                      updated_at=now()""",
-                t=tenant_id, v=version_limit, s=session_limit, u=usage_limit)
+                t=tenant_id, v=version_limit, s=session_limit, u=usage_limit,
+                i=inflight_limit)
             row = con.run(
-                """SELECT version_limit,session_limit,usage_limit,updated_at
+                """SELECT version_limit,session_limit,usage_limit,updated_at,
+                          inflight_limit
                      FROM tenant_quotas WHERE tenant_id=:t""", t=tenant_id)[0]
             return {"tenant_id": tenant_id, "version_limit": row[0],
                     "session_limit": row[1], "usage_limit": row[2],
-                    "updated_at": row[3]}
+                    "updated_at": row[3], "inflight_limit": row[4]}
 
     def user_by_token(self, token):
         if not token:

@@ -339,16 +339,11 @@ class MemoryRetrievalPostgresTests(unittest.TestCase):
         with self.db._tx() as con:
             for table in ("memory_generations", "memory_facts",
                           "memory_fact_changes", "memory_items",
-                          "memory_events", "ledger_jobs",
-                          "agent_execution_events", "agent_executions",
-                          "agent_turns", "session_files", "session_file_versions",
-                          "agent_sessions", "agent_service_revisions",
-                          "agent_deployments", "agent_publications",
-                          "agent_versions", "agent_drafts", "platform_agents"):
+                          "memory_events"):
                 con.run("DELETE FROM %s" % table)
-            con.run("DELETE FROM platform_users")
             con.run("INSERT INTO platform_users(id,username,token_hash,role) "
-                    "VALUES('u1','u1','h1','user'),('u2','u2','h2','user')")
+                    "VALUES('u1','u1','h1','user'),('u2','u2','h2','user') "
+                    "ON CONFLICT (id) DO NOTHING")
             con.run("""INSERT INTO memory_generations(
                            collection,state,embedding_source,activated_at)
                        VALUES(:c,'ACTIVE','bge-m3:1024',now())""",

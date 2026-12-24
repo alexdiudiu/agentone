@@ -162,8 +162,8 @@ class LifecycleStore:
                         idempotency_key='kb-delete:' + resource_id,
                         tenant=owner, connection=con)
             # Audit and transition commit together.
-            con.run("""INSERT INTO audit_events(id,owner_id,actor,action,resource,detail)
-                VALUES(:i,:o,:actor,:action,:resource,(:detail)::jsonb)""",
+            con.run("""INSERT INTO audit_events(id,owner_id,tenant_id,actor,action,resource,detail)
+                VALUES(:i,:o,current_setting('app.tenant_id'),:actor,:action,:resource,(:detail)::jsonb)""",
                     i=str(uuid.uuid4()), o=owner, actor=actor,
                     action=kind + '.' + action, resource=kind + ':' + resource_id,
                     detail=json.dumps({'previous_state':current,'state':target}))

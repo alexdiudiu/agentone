@@ -12,6 +12,7 @@ proving the real product resource tables are tenant-scoped end to end.
 import os
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 
 from provider.task_ledger import Ledger, ensure_test_database, tenant_context
@@ -44,6 +45,79 @@ class V65EndToEndIsolationTests(unittest.TestCase):
         self.t_b = self.store.create_tenant("et-b-" + self.x, self.u_b)
         self.store.add_tenant_member(self.t_a["id"], self.u_a, "admin")
         self.store.add_tenant_member(self.t_b["id"], self.u_b, "admin")
+
+    def test_application_http_identity_and_atomic_request_limit(self):
+        tenant = self.t_a["id"]
+        with tenant_context(tenant):
+            app = self.product.create_application(self.u_a, "HTTP client")
+            cred = self.product.issue_application_credential(self.u_a, app["id"])
+            agent = self.store.create_agent(self.u_a, "http-agent", "container", {})
+            version = self.product.create_version(
+                self.u_a, agent, "configured", "container", "test")
+            publication = self.product.publish(self.u_a, agent, version["id"])
+            dep = self.product.deploy(self.u_a, agent, publication["id"], "http-service")
+            self.product.bind_application_deployment(self.u_a, app["id"], dep["id"])
+            self.assertIsNotNone(self.product.application_by_token(cred["token"], dep["id"]))
+
+        with tenant_context(self.t_b["id"]):
+            self.assertIsNone(self.product.application_by_token(cred["token"], dep["id"]))
+            identity = self.product.application_http_identity(cred["token"])
+            self.assertEqual(identity["tenant_id"], tenant)
+            self.assertEqual(identity["credential_id"], cred["id"])
+
+        def take_request(_):
+            with tenant_context(tenant):
+                return self.product.reserve_application_http(app["id"], 3)
+
+        with tenant_context(tenant), self.db._tx() as con:
+            seconds_left = con.run(
+                "SELECT 60-mod(extract(epoch FROM clock_timestamp()),60)")[0][0]
+        if seconds_left < 3:
+            import time
+            time.sleep(float(seconds_left) + 0.1)
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(take_request, range(8)))
+        self.assertEqual(results.count(None), 3)
+        self.assertTrue(all(1 <= retry <= 60 for retry in results if retry is not None))
+
+        with tenant_context(tenant):
+            self.assertTrue(self.product.revoke_application_credential(
+                self.u_a, app["id"], cred["id"]))
+            self.assertIsNone(self.product.application_by_token(cred["token"], dep["id"]))
+
+    def test_model_connection_and_approvals_are_scoped_for_console(self):
+        from agentone import config, model_gateway
+        from agentone.governance import GovernanceStore
+
+        with tenant_context(self.t_a["id"]):
+            model = model_gateway.create(
+                self.db, self.u_a, "console model", "openai",
+                config.MODEL_LOCAL_ORIGIN, "fixture", None)
+            agent = self.store.create_agent(self.u_a, "console-agent", "container", {})
+            version = self.product.create_version(
+                self.u_a, agent, "configured", "container", "fixture")
+            publication = self.product.publish(self.u_a, agent, version["id"])
+            dep = self.product.deploy(self.u_a, agent, publication["id"], "console service",
+                                      model_connection_id=model["id"])
+            with self.db._tx() as con:
+                self.assertEqual(GovernanceStore(self.product)._service(
+                    con, self.u_a, dep["id"])[0], agent)
+            first = self.product.create_session(self.u_a, dep["id"], "first")
+            other = self.product.create_session(self.u_a, dep["id"], "other")
+            turn = self.product.create_turn(self.u_a, first["id"], "fixture")
+            job = self.db.enqueue("agent_turn", tenant=self.u_a)
+            self.product.attach_turn_job(turn["id"], job)
+            approval = self.product.create_tool_approval(
+                self.u_a, job, "loop", {"turn_id": turn["id"]})
+            self.assertEqual(
+                [row["id"] for row in self.product.list_tool_approvals(
+                    self.u_a, session_id=first["id"])], [approval["id"]])
+            self.assertEqual(self.product.list_tool_approvals(
+                self.u_a, session_id=other["id"]), [])
+        with tenant_context(self.t_b["id"]):
+            self.assertEqual(model_gateway.list_connections(self.db, self.u_a), [])
+            self.assertEqual(self.product.list_tool_approvals(
+                self.u_a, session_id=first["id"]), [])
 
     def test_two_tenants_can_write_and_cannot_access_each_others_resources(self):
         resources = []

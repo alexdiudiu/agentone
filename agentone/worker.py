@@ -20,7 +20,10 @@ from provider.task_ledger import (
 from . import config, knowledge_index, memory_engine, memory_index, workload_token, startup
 from .lease import LeaseLost
 from .product import ProductStore
+from .policy import PolicyStore
+from . import loop_budget, loop_policy
 from . import admission_worker, auto_resume, container_pool, workspace_staging, warm_pool
+from . import tenant_scheduler
 from .storage import S3
 from .runtime import get_runtime, vpc_mac
 from .store import PlatformStore
@@ -288,10 +291,18 @@ class Worker:
                              daemon=True).start()
         while True:
             try:
-                job = self.ledger.claim(
-                    self.worker_id, config.LEASE_SECONDS,
-                    exclude_kinds=(("code_tool", "browser_tool")
-                                   if config.TOOL_CONSUMER_ENABLED else None), across_tenants=True)
+                exclude = (("code_tool", "browser_tool")
+                           if config.TOOL_CONSUMER_ENABLED else None)
+                if isinstance(self.ledger, Ledger):
+                    job = tenant_scheduler.claim_fair(
+                        self.ledger, self.worker_id, config.LEASE_SECONDS,
+                        exclude_kinds=exclude)
+                else:
+                    # Minimal fake ledgers used by polling tests keep the
+                    # legacy claim signature.
+                    job = self.ledger.claim(
+                        self.worker_id, config.LEASE_SECONDS,
+                        exclude_kinds=exclude, across_tenants=True)
             except Exception:
                 log.exception("claim failed")
                 time.sleep(2)
@@ -305,29 +316,15 @@ class Worker:
             except Exception:
                 log.exception("job %s failed unexpectedly", job.get("id"))
 
-    def _data_credentials(self, job, payload):
+    @staticmethod
+    def _data_credentials(job, payload):
         """Short-lived, session/agent-scoped token for the platform data API."""
-        if payload.get("kind") in ("code_tool", "browser_tool"):
-            # Tool sandboxes get no platform data credential: their input is
-            # the submitted source/target and their output is stdout.
+        from . import runtime_credentials
+
+        try:
+            return runtime_credentials.data_env(job, payload)
+        except ValueError:
             return {}
-        agent_id = payload.get("agent_id")
-        if not agent_id or not config.WORKLOAD_KEY:
-            return {}
-        prefix = payload.get("data_prefix") or ("agents/%s/" % agent_id)
-        token = workload_token.issue(
-            config.WORKLOAD_KEY, job["tenant"], agent_id, job["id"],
-            ttl=config.WORKLOAD_TOKEN_TTL, prefixes=[prefix],
-            resources=("objects", "files", "tools"),
-            application_id=payload.get("application_id"),
-            end_user_id=payload.get("end_user_id"),
-            fence=job.get("fence_token"),
-            identity_id=payload.get("identity_id"),
-            service_id=payload.get("deployment_id"),
-            tenant_id=job.get("tenant_id"))
-        url = (config.DATA_API_URL_MICROVM
-               if payload.get("runtime_kind") == "cube" else config.DATA_API_URL)
-        return {"data_token": token, "data_prefix": prefix, "data_url": url}
 
     def _vm_vpc_identity(self, tenant, vpc_id, agent_id):
         """VMs need a stable static address and MAC; containers get theirs
@@ -400,9 +397,25 @@ class Worker:
                 pass
             return
         is_agent_turn = payload.get("kind") in ("agent_turn", "byo_image_turn")
+        if is_agent_turn:
+            # Capacity allocation gate: a runtime job reserves one tenant slot
+            # from claim through release.  Re-check atomically before either a
+            # warm-pool hit or a cold runtime creation can consume capacity.
+            if not tenant_scheduler.check_capacity_for_job(self.ledger, job):
+                try:
+                    tenant_scheduler.defer_claim(
+                        self.ledger, job_id, self.worker_id, fence)
+                    log.info("deferred %s for tenant capacity limit", job_id)
+                except (LeaseExpired, StaleFence, InvalidState, LedgerError):
+                    log.warning("could not defer over-limit job %s", job_id)
+                return
+            if not loop_policy.gate_claim(
+                    self.product, job, payload, self.worker_id):
+                return
         driver = "byo_image" if payload.get("kind") == "byo_image_turn" else kind
         adapter = get_runtime(driver, payload)
-        self.ledger.start(job_id, self.worker_id, fence)
+        if not is_agent_turn:
+            self.ledger.start(job_id, self.worker_id, fence)
         _stage(self.product, job_id, "claimed",
                {"runtime_kind": kind, "request_id": payload.get("request_id")})
 
@@ -422,10 +435,13 @@ class Worker:
         beat.start()
         ref = None
         pool_hit = False
+        container_pool_hit = False
         try:
-            deadline = payload.get("hard_deadline_at") if is_agent_turn else None
+            deadline = loop_budget.deadline(self.ledger, job_id) if is_agent_turn else None
+            if deadline is None and is_agent_turn:
+                deadline = payload.get("hard_deadline_at")
             if deadline is not None and time.time() >= deadline:
-                raise TimeoutError("configured Loop deadline exceeded")
+                raise TimeoutError("Loop runtime budget exhausted")
             decision = self.ledger.begin_effect(
                 job_id, "run", request_hash(payload), self.worker_id, fence
             )["decision"]
@@ -446,6 +462,8 @@ class Worker:
             create_spec = dict(payload)
             create_spec["fence"] = fence
             create_spec["job_id"] = job_id
+            from . import runtime_credentials
+            create_spec["tenant_id"] = runtime_credentials.tenant_id(job)
             runtime_cfg = payload.get("runtime_config") or {}
             create_spec["resources"] = runtime_cfg.get("resources") or {}
             max_seconds = (runtime_cfg.get("lifecycle") or {}).get("max_seconds")
@@ -499,21 +517,31 @@ class Worker:
                 if assigned:
                     ref = assigned["pod"]
                     pool_hit = True
-            pool_profile = (kind == "cube" and payload.get("kind") == "agent_turn"
-                            and warm_pool.enabled()
-                            and create_spec.get("template", config.CUBE_TEMPLATE_ID) == config.CUBE_TEMPLATE_ID)
-            if pool_profile:
-                ref = warm_pool.claim(self.ledger, job_id, self.worker_id, fence)
+                    container_pool_hit = True
+            cube_pool_spec = None
+            if (kind == "cube" and payload.get("kind") == "agent_turn"
+                    and warm_pool.enabled()):
+                cube_pool_spec = warm_pool.spec_for_job(payload)
+            if cube_pool_spec:
+                ref = warm_pool.claim(
+                    self.ledger, job_id, self.worker_id, fence,
+                    spec=cube_pool_spec)
                 if ref:
                     adapter.bind(ref, create_spec)
                     pool_hit = True
             if not ref:
-                if pool_profile and adapter.template_fingerprint() != config.CUBE_POOL_TEMPLATE_FINGERPRINT:
-                    raise RuntimeError("runtime template generation changed")
+                if cube_pool_spec:
+                    create_spec = dict(create_spec)
+                    create_spec["network"] = cube_pool_spec["network"]
+                    create_spec["template"] = cube_pool_spec["template"]
+                    if warm_pool.template_fingerprint(
+                            adapter, cube_pool_spec) != cube_pool_spec["template_fingerprint"]:
+                        raise RuntimeError("runtime template generation changed")
                 ref = adapter.create(job_id, job["tenant"], create_spec)
                 self.ledger.record_runtime(job_id, kind, ref, self.worker_id, fence)
-            if (pool_profile and not pool_hit
-                    and adapter.template_fingerprint() != config.CUBE_POOL_TEMPLATE_FINGERPRINT):
+            if (cube_pool_spec and not pool_hit
+                    and warm_pool.template_fingerprint(
+                        adapter, cube_pool_spec) != cube_pool_spec["template_fingerprint"]):
                 raise RuntimeError("runtime template generation changed during creation")
             _stage(self.product, job_id, "runtime_created", {"ref": ref, "pool_hit": pool_hit})
             if is_agent_turn:
@@ -547,10 +575,13 @@ class Worker:
                 if deadline is not None:
                     timeout = min(timeout, math.ceil(deadline - time.time()))
                     if timeout <= 0:
-                        raise TimeoutError("configured Loop deadline exceeded")
-                if pool_hit:
+                        raise TimeoutError("Loop runtime budget exhausted")
+                if container_pool_hit:
+                    # Container pool runner owns the pod and the guest process.
                     result = self._wait_pool_turn(payload.get("turn_id"), timeout)
                 else:
+                    # Cold runtimes and single-use Cube pool guests execute
+                    # the bootstrap command directly.
                     result = adapter.run(ref, command, timeout)
             finally:
                 cancel_watch.set()
@@ -570,7 +601,7 @@ class Worker:
                 turn = self.product.get_turn(payload.get("turn_id"))
                 if not turn or turn.get("state") != "SUCCEEDED":
                     if deadline is not None and time.time() >= deadline:
-                        raise TimeoutError("configured Loop deadline exceeded")
+                        raise TimeoutError("Loop runtime budget exhausted")
                     detail = ""
                     if isinstance(result, dict):
                         stdout_text = str(result.get("stdout") or "").strip()
@@ -592,7 +623,8 @@ class Worker:
                 self.product.finish_tool_invocations_for_job(
                     job_id, "SUCCEEDED")
             _stage(self.product, job_id, "finished", {"state": "SUCCEEDED"})
-            _release(self.ledger, adapter, job_id, ref, delete=not pool_hit)
+            _release(self.ledger, adapter, job_id, ref,
+                     delete=not container_pool_hit)
         except (LeaseExpired, StaleFence):
             log.warning("lease lost for %s; reconciler owns recovery", job_id)
         except Exception as exc:
@@ -618,7 +650,7 @@ class Worker:
                 _close_runtime_turn(self.ledger, self.product, adapter,
                                     job_id, ref, self.worker_id, fence,
                                     payload.get("turn_id"), error=str(exc),
-                                    adopted=False, delete=not pool_hit)
+                                    adopted=False, delete=not container_pool_hit)
                 return
             try:
                 self.ledger.fail(job_id, self.worker_id, fence, str(exc))
@@ -749,6 +781,12 @@ def _close_runtime_turn(ledger, product, adapter, job_id, ref, worker, fence,
                         j=job_id)
             else:
                 message = str(stored_error or error or "runtime execution failed")[:500]
+                if owner_id and con.run(
+                        """SELECT 1 FROM loop_budgets WHERE job_id=:j
+                            AND finished_at IS NULL AND deadline_at<=clock_timestamp()""",
+                        j=job_id):
+                    message = "Loop runtime budget exhausted"
+                    loop_budget.cancel_children(ledger, con, job_id, owner_id)
                 if current != "FAILED":
                     ProductStore.finish_turn_in_transaction(
                         con, turn_id, "FAILED", error=message)
@@ -793,7 +831,7 @@ def _close_runtime_turn(ledger, product, adapter, job_id, ref, worker, fence,
 
 
 def _monitor_adopted(ledger, product, adapter, job_id, ref, worker, fence,
-                     turn_id, deadline):
+                     turn_id, deadline, credentials=None):
     """Follow an adopted runtime until the guest turn finishes or time runs out."""
     next_beat = time.time() + config.HEARTBEAT_SECONDS
     while time.time() < deadline:
@@ -808,6 +846,20 @@ def _monitor_adopted(ledger, product, adapter, job_id, ref, worker, fence,
                 log.exception("adopted heartbeat failed for %s", job_id)
                 return
             next_beat = time.time() + config.HEARTBEAT_SECONDS
+        if credentials:
+            job, token = credentials
+            current = ledger.get(job_id)
+            if (not current or current.get("state") != "RUNNING"
+                    or current.get("owner") != worker or current.get("fence_token") != fence):
+                return
+            try:
+                if adapter.publish_recovery_credential(ref, job, token):
+                    log.info("published recovery credential for job %s fence %s", job_id, fence)
+                credentials = None
+            except Exception as exc:
+                # Kubernetes exceptions can include API response bodies.
+                log.warning("recovery credential delivery failed for job %s (%s)",
+                            job_id, type(exc).__name__)
         try:
             turn = product.get_turn(turn_id)
         except Exception:
@@ -882,10 +934,38 @@ def _adopt_alive(ledger, job, adapter, ref, product, monitor=True):
     if payload.get("hard_deadline_at") is not None:
         deadline = min(deadline, payload["hard_deadline_at"])
 
+    credentials = None
+    pool_transfer = None
+    kind = runtime_kind_of(job)
+    try:
+        if kind == "cube":
+            checker = getattr(ledger, "runtime_pool_claim", None)
+            if checker and checker(job_id, ref):
+                pool_transfer = "cube"
+        elif kind == "container":
+            if container_pool.ContainerPool(ledger).claimed(ref, job_id):
+                pool_transfer = "container"
+    except Exception:
+        log.warning("runtime ownership check failed for %s", job_id, exc_info=True)
+    if (payload.get("kind") in ("agent_turn", "byo_image_turn")
+            and hasattr(adapter, "publish_recovery_credential")
+            and pool_transfer != "container"):
+        # Pooled container pods obtain replacement credentials from the pool
+        # runner channel; every other live runtime receives them through its
+        # own adapter (Pod Secret mount or Cube control plane).  KubeVirt VM
+        # guests use the boot-bound rekey proof channel instead.
+        fenced_job = dict(job, fence_token=fence)
+        if pool_transfer:
+            fenced_job["pool_transfer"] = pool_transfer
+        token = Worker._data_credentials(fenced_job, payload).get("data_token")
+        if token:
+            credentials = (fenced_job, token)
+        else:
+            log.warning("reconciler cannot issue recovery credential for job %s", job_id)
     threading.Thread(
-        target=_monitor_adopted,
-        args=(ledger, product, adapter, job_id, ref, RECOVERY_OWNER, fence,
-              turn["id"], deadline),
+        target=contextvars.copy_context().run,
+        args=(_monitor_adopted, ledger, product, adapter, job_id, ref,
+              RECOVERY_OWNER, fence, turn["id"], deadline, credentials),
         name="adopt-%s" % job_id[:8], daemon=True,
     ).start()
     log.info("adopted live runtime for %s; monitoring turn %s", job_id, turn["id"])
@@ -903,7 +983,6 @@ def reconcile_recovering(ledger, job, adapter_factory=None, product_factory=None
       * unknown adapter/database state leaves the job RECOVERING for the next
         pass instead of guessing.
     """
-    factory = adapter_factory or get_runtime
     job_id = job["id"]
     epoch = job["recovery_epoch"]
     payload = payload_of(job)
@@ -922,7 +1001,10 @@ def reconcile_recovering(ledger, job, adapter_factory=None, product_factory=None
                                     note="control job requeued after lease loss")
         return
     kind = runtime_kind_of(job)
-    adapter = factory(kind, payload)
+    if adapter_factory is None:
+        adapter = get_runtime(kind, payload, ledger=ledger)
+    else:
+        adapter = adapter_factory(kind, payload)
 
     updated = job.get("updated_at")
     if updated is not None:
@@ -1190,7 +1272,6 @@ def _maintain_derived_state(ledger):
 
 
 def _session_idle_loop(ledger):
-    from .product import ProductStore
     product = ProductStore(ledger)
     while True:
         try:
@@ -1240,28 +1321,51 @@ def _weighted_desired(budget, profiles, pending_by_profile, weights):
     return base
 
 
+def _pool_sizer_pass(pool):
+    """One queue-driven per-profile target decision pass."""
+    pending_by_profile = pool.profile_pending() or {"default": 0}
+    targets = pool.targets()
+    profiles = set(pending_by_profile) | {p["profile"] for p in targets}
+    profiles.update(getattr(
+        config, "CONTAINER_POOL_PROFILES", ("default",)))
+    profiles.add("default")
+    weights = {p["profile"]: int(p["weight"]) for p in targets}
+    budget = pool.desired(
+        int(sum(pending_by_profile.values())),
+        cap=max(1, int(getattr(config, "CONTAINER_POOL_MAX", 4))))
+    desired_by_profile = _weighted_desired(
+        budget, profiles, pending_by_profile, weights)
+    applied = {}
+    for profile in sorted(profiles):
+        pending = int(pending_by_profile.get(profile, 0))
+        desired = desired_by_profile[profile]
+        pool.set_target(profile, desired,
+                        pool.ready_count(profile), pending,
+                        weight=weights.get(profile, 1))
+        applied[profile] = {"desired": desired, "pending": pending,
+                            "weight": weights.get(profile, 1)}
+    try:
+        if warm_pool.autoscale_enabled():
+            warm_pool.sizer_pass(pool.ledger)
+    except Exception:
+        log.exception("cube pool sizer failed")
+    return applied
+
+
 def _pool_sizer(ledger):
     from . import container_pool
 
     pool = container_pool.ContainerPool(ledger)
     while True:
         try:
-            pending_by_profile = pool.profile_pending() or {"default": 0}
-            targets = pool.targets()
-            profiles = set(pending_by_profile) | {p["profile"] for p in targets}
-            profiles.add("default")
-            weights = {p["profile"]: int(p["weight"]) for p in targets}
-            budget = pool.desired(int(sum(pending_by_profile.values())))
-            desired_by_profile = _weighted_desired(
-                budget, profiles, pending_by_profile, weights)
-            for profile in sorted(profiles):
-                pending = int(pending_by_profile.get(profile, 0))
-                pool.set_target(profile, desired_by_profile[profile],
-                                pool.ready_count(profile), pending,
-                                weight=weights.get(profile, 1))
+            _pool_sizer_pass(pool)
         except Exception:
             log.exception("pool sizer failed")
-        time.sleep(30)
+        interval = int(getattr(
+            config, "CONTAINER_POOL_SIZER_INTERVAL_SECONDS", 30))
+        cube_interval = int(getattr(
+            config, "CUBE_POOL_SIZER_INTERVAL_SECONDS", 30))
+        time.sleep(max(1, min(interval, cube_interval)))
 
 
 def _memory_retention_loop(ledger):
@@ -1291,11 +1395,17 @@ def reconcile_loop(ledger, adapter_factory=None):
                      name="session-idle", daemon=True).start()
     threading.Thread(target=_pool_sizer, args=(ledger,),
                      name="pool-sizer", daemon=True).start()
+    from . import container_pool_autoscaler
+    threading.Thread(target=container_pool_autoscaler.loop, args=(ledger,),
+                     name="container-pool-autoscaler", daemon=True).start()
     last_sweep = 0
+    product = ProductStore(ledger)
     while True:
         try:
             for tenant_id in ledger.maintenance_tenants():
                 with tenant_context(tenant_id):
+                    loop_policy.expire_waiting(product)
+                    loop_budget.expire_running(product)
                     ledger.expire_leases()
                     for job in ledger.list_recovering():
                         try:
@@ -1330,6 +1440,8 @@ def main(argv=None):
         # not fail on a missing FK target.
         PlatformStore(ledger).init()
         ProductStore(ledger).init()
+        warm_pool.init_schema(ledger)
+        PolicyStore(ledger).init()
 
     startup.run_startup(ledger, [init_database])
     if role == "reconciler":

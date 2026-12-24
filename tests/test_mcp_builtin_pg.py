@@ -2,6 +2,9 @@
 import os
 import unittest
 import uuid
+from unittest.mock import patch
+
+from agentone import config
 
 from agentone.capabilities import CapabilityError, CapabilityStore
 from agentone.store import PlatformStore, token_hash
@@ -55,6 +58,7 @@ class BuiltinMCPTests(unittest.TestCase):
             self.owner, builtin["id"])
         self.assertEqual(refreshed["scope"], "builtin")
 
+    @patch.object(config, "MCP_TOOL_PROJECTION", True)
     def test_builtin_projection_is_isolated_per_owner(self):
         builtin = {s["name"]: s for s in
                    self.caps.list_mcp_servers(self.owner)}["平台内置 MCP"]

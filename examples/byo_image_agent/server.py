@@ -16,6 +16,7 @@ import base64
 import csv
 import json
 import os
+import pathlib
 import threading
 import time
 import urllib.error
@@ -25,16 +26,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA_URL = os.environ['AGENTONE_DATA_URL'].rstrip('/')
 TOKEN = os.environ['AGENTONE_DATA_TOKEN']
+RECOVERY_FILE = os.environ.get('AGENTONE_RECOVERY_TOKEN_FILE')
+FENCE_ERROR = 'job fence has changed'
 CANCEL = threading.Event()
 STATE = {'turn': None, 'state': 'idle'}
+DONE = {}
+DONE_LOCK = threading.Lock()
 
 
-def call(method, path, body=None, timeout=120):
+def _raw_request(method, path, body, token, timeout):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         DATA_URL + path, data=data, method=method,
         headers={'Content-Type': 'application/json',
-                 'Authorization': 'Bearer ' + TOKEN})
+                 'Authorization': 'Bearer ' + token})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(req, timeout=timeout) as response:
@@ -46,6 +51,75 @@ def call(method, path, body=None, timeout=120):
             return exc.code, json.loads(raw)
         except Exception:
             return exc.code, {'error': raw.decode(errors='replace')}
+
+
+def _renew_token():
+    global TOKEN
+    status, body = _raw_request('POST', '/api/data/token', {}, TOKEN, 30)
+    if status == 200 and body.get('token'):
+        TOKEN = body['token']
+        return True
+    return False
+
+
+def _recovery_token():
+    """Read the private replacement credential delivered by the platform."""
+    if not RECOVERY_FILE:
+        return None
+    try:
+        raw = pathlib.Path(RECOVERY_FILE).read_text().strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    if raw.startswith('{'):
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(value, dict):
+            return None
+        owner = value.get('job_id')
+        job = os.environ.get('AGENTONE_JOB_ID')
+        if owner is not None and job and str(owner) != str(job):
+            return None
+        token = value.get('token')
+        return token if isinstance(token, str) and token else None
+    return raw
+
+
+def call(method, path, body=None, timeout=120):
+    """Call the data API with bounded fence-conflict recovery.
+
+    Only an explicit 409 ``job fence has changed`` is retried, and only the
+    rejected request is resent.  A replacement credential must come from the
+    private token file; the old bearer token alone can never renew or upgrade
+    itself.  An accepted response is returned immediately and never retried.
+    """
+    global TOKEN
+    used_token = TOKEN
+    status, payload = _raw_request(method, path, body, used_token, timeout)
+    attempted = {used_token}
+    if status == 401 and _renew_token():
+        used_token = TOKEN
+        attempted.add(used_token)
+        status, payload = _raw_request(method, path, body, used_token, timeout)
+    if (status == 409 and isinstance(payload, dict)
+            and payload.get('error') == FENCE_ERROR and RECOVERY_FILE):
+        deadline = time.monotonic() + 150
+        while time.monotonic() < deadline:
+            replacement = _recovery_token()
+            if replacement and replacement not in attempted:
+                attempted.add(replacement)
+                status, payload = _raw_request(
+                    method, path, body, replacement, timeout)
+                if not (status == 409 and isinstance(payload, dict)
+                        and payload.get('error') == FENCE_ERROR):
+                    if status < 400:
+                        TOKEN = replacement
+                    return status, payload
+            time.sleep(1)
+    return status, payload
 
 
 def summarize(text):
@@ -76,6 +150,9 @@ def summarize(text):
 
 
 def process(turn_id):
+    with DONE_LOCK:
+        if turn_id in DONE:
+            return DONE[turn_id]
     if CANCEL.is_set():
         return {'ok': False, 'state': 'cancelled'}
     status, context = call('GET', '/api/runtime/context')
@@ -119,8 +196,11 @@ def process(turn_id):
         'files': {'report.md': base64.b64encode(report).decode()}})
     if status != 200:
         raise RuntimeError(body.get('error') or 'completion failed')
-    STATE['state'] = 'succeeded'
-    return {'ok': True, 'state': 'succeeded'}
+    result = {'ok': True, 'state': 'succeeded'}
+    with DONE_LOCK:
+        DONE[turn_id] = result
+        STATE.update(turn=turn_id, state='succeeded')
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):

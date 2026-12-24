@@ -523,6 +523,26 @@ class Ledger:
         except (LeaseExpired, StaleFence, InvalidState, LedgerError):
             return False
 
+    def park_for_approval(self, job_id, worker, fence, *, connection):
+        """Release an unstarted claim without making the job claimable."""
+        state, *_ = self._require_owner(connection, job_id, worker, fence)
+        if state != CLAIMED or connection.run(
+                "SELECT 1 FROM ledger_effects WHERE job_id=:j AND state<>'NOT_APPLIED' LIMIT 1", j=job_id):
+            raise InvalidState("only a claim without effects can wait for approval")
+        self._guarded_update(
+            connection, job_id, worker, fence,
+            "state='QUEUED', owner=NULL, lease_until=NULL, not_before='infinity'")
+        self._event(connection, job_id, "approval_waiting")
+
+    def release_approval_wait(self, job_id, *, connection):
+        rows = connection.run(
+            """UPDATE ledger_jobs SET not_before=NULL,updated_at=now()
+                 WHERE id=:j AND state='QUEUED' AND not_before='infinity'
+                 RETURNING id""", j=job_id)
+        if rows:
+            self._event(connection, job_id, "approval_requeued")
+        return bool(rows)
+
     def heartbeat(self, job_id, worker, fence, lease_seconds=60):
         with self._tx() as con:
             return self._guarded_update(
@@ -1101,6 +1121,50 @@ class Ledger:
                     "recovery_resolution", "last_error", "payload", "result"]
             return dict(zip(keys, r))
 
+    def get_privileged(self, job_id):
+        """Platform-side job lookup across tenants (pool/rekey channels only)."""
+        with self._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT id,tenant,tenant_id,kind,state,owner,fence_token,
+                          recovery_epoch,attempts,runtime_kind,runtime_ref,
+                          runtime_state,release_state,release_error,
+                          recovery_resolution,last_error,payload,result
+                     FROM ledger_jobs WHERE id=:j""", j=job_id,
+            )
+            if not rows:
+                return None
+            keys = ["id", "tenant", "tenant_id", "kind", "state", "owner",
+                    "fence_token", "recovery_epoch", "attempts", "runtime_kind",
+                    "runtime_ref", "runtime_state", "release_state",
+                    "release_error", "recovery_resolution", "last_error",
+                    "payload", "result"]
+            return dict(zip(keys, rows[0]))
+
+    def runtime_pool_claim(self, job_id, runtime_ref):
+        """True when a Cube pool guest was transferred to this job in the ledger."""
+        with self._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT e.state,e.runtime_ref,e.job_id,j.state,j.release_state,
+                          j.kind,j.runtime_kind
+                     FROM runtime_pool_entries e
+                     JOIN ledger_jobs j ON j.id=e.job_id
+                    WHERE e.claimed_job_id=:job AND e.runtime_ref=:ref
+                      AND e.state='CLAIMED'""", job=job_id, ref=runtime_ref)
+            if not rows:
+                return False
+            state, ref, parent, pstate, prelease, pkind, pruntime = rows[0]
+            task = con.run(
+                """SELECT runtime_kind,runtime_ref,state FROM ledger_jobs
+                    WHERE id=:j""", j=job_id)
+            if not task:
+                return False
+            return bool(
+                state == "CLAIMED" and ref == runtime_ref
+                and pstate == "SUCCEEDED" and prelease == "TRANSFERRED"
+                and pkind == "warm_pool" and pruntime == "cube"
+                and tuple(task[0][:2]) == ("cube", runtime_ref)
+                and task[0][2] in ("CLAIMED", "RUNNING", "RECOVERING"))
+
     def list_jobs(self, tenant=None, limit=100):
         with self._tx() as con:
             if tenant is None:
@@ -1127,17 +1191,18 @@ class Ledger:
             return [row[0] for row in con.run(
                 """SELECT DISTINCT tenant_id FROM ledger_jobs
                     WHERE state IN ('CLAIMED','RUNNING','RECOVERING')
-                       OR release_state IN ('PENDING','FAILED')""")]
+                       OR release_state IN ('PENDING','FAILED')
+                       OR (state='QUEUED' AND not_before='infinity')""")]
 
     def list_recovering(self):
         with self._tx() as con:
             rows = con.run(
                 """SELECT id,tenant,kind,runtime_kind,runtime_ref,recovery_epoch,
-                          attempts,payload,updated_at
+                          attempts,payload,updated_at,tenant_id
                      FROM ledger_jobs WHERE state='RECOVERING' ORDER BY updated_at"""
             )
             keys = ["id", "tenant", "kind", "runtime_kind", "runtime_ref",
-                    "recovery_epoch", "attempts", "payload", "updated_at"]
+                    "recovery_epoch", "attempts", "payload", "updated_at", "tenant_id"]
             return [dict(zip(keys, r)) for r in rows]
 
     def cancel_job(self, job_id, tenant=None, *, connection=None):

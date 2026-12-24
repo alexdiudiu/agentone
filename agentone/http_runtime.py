@@ -11,14 +11,15 @@ import urllib.error
 import urllib.request
 
 from . import config
-from .runtime import ContainerRuntime, _data_env, _proxy_env
+from .runtime import (ContainerRuntime, RECOVERY_CREDENTIAL_PATH,
+                      RECOVERY_CREDENTIAL_VOLUME, _data_env, _proxy_env)
 
 
 class HttpContainerRuntime(ContainerRuntime):
     kind = 'container'
 
-    def __init__(self, namespace=None):
-        super().__init__(namespace=namespace, image=None)
+    def __init__(self, namespace=None, ledger=None):
+        super().__init__(namespace=namespace, image=None, ledger=ledger)
         self._specs = {}
 
     def _name(self, job_id):
@@ -32,12 +33,27 @@ class HttpContainerRuntime(ContainerRuntime):
             raise RuntimeError('BYO image reference missing')
         labels = self._labels(job_id, tenant, spec.get('fence'))
         labels['agentone.io/kind'] = 'byo_image'
+        pod_name = self._name(job_id)
+        recovery_credential = bool(
+            spec.get('data_token') and spec.get('kind') == 'byo_image_turn'
+            and spec.get('fence') is not None)
+        volumes = mounts = None
+        if recovery_credential:
+            volumes = [kc.V1Volume(
+                name=RECOVERY_CREDENTIAL_VOLUME,
+                secret=kc.V1SecretVolumeSource(
+                    secret_name=pod_name + '-recovery', optional=True,
+                    default_mode=0o400))]
+            mounts = [kc.V1VolumeMount(
+                name=RECOVERY_CREDENTIAL_VOLUME, mount_path=RECOVERY_CREDENTIAL_PATH,
+                read_only=True)]
         body = kc.V1Pod(
-            metadata=kc.V1ObjectMeta(name=self._name(job_id), labels=labels),
+            metadata=kc.V1ObjectMeta(name=pod_name, labels=labels),
             spec=kc.V1PodSpec(
                 restart_policy='Never',
                 automount_service_account_token=False,
                 enable_service_links=False,
+                volumes=volumes,
                 active_deadline_seconds=config.TASK_TIMEOUT_SECONDS + 120,
                 image_pull_secrets=(
                     [kc.V1LocalObjectReference(name=config.REGISTRY_PULL_SECRET)]
@@ -59,9 +75,13 @@ class HttpContainerRuntime(ContainerRuntime):
                                        if image.startswith(config.REGISTRY_HOST + '/')
                                        else 'Never'),
                     ports=[kc.V1ContainerPort(container_port=8080)],
+                    volume_mounts=mounts,
                     env=[kc.V1EnvVar(name=k, value=v)
                          for k, v in {**_proxy_env(),
                                       **_data_env(spec),
+                                      **({'AGENTONE_RECOVERY_TOKEN_FILE':
+                                          RECOVERY_CREDENTIAL_PATH + '/token'}
+                                         if recovery_credential else {}),
                                       'AGENTONE_TURN_ID': str(spec.get('turn_id') or ''),
                                       'AGENTONE_SESSION_ID': str(spec.get('session_id') or ''),
                                       }.items()],
@@ -83,7 +103,7 @@ class HttpContainerRuntime(ContainerRuntime):
         self._specs[self._name(job_id)] = dict(spec)
         deadline = time.time() + 90
         while time.time() < deadline:
-            pod = self._core.read_namespaced_pod(self._name(job_id), self.namespace)
+            pod = self._core.read_namespaced_pod(pod_name, self.namespace)
             ready = any(cond.type == 'Ready' and cond.status == 'True'
                         for cond in (pod.status.conditions or []))
             if ready and pod.status.pod_ip:
@@ -92,7 +112,7 @@ class HttpContainerRuntime(ContainerRuntime):
                 image_id = (statuses[0].image_id or '') if statuses else ''
                 if digest and digest not in image_id.lower():
                     try:
-                        self._core.delete_namespaced_pod(self._name(job_id), self.namespace)
+                        self._core.delete_namespaced_pod(pod_name, self.namespace)
                     except Exception:
                         pass
                     raise RuntimeError('BYO image digest mismatch: %s' % image_id)

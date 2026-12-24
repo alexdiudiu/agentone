@@ -114,6 +114,47 @@ class V65MultitenantPGTests(unittest.TestCase):
                 "SELECT count(*) FROM tenant_members WHERE user_id=:u", u=self.u_a)
             self.assertEqual(int(b_rows[0][0]), 0)
 
+    def test_builtin_code_release_and_lifecycle_in_nondefault_tenant(self):
+        from unittest.mock import patch
+        from agentone import config
+        from agentone.capabilities import CapabilityStore
+        from agentone.lifecycle import LifecycleStore
+
+        caps = CapabilityStore(self.db)
+        caps.init()
+        caps.init()  # Schema setup also runs when preview Pods restart.
+        with L.tenant_context(self.tenant_a["id"]):
+            private = caps.create_tool(self.u_a, "private-" + self.x)["id"]
+        tenant = self.tenant_b["id"]
+        with L.tenant_context(tenant):
+            tools = {tool["id"] for tool in caps.list_tools(self.u_b)}
+            self.assertIn("builtin-code", tools)
+            self.assertNotIn(private, tools)
+            self.assertEqual(caps.get_tool_version(self.u_b, "builtin-code-v1")["state"], "ACTIVE")
+            with self.db._tx() as con:
+                self.assertEqual(con.run(
+                    "UPDATE tool_versions SET state='OFFLINE' "
+                    "WHERE id='builtin-code-v1' RETURNING id"), [])
+            agent = self.store.create_agent(self.u_b, "Code policy test", "container", {})
+            version = self.product.create_version(
+                self.u_b, agent, "configured", "container", "instructions",
+                capabilities={"tools": {"code": True}, "tool_version_ids": ["builtin-code-v1"]})
+            publication = self.product.publish(self.u_b, agent, version["id"])["id"]
+            service = self.product.deploy(self.u_b, agent, publication, "Code service")["id"]
+            session = self.product.create_session(self.u_b, service, "Code session")["id"]
+            with patch.object(config, "SANDBOX_TEMPLATES", True):
+                tool_session = caps.get_or_create_tool_session(
+                    self.u_b, session, "builtin-code-v1")
+            self.assertEqual(tool_session["sandbox_template_version_id"],
+                             "builtin-code-sandbox-v1")
+            lifecycle = LifecycleStore(self.db)
+            self.assertEqual(lifecycle.transition(
+                self.u_b, "deployments", service, "offline", "tester")["state"], "OFFLINE")
+            with self.db._tx() as con:
+                self.assertEqual(con.run(
+                    "SELECT tenant_id FROM audit_events WHERE resource=:r "
+                    "AND action='deployments.offline'", r="deployments:" + service), [[tenant]])
+
 
 if __name__ == "__main__":
     unittest.main()

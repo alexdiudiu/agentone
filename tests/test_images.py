@@ -64,9 +64,9 @@ class ImagePostgresTests(unittest.TestCase):
 
     def setUp(self):
         with self.db._tx() as con:
-            con.run("DELETE FROM agent_drafts WHERE agent_id='a1'")
-            con.run("DELETE FROM agent_versions WHERE agent_id='a1'")
-            con.run("DELETE FROM platform_agents WHERE id='a1'")
+            con.run("DELETE FROM agent_drafts WHERE agent_id='image-a1'")
+            con.run("DELETE FROM agent_versions WHERE agent_id='image-a1'")
+            con.run("DELETE FROM platform_agents WHERE id='image-a1'")
             for table in ("registry_accounts", "image_captures",
                           "image_credentials", "image_versions",
                           "image_repositories"):
@@ -234,15 +234,15 @@ class ImagePostgresTests(unittest.TestCase):
             "u1", repo["id"], DIGEST, "container", 1024)
         with self.db._tx() as con:
             con.run("""INSERT INTO platform_agents(id,user_id,name,runtime_kind)
-                       VALUES('a1','u1','agent','container')
+                       VALUES('image-a1','u1','agent','container')
                        ON CONFLICT (id) DO NOTHING""")
             con.run("""INSERT INTO agent_drafts(id,agent_id,owner_id,mode,
                              runtime_kind,image_ref,image_digest,tenant_id)
-                       VALUES('d1','a1','u1','byo_image','container','ref',:d,'default')
+                       VALUES('image-d1','image-a1','u1','byo_image','container','ref',:d,'default')
                        ON CONFLICT (agent_id) DO UPDATE SET image_digest=:d""", d=DIGEST)
             con.run("""INSERT INTO agent_versions(id,agent_id,owner_id,seq,mode,
                              runtime_kind,image_ref,image_digest,tenant_id)
-                       VALUES('v1','a1','u1',1,'byo_image','container','ref',:d,'default')
+                       VALUES('image-v1','image-a1','u1',1,'byo_image','container','ref',:d,'default')
                        ON CONFLICT (id) DO NOTHING""", d=DIGEST)
         versions = self.images.list_versions("u1", repo["id"])
         self.assertTrue(versions[0]["in_use"])
@@ -254,8 +254,8 @@ class ImagePostgresTests(unittest.TestCase):
         with self.assertRaisesRegex(images.ImageError, "still referenced"):
             self.images.set_repository_state("u1", repo["id"], "delete")
         with self.db._tx() as con:
-            con.run("DELETE FROM agent_drafts WHERE agent_id='a1'")
-            con.run("DELETE FROM agent_versions WHERE id='v1'")
+            con.run("DELETE FROM agent_drafts WHERE agent_id='image-a1'")
+            con.run("DELETE FROM agent_versions WHERE id='image-v1'")
         deleted = self.images.set_repository_state("u1", repo["id"], "delete")
         self.assertEqual(deleted["state"], "DELETED")
 

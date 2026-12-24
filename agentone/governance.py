@@ -3,7 +3,8 @@ import hashlib
 import json
 import uuid
 
-from . import config
+from provider.task_ledger import _effective_tenant
+
 from .lifecycle import lock_owner, require_active, LifecycleError as ProductError
 
 
@@ -15,7 +16,7 @@ def failure_explanation(state, error='', tools=None):
     if state not in ('FAILED', 'CANCELLED'):
         return {'source': None, 'termination': termination, 'summary': '无失败', 'needs_review': False}
     categories = [
-        ('POLICY', ('forbidden', 'unauthorized', 'not authorized', 'denied', 'quota', 'revoked', 'allowlist', 'budget', 'permission', '审批', '授权')),
+        ('POLICY', ('forbidden', 'unauthorized', 'not authorized', 'denied', 'quota', 'revoked', 'allowlist', 'budget', 'permission', 'loop approval', 'tool approval', '审批', '授权')),
         ('INPUT', ('invalid input', 'invalid json', 'input required', 'invalid request', '输入')),
         ('MODEL', ('model connection', 'model provider', 'model call', 'anthropic', 'openai', '模型')),
         ('TOOL', ('tool runtime', 'mcp', 'tool invocation', 'browser', '工具')),
@@ -38,7 +39,7 @@ class GovernanceStore:
     def _service(self, con, owner, deployment_id):
         rows = con.run("""SELECT agent_id,generation FROM agent_deployments
                           WHERE id=:d AND owner_id=:o AND tenant_id=:t AND state='ACTIVE' FOR UPDATE""",
-                       d=deployment_id,o=owner,t=config.TENANT_ID)
+                       d=deployment_id,o=owner,t=_effective_tenant())
         if not rows:
             raise ProductError('active service not found')
         require_active(con,owner,'agents',rows[0][0])

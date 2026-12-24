@@ -1,0 +1,31 @@
+# v72.1 Container pool autoscaler: read labeled pool Deployments/Pods and
+# patch only the replica count of pool Deployments in the agentone-pool
+# namespace.  No create/delete/exec/patch-pod permission is granted; scaling
+# creates/removes Pods only through the Kubernetes Deployment controller.
+# Roll back by deleting the RoleBinding and Role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentone-container-pool-autoscaler
+  namespace: agentone-pool
+rules:
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "watch", "patch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentone-container-pool-autoscaler
+  namespace: agentone-pool
+subjects:
+- kind: ServiceAccount
+  name: agentone
+  namespace: agentone-system
+roleRef:
+  kind: Role
+  name: agentone-container-pool-autoscaler
+  apiGroup: rbac.authorization.k8s.io

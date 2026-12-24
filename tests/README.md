@@ -39,6 +39,56 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
   启动真实 API Handler 与两个合成 Runner，输出仅含脱敏标签与状态结论。
   运行：`LEDGER_DSN=... python tests/container_pool_runner_isolation.py`。
 
+## v72.4 最小版用量对账（2026-12-24）
+
+- `tests/test_usage_reconciliation.py`（local）：turn 入队用量事件键
+  `turn:<turn_id>`、崩溃后重放补齐缺失用量且带同一键、模型用量事件键与
+  session 租户传递、同一请求 primary/backup 事件键分离及无请求 ID 时逐次
+  调用独立键。
+- `tests/test_usage_reconciliation_pg.py`（独立 PostgreSQL）：turn 挂接 Job
+  后崩溃缺失用量在重放时补记且只记一次；并发同事件写入收敛为一条；同一
+  Job 下独立第二次模型消费正常计入；primary 失败/backup 成功分别记录；
+  历史 NULL `event_key` 行兼容且不被重复补记；跨租户显式归属与同键隔离；
+  租户/服务汇总及模型按连接汇总核对。
+
+## v72.3 多租户公平调度（2026-12-24）
+
+- `tests/test_tenant_scheduler.py`（local）：有效租户限额（平台天花板 + 租户
+  覆盖）、运行时 kind、租户选择器（跳过限额租户、active 低优先、LRU、队头年龄、
+  控制任务不被运行时限额阻塞）。
+- `tests/test_tenant_scheduler_pg.py`（独立 PostgreSQL）：并发公平领取不超限、
+  租户内 FIFO/LRU、低流量租户在高流量未满额时优先、release pending/
+  RECOVERING/adopt/retry 槽位不重复、Worker.handle 超限提前 defer 且无
+  effect/runtime、Container assign 与 Cube claim 限额、服务准入与有效租户限额
+  一致、租户配额 inflight_limit 存储校验；`test_container_pool.py` 增补
+  READY 条目 `last_assigned_at` 轮转。
+- 预览验收：候选 03 上完成 Container/Cube ×（租户限额、低流量机会、停流后
+  容量再分配）真实合成 BYO turn，输出见 `output/v72.3-tenant-fair/evidence-03/`。
+
+## v72.2 Cube 预热池自动扩缩（2026-12-24）
+
+- `tests/test_cube_pool_autoscaler.py`（local）：池规格/模板/网络指纹隔离、
+  静态模式保持、按规格模板取指纹、CubeRuntime 网络与池 metadata/重复发现。
+- `tests/test_cube_pool_autoscale_pg.py`（独立 PostgreSQL）：跨租户 Cube
+  队列 sizer 与同名 Container 目标隔离、双池自动扩容与归属、缩容延迟/上下限/
+  CLAIMED 保护、创建超时（已创建/未创建/重复）、删除超时（删除前/后）、失效
+  目标、控制器重启收敛、崩溃后未知创建核对与 claim/回收并发互斥。
+- `tests/cube_pool_autoscale_isolation.py`：仅在独立 `*_test` 数据库运行，
+  使用真实 ledger/CubePoolManager 与可注入超时的假 Cube 适配器，验证规格隔离、
+  创建/删除超时重试、无重复/无误删/无虚假释放与失效目标。运行：
+  `LEDGER_DSN=... python tests/cube_pool_autoscale_isolation.py`。
+
+## v72.1 Container 预热池自动扩缩（2026-12-24）
+
+- `tests/test_pool_autoscaler.py`（local）：目标 clamp、缺失/过期目标不动作、
+  扩容、缩容延迟、在途 CLAIMED 保护、原子 drain、控制器重启与 API 失败重试、
+  重复 profile 与 Kubernetes 适配器映射。
+- `tests/test_container_pool.py`（独立 PostgreSQL）：`pool_targets.draining`
+  drain 门禁、条目 RETIRED 回收、跨租户队列 sizer 回归、控制器与双 profile 扩缩。
+- `tests/container_pool_autoscale_isolation.py`：仅在独立 `*_test` 数据库运行，
+  使用真实 ledger/ContainerPool/sizer 与假 Deployment/Pod scaler 验证完整扩缩、
+  缩容保护、重启与异常恢复。运行：`LEDGER_DSN=... python tests/container_pool_autoscale_isolation.py`。
+
 ## v68.2 Loop 运行预算
 
 `tests/test_loop_budget_pg.py` 随 postgres 分组运行，验证模型与工具调用并发重试、参数冲突、旧 fence、超额终态、运行时长到期后的资源释放，以及暂停、预算继承、并发恢复和取消后的续跑拒绝。用全新的独立 PostgreSQL 实例运行该组时，先创建 `agentone_app` 角色，让测试的数据库名检查可以切换角色。随后由 schema 初始化配置权限。测试连接指向独立 `*_test` 库。

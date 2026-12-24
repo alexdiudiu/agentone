@@ -227,6 +227,18 @@ def _tool_file_path_ok(path):
     return all(part not in ("", ".", "..") for part in path.split("/"))
 
 
+def _model_usage_event_keys(body):
+    """Per-attempt usage event keys for one admitted model request.
+
+    One primary attempt and, only when it actually runs, one backup attempt are
+    distinct metered events under the same job; replaying the same request's
+    usage write cannot add another event.
+    """
+    request_key = body.get("budget_request_id") or uuid.uuid4().hex
+    return ("inference:%s:primary" % request_key,
+            "inference:%s:backup" % request_key)
+
+
 def _tool_invocation_key(parent_job_id, invocation):
     if not isinstance(invocation, dict):
         raise ProductError("tool invocation requires step and ordinal")
@@ -4524,6 +4536,7 @@ class Handler(BaseHTTPRequestHandler):
                     principal, job, "model", body, legacy_limit=budget["max_model_calls"]):
                 return
             started = time.monotonic()
+            primary_event, backup_event = _model_usage_event_keys(body)
             primary_id = session.get("model_connection_id")
             backup_id = session.get("backup_model_connection_id")
             streaming = body.get("stream") is True
@@ -4551,7 +4564,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = run_model(primary_id)
             except (ModelError, ModelGatewayError) as exc:
                 self.product.record_model_usage(
-                    session, job, "inference", primary_id, started)
+                    session, job, "inference", primary_id, started,
+                    event_key=primary_event)
                 if (not backup_id or backup_id == primary_id or streaming):
                     self.product.audit(session["owner_id"], "workload", "model.denied",
                                        "turn:" + turn["id"], {"error": str(exc)})
@@ -4569,7 +4583,8 @@ class Handler(BaseHTTPRequestHandler):
                          "error": primary_error})
                 except (ModelError, ModelGatewayError) as backup_exc:
                     self.product.record_model_usage(
-                        session, job, "inference", backup_id, started)
+                        session, job, "inference", backup_id, started,
+                        event_key=backup_event)
                     self.product.audit(
                         session["owner_id"], "workload", "model.failover_failed",
                         "turn:" + turn["id"],
@@ -4579,7 +4594,9 @@ class Handler(BaseHTTPRequestHandler):
             self.product.update_execution(
                 job, input_tokens=int(usage.get("input_tokens") or 0),
                 output_tokens=int(usage.get("output_tokens") or 0))
-            self.product.record_model_usage(session, job, "inference", connection_id, started, result)
+            self.product.record_model_usage(
+                session, job, "inference", connection_id, started, result,
+                event_key=backup_event if result.get("failover") else primary_event)
             return self._send(200, result)
 
         if self.path == "/api/runtime/stage":
@@ -5157,9 +5174,15 @@ class Handler(BaseHTTPRequestHandler):
             version_limit = body.get("version_limit")
             session_limit = body.get("session_limit")
             usage_limit = body.get("usage_limit")
+            inflight_limit = body.get("inflight_limit")
+            if inflight_limit is not None and (
+                    type(inflight_limit) is not int
+                    or not 1 <= inflight_limit <= 10000):
+                return self._send(400, {"error": "inflight_limit must be 1-10000"})
             try:
                 result = self.store.set_tenant_quota(
-                    tenant_id, version_limit, session_limit, usage_limit)
+                    tenant_id, version_limit, session_limit, usage_limit,
+                    inflight_limit=inflight_limit)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             with tenant_context(tenant_id):

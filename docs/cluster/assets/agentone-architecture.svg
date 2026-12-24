@@ -1,0 +1,55 @@
+<svg role="img" viewBox="0 0 680 296" width="100%">
+  <title>AgentOne 整体技术架构</title>
+  <desc>顶部产品能力层，中部 Container/Cube/VM 三运行时，底部编排、存储与网络底座</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
+      markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A"
+        stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t { font-family: sans-serif; font-size: 13px; fill: #2C2C2A; }
+    .ts { font-family: sans-serif; font-size: 12px; fill: #5F5E5A; }
+    .th { font-family: sans-serif; font-size: 14px; font-weight: 500; fill: #2C2C2A; }
+    .c-blue rect { fill: #E6F1FB; stroke: #185FA5; }
+    .c-gray rect { fill: #F1EFE8; stroke: #5F5E5A; }
+  </style>
+
+  <g class="c-blue">
+    <rect x="40" y="40" width="600" height="56" rx="12" stroke-width="0.5"/>
+    <text class="th" x="340" y="58" text-anchor="middle" dominant-baseline="central">产品能力层</text>
+    <text class="ts" x="340" y="78" text-anchor="middle" dominant-baseline="central">Agent 构建 · 版本发布 · 会话执行 · 工具/MCP · 记忆/模型治理</text>
+  </g>
+  <line x1="340" y1="96" x2="340" y2="128" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <g class="c-blue">
+    <rect x="80" y="130" width="160" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="160" y="150" text-anchor="middle" dominant-baseline="central">Container</text>
+    <text class="ts" x="160" y="170" text-anchor="middle" dominant-baseline="central">runc 容器</text>
+    <rect x="260" y="130" width="160" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="340" y="150" text-anchor="middle" dominant-baseline="central">microVM</text>
+    <text class="ts" x="340" y="170" text-anchor="middle" dominant-baseline="central">CubeSandbox</text>
+    <rect x="440" y="130" width="160" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="520" y="150" text-anchor="middle" dominant-baseline="central">VM</text>
+    <text class="ts" x="520" y="170" text-anchor="middle" dominant-baseline="central">KubeVirt</text>
+  </g>
+  <line x1="160" y1="186" x2="160" y2="218" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="340" y1="186" x2="340" y2="218" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="520" y1="186" x2="520" y2="218" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <g class="c-gray">
+    <rect x="80" y="220" width="120" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="140" y="240" text-anchor="middle" dominant-baseline="central">编排</text>
+    <text class="ts" x="140" y="260" text-anchor="middle" dominant-baseline="central">K8s 5 节点</text>
+    <rect x="216" y="220" width="120" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="276" y="240" text-anchor="middle" dominant-baseline="central">存储</text>
+    <text class="ts" x="276" y="260" text-anchor="middle" dominant-baseline="central">独立 Ceph</text>
+    <rect x="352" y="220" width="120" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="412" y="240" text-anchor="middle" dominant-baseline="central">网络</text>
+    <text class="ts" x="412" y="260" text-anchor="middle" dominant-baseline="central">VPC/出口代理</text>
+    <rect x="488" y="220" width="112" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="544" y="240" text-anchor="middle" dominant-baseline="central">账本</text>
+    <text class="ts" x="544" y="260" text-anchor="middle" dominant-baseline="central">PG+fencing</text>
+  </g>
+</svg>

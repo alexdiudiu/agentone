@@ -121,6 +121,7 @@ EGRESS_NO_PROXY = os.environ.get(
 
 # Batch A product execution image (Python available in every runtime).
 AGENT_IMAGE = os.environ.get("AGENTONE_AGENT_IMAGE", "agentone/phase1:p3-hardening-v4")
+TENANT_SESSION_TTL = int(os.environ.get("AGENTONE_TENANT_SESSION_TTL", "14400"))
 MODEL_BASE_URL = os.environ.get("AGENTONE_MODEL_BASE_URL", "")
 MODEL_NAME = os.environ.get("AGENTONE_MODEL_NAME", "")
 MODEL_KEY = os.environ.get("AGENTONE_MODEL_KEY", "")
@@ -133,6 +134,9 @@ MODEL_ALLOWED_ORIGINS = tuple(
     if item.strip()
 )
 MODEL_CONNECT_TIMEOUT_SECONDS = _int("AGENTONE_MODEL_CONNECT_TIMEOUT_SECONDS", 15)
+APPLICATION_HTTP_REQUESTS_PER_MINUTE = max(
+    1, _int("AGENTONE_APPLICATION_HTTP_REQUESTS_PER_MINUTE", 120))
+ENDPOINT_PUBLIC_URL = os.environ.get("AGENTONE_ENDPOINT_PUBLIC_URL", "")
 DATA_API_URL_MICROVM = os.environ.get(
     "AGENTONE_DATA_API_URL_MICROVM",
     "http://%s:30088" % CUBE_PROXY_NODE_IP)
@@ -165,6 +169,29 @@ AUTO_RESUME_MAX_AGE_SECONDS = _int("AGENTONE_AUTO_RESUME_MAX_AGE_SECONDS", 86400
 CONTAINER_POOL_TARGET = max(0, min(2, _int("AGENTONE_CONTAINER_POOL_TARGET", 0)))
 CONTAINER_POOL_TTL = max(30, min(600, _int("AGENTONE_CONTAINER_POOL_TTL", 120)))
 CONTAINER_POOL_TOKEN = os.environ.get("AGENTONE_CONTAINER_POOL_TOKEN", "")
+# v72.1 Container pool autoscaler.  The static AGENTONE_CONTAINER_POOL_TARGET
+# remains the manual mode switch; autoscale mode is opt-in and consumes the
+# existing pool_targets decisions to scale labeled Runner Deployments.
+CONTAINER_POOL_AUTOSCALE = os.environ.get(
+    "AGENTONE_CONTAINER_POOL_AUTOSCALE", "").lower() in (
+        "1", "true", "yes", "on")
+CONTAINER_POOL_MAX = max(0, min(8, _int("AGENTONE_CONTAINER_POOL_MAX", 4)))
+CONTAINER_POOL_MIN = max(0, min(
+    CONTAINER_POOL_MAX, _int("AGENTONE_CONTAINER_POOL_MIN", 0)))
+CONTAINER_POOL_SCALE_DOWN_DELAY_SECONDS = max(0, min(
+    3600, _int("AGENTONE_CONTAINER_POOL_SCALE_DOWN_DELAY_SECONDS", 60)))
+CONTAINER_POOL_TARGET_MAX_AGE_SECONDS = max(30, min(
+    3600, _int("AGENTONE_CONTAINER_POOL_TARGET_MAX_AGE_SECONDS", 180)))
+CONTAINER_POOL_AUTOSCALE_INTERVAL_SECONDS = max(1, min(
+    60, _int("AGENTONE_CONTAINER_POOL_AUTOSCALE_INTERVAL_SECONDS", 5)))
+CONTAINER_POOL_SIZER_INTERVAL_SECONDS = max(1, min(
+    300, _int("AGENTONE_CONTAINER_POOL_SIZER_INTERVAL_SECONDS", 30)))
+CONTAINER_POOL_NAMESPACE = os.environ.get(
+    "AGENTONE_CONTAINER_POOL_NAMESPACE", "agentone-pool")
+CONTAINER_POOL_PROFILES = tuple(
+    item.strip() for item in os.environ.get(
+        "AGENTONE_CONTAINER_POOL_PROFILES", "default").split(",")
+    if item.strip()) or ("default",)
 REGISTRY_TOKEN_KEY_FILE = os.environ.get("AGENTONE_REGISTRY_TOKEN_KEY_FILE", "")
 REGISTRY_TOKEN_SERVICE = os.environ.get("AGENTONE_REGISTRY_TOKEN_SERVICE",
                                         "agentone-registry")
@@ -215,6 +242,27 @@ BROWSER_NO_PROXY = tuple(
 CUBE_WARM_POOL_TARGET = max(0, min(2, _int("AGENTONE_CUBE_WARM_POOL_TARGET", 0)))
 CUBE_WARM_POOL_TTL = max(30, min(180, _int("AGENTONE_CUBE_WARM_POOL_TTL", 120)))
 CUBE_POOL_TEMPLATE_FINGERPRINT = os.environ.get("AGENTONE_CUBE_POOL_TEMPLATE_FINGERPRINT", "")
+# v72.2 Cube warm-pool autoscaler.  Static AGENTONE_CUBE_WARM_POOL_TARGET is
+# unchanged and remains the manual mode switch.  Auto mode reads desired
+# capacity from cube_pool_targets (written by the shared pool-sizer) and only
+# operates pool specs explicitly configured for this controller.
+CUBE_POOL_AUTOSCALE = os.environ.get(
+    "AGENTONE_CUBE_POOL_AUTOSCALE", "").lower() in (
+        "1", "true", "yes", "on")
+CUBE_POOL_MAX = max(0, min(8, _int("AGENTONE_CUBE_POOL_MAX", 4)))
+CUBE_POOL_MIN = max(0, min(
+    CUBE_POOL_MAX, _int("AGENTONE_CUBE_POOL_MIN", 0)))
+CUBE_POOL_SCALE_DOWN_DELAY_SECONDS = max(0, min(
+    3600, _int("AGENTONE_CUBE_POOL_SCALE_DOWN_DELAY_SECONDS", 60)))
+CUBE_POOL_TARGET_MAX_AGE_SECONDS = max(30, min(
+    3600, _int("AGENTONE_CUBE_POOL_TARGET_MAX_AGE_SECONDS", 180)))
+CUBE_POOL_AUTOSCALE_INTERVAL_SECONDS = max(1, min(
+    60, _int("AGENTONE_CUBE_POOL_AUTOSCALE_INTERVAL_SECONDS", 2)))
+CUBE_POOL_SIZER_INTERVAL_SECONDS = max(1, min(
+    300, _int("AGENTONE_CUBE_POOL_SIZER_INTERVAL_SECONDS", 30)))
+CUBE_POOL_CREATE_RECOVERY_SECONDS = max(0, min(
+    300, _int("AGENTONE_CUBE_POOL_CREATE_RECOVERY_SECONDS", 15)))
+CUBE_POOL_SPECS = os.environ.get("AGENTONE_CUBE_POOL_SPECS", "").strip()
 
 # v55: service admission is opt-in. When disabled, the legacy create/enqueue
 # path is unchanged. Tenant and tool-consumer limits are platform capacity

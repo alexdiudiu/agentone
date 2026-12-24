@@ -11,6 +11,7 @@ data:
   AGENTONE_TASK_TIMEOUT_SECONDS: "1800"
   AGENTONE_VM_BOOT_SECONDS: "150"
   AGENTONE_DATA_API_URL: http://agentone-preview-api.agentone-system.svc.cluster.local:80
+  AGENTONE_ENDPOINT_PUBLIC_URL: http://172.16.3.14:30091
   AGENTONE_WORKLOAD_TOKEN_TTL: "900"
   AGENTONE_CUBE_EGRESS_ALLOW: 172.16.3.11/32
   AGENTONE_AGENT_IMAGE: docker.io/agentone/phase1@sha256:558634f4fbefb2787b8c793d7fbb0c5defa82140d006c777364cffc5308d56fe
@@ -157,6 +158,8 @@ spec:
         env:
         - name: AGENTONE_DB_DSN
           valueFrom: {secretKeyRef: {name: agentone-preview-db, key: dsn}}
+        - name: AGENTONE_WORKLOAD_KEY
+          valueFrom: {secretKeyRef: {name: agentone-auth, key: token}}
         - name: AWS_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: agentone-s3, key: AWS_ACCESS_KEY_ID}}
         - name: AWS_SECRET_ACCESS_KEY

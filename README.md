@@ -2,9 +2,9 @@
 
 集群版历史：[基础部署至 v46 迭代记录](docs/cluster/集群版迭代记录-v1-v46.md)（版本口径、验收里程碑及未完成项）。
 
-## 当前发布（2026-12-05）
+## 当前发布（2026-12-21）
 
-生产与预览均为 **自定义镜像候选 26**（`sha256:e5aff1fc…`），新增显式发布、沙箱能力槽位绑定、内置 MCP 注册迁移，等待 UI 验证，生产未升级。候选/线上隔离、发布校验与差异、完整回退、工单恢复/取消、失败解释及 Execution 证据已交付；控制台采用纯文字侧栏的新桌面样式。实际范围、验证边界、备份和回退见 [v59 发布记录](docs/cluster/v59-正式发布-20261204.md)、[v60 预览验收](docs/cluster/v60-预览验收-20261205.md) 与 [v60 生产发布](docs/cluster/v60-生产发布-20261205.md)。后文旧版本描述保留为历史记录。
+生产已发布 **v69**，生产与预览镜像清单摘要为 `sha256:f92a70be…`。本次覆盖租户与 Workspace、工具审批、Loop 预算及暂停恢复，以及外部应用通过 HTTP、MCP 和 A2A 接入。生产就绪和既有 Workspace 只读检查通过。真实模型调用与 SSE 在预览验收。见 [v69 生产发布](docs/cluster/v69-生产发布-20261221.md) 和 [v69 最终预览验收](docs/cluster/v69-SSE与全量回归修复-20261221.md)。
 
 AgentOne 面向企业与开发者提供 Agent 构建、接入、版本发布和运行管理。支持配置式 Standard Loop 与 BYO；目标包括客户自定义镜像接入，以及模型、工具、知识和记忆治理。
 
@@ -18,9 +18,9 @@ Batch A/B 与控制台已在既定边界内交付；后续模型网关、Memory 
 - 仓库：[alexdiudiu/agentone](https://github.com/alexdiudiu/agentone)；本地归并与历史保留规则见[工作区归并记录](docs/cluster/仓库归并与后续开发入口-2026-11-28.md)。
 - 产品依据：[产品目标与功能基线](docs/cluster/AgentOne-产品目标与功能基线.md)。
 - 正式入口：<http://172.16.3.14:30088/>；预览入口：<http://172.16.3.14:30091/>。令牌由节点私有文件领取。
-- 当前镜像来源见 [v59 源码摘要清单](deploy/phase1/v59-release-20261204.json)；`74ffeb8` 是 2026-11-28 的历史构建基线，不代表当前镜像。
+- 当前镜像与回退摘要见 [v69 生产发布](docs/cluster/v69-生产发布-20261221.md)。
 
-当前仅适合受控内部试用：单实例 PostgreSQL；单租户起点；无完整多租户 IAM/SSO、计费、多区域或 HA/DR/SLO 承诺。microVM 为 proxy-only，不承诺 VPC 二层或 guest 本地 DNS；VM 根盘为临时 containerDisk。网络安全遗留、模型 Key 轮换和产品层故障恢复演练的关闭状态须以实际证据为准。
+当前仅适合受控内部试用：单实例 PostgreSQL；已启用租户隔离；无完整企业级 IAM/SSO、计费、多区域或 HA/DR/SLO 承诺。microVM 为 proxy-only，不承诺 VPC 二层或 guest 本地 DNS；VM 根盘为临时 containerDisk。网络安全遗留、模型 Key 轮换和产品层故障恢复演练的关闭状态须以实际证据为准。
 
 ## 先读这些
 

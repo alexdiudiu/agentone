@@ -261,6 +261,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertIn("jobs", overview)
         self.assertIn("failed", overview)
 
+    @patch.object(config, "MODEL_KEK", "fixture-only-key-encryption")
     def test_notification_channels(self):
         with mock.patch("agentone.mcp_external.validate_url",
                         side_effect=lambda url: url), \
@@ -278,6 +279,7 @@ class CapabilityTests(unittest.TestCase):
             self.product.delete_notification(self.owner, channel["id"])
             self.assertEqual(self.product.list_notifications(self.owner), [])
 
+    @patch.object(config, "MODEL_KEK", "fixture-only-key-encryption")
     def test_external_mcp_server_catalog_binding_and_call(self):
         with mock.patch.object(config, "MCP_EXTERNAL_ENABLED", True), \
                 mock.patch("agentone.mcp_external.validate_url",

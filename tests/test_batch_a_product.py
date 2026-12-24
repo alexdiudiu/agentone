@@ -236,10 +236,12 @@ class BatchAProductTests(unittest.TestCase):
         handler.ledger = self.db
         parent = self.db.enqueue("agent_turn", {}, tenant=self.owner)
         self._tool_jobs = True
+        claimed = self.db.claim("fixture-worker", job_id=parent)
+        self.db.start(parent, "fixture-worker", claimed["fence_token"])
         session = {"state": "ACTIVE", "agent_id": self.agent, "id": "session",
                    "deployment_id": "deployment"}
         handler._job_context = lambda principal: (parent, {}, session, {})
-        principal = {"tenant": self.owner}
+        principal = {"tenant": self.owner, "payload": {"fence": claimed["fence_token"]}}
         invocation = {"step": 1, "ordinal": 1}
         first = handler._enqueue_scoped_tool(principal, "code_tool", {"code": "first"}, invocation)
         self.assertEqual(handler._enqueue_scoped_tool(

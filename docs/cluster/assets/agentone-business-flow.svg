@@ -1,0 +1,52 @@
+<svg role="img" viewBox="0 0 680 196" width="100%">
+  <title>AgentOne 业务主链路</title>
+  <desc>源代码进入 Agent 资产与版本，发布为服务修订获得端点，客户应用续接会话创建执行并产出证据</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
+      markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A"
+        stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t { font-family: sans-serif; font-size: 13px; fill: #2C2C2A; }
+    .ts { font-family: sans-serif; font-size: 12px; fill: #5F5E5A; }
+    .th { font-family: sans-serif; font-size: 14px; font-weight: 500; fill: #2C2C2A; }
+    .c-blue rect { fill: #E6F1FB; stroke: #185FA5; }
+    .c-teal rect { fill: #E1F5EE; stroke: #1D9E75; }
+    .c-gray rect { fill: #F1EFE8; stroke: #5F5E5A; }
+  </style>
+
+  <rect x="40" y="40" width="24" height="56" rx="6" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="52" y="68" text-anchor="middle" dominant-baseline="central" class="ts" fill="#5F5E5A">构建</text>
+  <g class="c-blue">
+    <rect x="80" y="40" width="164" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="162" y="60" text-anchor="middle" dominant-baseline="central">代码 / 镜像 / Harness</text>
+    <text class="ts" x="162" y="80" text-anchor="middle" dominant-baseline="central">BYO · 配置式</text>
+    <rect x="268" y="40" width="164" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="350" y="60" text-anchor="middle" dominant-baseline="central">Agent Asset / Version</text>
+    <text class="ts" x="350" y="80" text-anchor="middle" dominant-baseline="central">不可变版本</text>
+    <rect x="456" y="40" width="164" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="538" y="60" text-anchor="middle" dominant-baseline="central">发布 Service Revision</text>
+    <text class="ts" x="538" y="80" text-anchor="middle" dominant-baseline="central">校验 · 固定 · 回退</text>
+  </g>
+  <line x1="244" y1="68" x2="268" y2="68" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="432" y1="68" x2="456" y2="68" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="538" y1="96" x2="538" y2="120" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <rect x="40" y="120" width="24" height="56" rx="6" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="52" y="148" text-anchor="middle" dominant-baseline="central" class="ts" fill="#5F5E5A">运行</text>
+  <g class="c-teal">
+    <rect x="80" y="120" width="164" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="162" y="140" text-anchor="middle" dominant-baseline="central">Endpoint</text>
+    <text class="ts" x="162" y="160" text-anchor="middle" dominant-baseline="central">HTTP/MCP/A2A</text>
+    <rect x="268" y="120" width="164" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="350" y="140" text-anchor="middle" dominant-baseline="central">Session / Turn</text>
+    <text class="ts" x="350" y="160" text-anchor="middle" dominant-baseline="central">多轮 · 断点恢复</text>
+    <rect x="456" y="120" width="164" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="538" y="140" text-anchor="middle" dominant-baseline="central">Execution / Evidence</text>
+    <text class="ts" x="538" y="160" text-anchor="middle" dominant-baseline="central">步骤 · 用量 · 反查</text>
+  </g>
+  <line x1="244" y1="148" x2="268" y2="148" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="432" y1="148" x2="456" y2="148" class="arr" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+</svg>

@@ -25,7 +25,7 @@ PRODUCT_TABLES = (
     "session_stores", "projects", "sandbox_services", "sandbox_service_versions", "agent_sessions",
     "agent_turns", "agent_executions", "agent_steps", "agent_tool_calls",
     "agent_execution_events", "customer_applications", "application_deployments",
-    "application_credentials", "application_ui_profiles", "session_files",
+    "application_credentials", "application_http_limits", "application_ui_profiles", "session_files",
     "session_file_versions", "workspace_artifacts", "workspace_staging", "workspace_storage_audits",
     "model_connections", "audit_events", "usage_events", "tool_approvals",
     "end_user_access_tokens", "memory_instances", "owner_quotas",
@@ -99,12 +99,18 @@ END $$;""")
 
 
 def bootstrap_tenant(con):
-    """Ensure the default tenant exists and every user is a member."""
+    """Ensure the default tenant exists and default-tenant users are members.
+
+    Users whose home tenant is a different tenant are deliberately excluded:
+    their membership rows belong to that tenant, and adding them here would
+    blur the boundary (and create inert "members" of default).
+    """
     con.run("""INSERT INTO tenants(id,name,state)
                   VALUES(:t,'默认租户','ACTIVE')
                ON CONFLICT (id) DO NOTHING""", t=TENANT_ID)
     con.run("""INSERT INTO tenant_members(tenant_id,user_id,role)
                   SELECT :t,id,role FROM platform_users
+               WHERE tenant_id=:t
                ON CONFLICT (tenant_id,user_id) DO NOTHING""", t=TENANT_ID)
 
 

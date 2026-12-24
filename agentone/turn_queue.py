@@ -16,10 +16,31 @@ def session_prefix(agent_id, session_id, application_id=None, end_user_id=None):
     return "agents/%s/sessions/%s" % (agent_id, session_id)
 
 
+def _record_turn_usage(product, owner, agent_id, session_id, execution_id,
+                       application_id, end_user_id, tenant_id, turn_id):
+    product.record_usage(
+        owner, "turn", 1, "turn", agent_id=agent_id, session_id=session_id,
+        execution_id=execution_id, application_id=application_id,
+        end_user_id=end_user_id, tenant_id=tenant_id,
+        event_key="turn:" + turn_id, dedupe_execution=True)
+
+
 def enqueue_turn(ledger, product, agent, session, turn_id,
                  request_id=None, actor="system"):
     existing = product.get_turn(turn_id)
     if existing and existing.get("job_id"):
+        # A crash after attach_turn_job/create_execution but before the usage
+        # write must not leave the turn unbilled; concurrent/replayed calls
+        # converge on the same turn:<turn_id> event key and legacy rows with
+        # NULL event_key are matched by execution_id instead of duplicated.
+        _record_turn_usage(
+            product, existing["owner_id"],
+            existing.get("agent_id") or session.get("agent_id") or (agent or {}).get("id"),
+            existing.get("session_id") or session.get("id"),
+            existing["job_id"],
+            existing.get("application_id") or session.get("application_id"),
+            existing.get("end_user_id") or session.get("end_user_id"),
+            session.get("tenant_id"), turn_id)
         return existing["job_id"]
     owner = session["owner_id"] if session.get("owner_id") else None
     owner = owner or existing["owner_id"]
@@ -69,6 +90,15 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
                 time.time()) + min(timeout, config.TASK_TIMEOUT_SECONDS, budget)
     elif max_seconds:
         payload["hard_deadline_at"] = int(time.time()) + budget
+    if existing and existing.get("resume_of"):
+        from . import loop_budget
+
+        source = product.get_turn(existing["resume_of"])
+        if source and source.get("job_id"):
+            deadline = loop_budget.deadline(ledger, source["job_id"])
+            if deadline is not None:
+                payload["hard_deadline_at"] = min(
+                    payload.get("hard_deadline_at", int(deadline)), int(deadline))
 
     spec = agent.get("spec") or {}
     if isinstance(spec, str):
@@ -102,11 +132,10 @@ def enqueue_turn(ledger, product, agent, session, turn_id,
     product.attach_turn_job(turn_id, job_id)
     product.create_execution({"id": turn_id}, job_id,
                              effective_kind, version["id"])
-    product.record_usage(owner, "turn", 1, "turn",
-                         agent_id=agent["id"], session_id=session["id"],
-                         execution_id=job_id,
-                         application_id=session.get("application_id"),
-                         end_user_id=session.get("end_user_id"))
+    _record_turn_usage(
+        product, owner, agent["id"], session["id"], job_id,
+        session.get("application_id"), session.get("end_user_id"),
+        session.get("tenant_id"), turn_id)
     product.audit(owner, actor, "turn.enqueue", "turn:" + turn_id,
                   {"job": job_id},
                   application_id=session.get("application_id"),

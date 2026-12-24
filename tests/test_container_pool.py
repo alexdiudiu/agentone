@@ -14,6 +14,25 @@ from agentone import config, container_pool, pool_runner
 DSN = os.environ.get("LEDGER_DSN")
 
 
+class _FakeScaler:
+    def __init__(self, deployments=None, pods=None):
+        self.deployments = deployments or []
+        self.pods = pods or []
+        self.scales = []
+
+    def list_deployments(self):
+        return [dict(item) for item in self.deployments]
+
+    def list_pods(self):
+        return [dict(item) for item in self.pods]
+
+    def scale(self, name, replicas):
+        self.scales.append((name, int(replicas)))
+        for item in self.deployments:
+            if item.get("name") == name:
+                item["replicas"] = int(replicas)
+
+
 class PoolRunnerEnvTests(unittest.TestCase):
     def test_task_env_whitelists_and_never_leaks_manager_secrets(self):
         with mock.patch.dict(os.environ, {
@@ -56,6 +75,12 @@ class PoolTokenTests(unittest.TestCase):
         with mock.patch.object(config, "CONTAINER_POOL_TOKEN", "secret"), \
                 mock.patch.object(config, "CONTAINER_POOL_TARGET", 1):
             self.assertTrue(container_pool.enabled())
+            with mock.patch.object(config, "CONTAINER_POOL_TARGET", 0), \
+                    mock.patch.object(config, "CONTAINER_POOL_AUTOSCALE", True):
+                self.assertTrue(container_pool.enabled())
+            with mock.patch.object(config, "CONTAINER_POOL_TARGET", 0), \
+                    mock.patch.object(config, "CONTAINER_POOL_AUTOSCALE", False):
+                self.assertFalse(container_pool.enabled())
             self.assertTrue(container_pool.authorize("secret"))
             self.assertTrue(container_pool.matches_shared_token("secret"))
             self.assertFalse(container_pool.matches_shared_token("other"))
@@ -90,6 +115,7 @@ class ContainerPoolPostgresTests(unittest.TestCase):
     def setUp(self):
         with self.db._tx() as con:
             con.run("DELETE FROM container_pool_entries")
+            con.run("DELETE FROM pool_targets")
             con.run("INSERT INTO platform_users(id,username,token_hash,role) "
                     "VALUES('u1','u1','h1','user') ON CONFLICT (id) DO NOTHING")
 
@@ -102,8 +128,8 @@ class ContainerPoolPostgresTests(unittest.TestCase):
         self.db.start(job_id, "w1", claimed["fence_token"])
         return job_id, claimed["fence_token"]
 
-    def _register(self, pod_name, pod_ip=""):
-        result = self.pool.register(pod_name, pod_ip)
+    def _register(self, pod_name, pod_ip="", profile="default"):
+        result = self.pool.register(pod_name, pod_ip, profile=profile)
         self.assertEqual(result["pod"], pod_name)
         self.assertEqual(result["state"], "READY")
         self.assertTrue(result["runner_id"])
@@ -186,6 +212,27 @@ class ContainerPoolPostgresTests(unittest.TestCase):
         self.assertEqual(refreshed["runner_id"], reg["runner_id"])
         self.assertNotIn("runner_token", refreshed)
 
+    def test_single_use_ready_pods_rotate_least_recently_assigned(self):
+        self._register("pool-rot-1")
+        self._register("pool-rot-2")
+        j1, f1 = self._job("rot-1")
+        a1 = self.pool.assign(j1, "w1", f1)
+        self.assertEqual(a1["pod"], "pool-rot-1")
+        with self.db._tx() as con:
+            con.run("""UPDATE container_pool_entries SET state='READY',
+                          job_id=NULL, delivered_at=NULL
+                        WHERE pod_name='pool-rot-1'""")
+        j2, f2 = self._job("rot-2")
+        a2 = self.pool.assign(j2, "w1", f2)
+        self.assertEqual(a2["pod"], "pool-rot-2")
+        with self.db._tx() as con:
+            con.run("""UPDATE container_pool_entries SET state='READY',
+                          job_id=NULL, delivered_at=NULL
+                        WHERE pod_name='pool-rot-2'""")
+        j3, f3 = self._job("rot-3")
+        a3 = self.pool.assign(j3, "w1", f3)
+        self.assertEqual(a3["pod"], "pool-rot-1")
+
     def test_register_and_assign_share_profile_contract(self):
         """v64.4 F06: a pod registered with profile 'large' is claimed only by
         an assign matching the profile; the default pool is unaffected."""
@@ -258,6 +305,155 @@ class ContainerPoolPostgresTests(unittest.TestCase):
                 a=job_a, b=job_b))
         self.assertEqual(rows, {"pool-pod-a": "READY", "pool-pod-b": "READY"})
         self.assertEqual(refs, {job_a: "pool-pod-a", job_b: "pool-pod-b"})
+
+    def test_autoscale_drain_gate_and_entry_reconciliation(self):
+        from agentone import container_pool as cp
+        reg = self._register("pool-drain-1")
+        token = reg["runner_token"]
+        job_id, fence = self._job("agent-drain-1")
+        self.assertEqual(self.pool.assign(job_id, "w1", fence)["pod"],
+                         "pool-drain-1")
+        self.pool.set_target("default", 1, 0, 0)
+        row = self.pool.target("default")
+        self.assertEqual((row["desired"], row["draining"]), (1, False))
+        self.assertIsNotNone(row["age_seconds"])
+        # Claimed work protects the profile from draining and scaling.
+        blocked = self.pool.begin_drain("default")
+        self.assertEqual((blocked["started"], blocked["reason"],
+                          blocked["claimed"]), (False, "inflight", 1))
+        self.assertFalse(self.pool.target("default")["draining"])
+        self.pool.done("pool-drain-1", job_id, token)
+        started = self.pool.begin_drain("default")
+        self.assertTrue(started["started"])
+        self.assertTrue(self.pool.target("default")["draining"])
+        # With auto mode enabled, a drained profile accepts no new assignment.
+        queued, fence2 = self._job("agent-drain-2")
+        with mock.patch.object(config, "CONTAINER_POOL_AUTOSCALE", True):
+            self.assertIsNone(self.pool.assign(queued, "w1", fence2))
+            # Another profile remains assignable during default's drain.
+            large = self._register("pool-drain-large", profile="large")
+            self.pool.set_target("large", 1, 1, 0)
+            self.assertEqual(self.pool.assign(queued, "w1", fence2,
+                                              profile="large")["pod"],
+                             "pool-drain-large")
+        # Scale-down completion retires entries whose Pods disappeared and
+        # keeps the live Pods' entries READY.
+        self.pool.done("pool-drain-large", queued, large["runner_token"])
+        retired = self.pool.reconcile_entries("default", [])
+        self.assertEqual(retired, 1)
+        with self.db._tx() as con:
+            state = con.run("SELECT state FROM container_pool_entries "
+                            "WHERE pod_name='pool-drain-1'")[0][0]
+        self.assertEqual(state, "RETIRED")
+        self.pool.end_drain("default")
+        self.assertFalse(self.pool.target("default")["draining"])
+        # A surviving runner can prove its identity and revive a RETIRED entry.
+        revived = self.pool.register("pool-drain-1", runner_token=token)
+        self.assertEqual(revived["state"], "READY")
+        self.assertEqual(self.pool.ready_count("default"), 1)
+
+    def test_autoscaler_reconciles_scale_up_drain_inflight_and_restart(self):
+        from agentone import container_pool_autoscaler as autoscaler
+
+        def cfg(delay=0):
+            return autoscaler.AutoscaleSettings(
+                enabled=True, min_replicas=0, max_replicas=4,
+                scale_down_delay=delay, target_max_age=180,
+                namespace="agentone-pool")
+
+        scaler = _FakeScaler(
+            deployments=[{"name": "pool-default", "profile": "default",
+                          "replicas": 1}],
+            pods=[{"name": "pool-pod-a", "profile": "default",
+                   "deleting": False}])
+        reg = self._register("pool-pod-a")
+        token = reg["runner_token"]
+        controller = autoscaler.ContainerPoolAutoscaler(
+            self.db, scaler, clock=lambda: 0.0)
+        self.pool.set_target("default", 2, 1, 4)
+        actions = controller.reconcile_once(cfg())
+        self.assertIn("scale_up", [a["action"] for a in actions])
+        self.assertEqual(scaler.scales, [("pool-default", 2)])
+        # Scale-up creates a second Pod and Runner; both register READY.
+        scaler.deployments[0]["replicas"] = 2
+        scaler.pods.append({"name": "pool-pod-b", "profile": "default",
+                            "deleting": False})
+        self._register("pool-pod-b")
+        self.assertEqual(self.pool.ready_count("default"), 2)
+        # In-flight work defers scale-down after the delay; the task completes.
+        job_id, fence = self._job("agent-auto-1")
+        self.assertEqual(self.pool.assign(job_id, "w1", fence)["pod"],
+                         "pool-pod-a")
+        self.pool.set_target("default", 0, 1, 0)
+        with mock.patch.object(config, "CONTAINER_POOL_AUTOSCALE", True):
+            deferred = controller.reconcile_once(cfg(delay=30))
+            self.assertEqual(deferred[0]["action"], "scale_down_delayed")
+            deferred = controller.reconcile_once(cfg(delay=0))
+        self.assertEqual(deferred[0]["action"], "scale_down_deferred")
+        self.assertEqual(deferred[0]["reason"], "inflight")
+        self.assertEqual(scaler.deployments[0]["replicas"], 2)
+        self.pool.done("pool-pod-a", job_id, token)
+        with mock.patch.object(config, "CONTAINER_POOL_AUTOSCALE", True):
+            started = controller.reconcile_once(cfg(delay=0))
+        self.assertEqual([a["action"] for a in started],
+                         ["drain_started", "scale_down"])
+        self.assertEqual(scaler.deployments[0]["replicas"], 0)
+        self.assertTrue(self.pool.target("default")["draining"])
+        # Simulate a controller restart while draining; a stale READY entry for
+        # a removed Pod is retired and the drain gate is cleared.
+        scaler.pods = []
+        restarted = autoscaler.ContainerPoolAutoscaler(
+            self.db, scaler, clock=lambda: 0.0)
+        done = restarted.reconcile_once(cfg(delay=0))
+        self.assertEqual(done[0]["action"], "scale_down_completed")
+        self.assertFalse(self.pool.target("default")["draining"])
+        with self.db._tx() as con:
+            states = dict(con.run(
+                "SELECT pod_name,state FROM container_pool_entries "
+                "WHERE pod_name LIKE 'pool-pod-%'"))
+        self.assertEqual(states, {"pool-pod-a": "RETIRED",
+                                  "pool-pod-b": "RETIRED"})
+
+    def test_autoscaler_profile_targets_scale_independently(self):
+        from agentone import container_pool_autoscaler as autoscaler
+        scaler = _FakeScaler(
+            deployments=[
+                {"name": "pool-default", "profile": "default", "replicas": 0},
+                {"name": "pool-large", "profile": "large", "replicas": 0}],
+            pods=[])
+        self.pool.set_target("default", 1, 0, 2)
+        self.pool.set_target("large", 3, 0, 6)
+        settings = autoscaler.AutoscaleSettings(
+            enabled=True, min_replicas=0, max_replicas=4,
+            scale_down_delay=0, target_max_age=180,
+            namespace="agentone-pool")
+        controller = autoscaler.ContainerPoolAutoscaler(
+            self.db, scaler, clock=lambda: 0.0)
+        actions = controller.reconcile_once(settings)
+        by_profile = {a["profile"]: a for a in actions
+                      if a["action"] == "scale_up"}
+        self.assertEqual((by_profile["default"]["to"],
+                          by_profile["large"]["to"]), (1, 3))
+        self.assertEqual(sorted(scaler.scales),
+                         [("pool-default", 1), ("pool-large", 3)])
+
+    def test_sizer_sees_queued_work_across_request_tenants(self):
+        from agentone import worker
+        from provider.task_ledger import tenant_context
+        with tenant_context("tenant-other"):
+            job_id = self.db.enqueue("agent_turn", {
+                "kind": "agent_turn", "agent_id": "agent-other",
+                "turn_id": "turn-other", "pool_profile": "default"},
+                tenant="u-other")
+        try:
+            worker._pool_sizer_pass(self.pool)
+            row = self.pool.target("default")
+            self.assertGreaterEqual(row["pending"], 1)
+            self.assertGreaterEqual(row["desired"], 1)
+        finally:
+            with self.db._tx(privileged=True) as con:
+                con.run("DELETE FROM ledger_jobs WHERE id=:j", j=job_id)
+                con.run("DELETE FROM pool_targets")
 
     def test_http_pool_endpoints_isolate_two_runners(self):
         from agentone.api import Handler

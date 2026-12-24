@@ -17,7 +17,7 @@ import uuid
 from . import config
 from .lifecycle import (LifecycleError as ProductError, lock_owner,
                         require_active, validate_bindings)
-from provider.task_ledger import _effective_tenant
+from provider.task_ledger import StaleFence, _effective_tenant
 
 log = logging.getLogger("agentone.product")
 
@@ -234,6 +234,12 @@ CREATE TABLE IF NOT EXISTS application_deployments (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY(application_id, deployment_id)
 );
+CREATE TABLE IF NOT EXISTS application_http_limits (
+  application_id TEXT PRIMARY KEY REFERENCES customer_applications(id) ON DELETE CASCADE,
+  tenant_id TEXT NOT NULL,
+  minute BIGINT NOT NULL,
+  used INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_sessions (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES platform_agents(id),
@@ -277,6 +283,10 @@ ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_seq INT NOT NULL DEF
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS checkpoint_safe BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_of TEXT;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS resume_checkpoint JSONB;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS pause_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS loop_approval_id TEXT;
+CREATE INDEX IF NOT EXISTS agent_turns_loop_approval ON agent_turns(loop_approval_id)
+  WHERE loop_approval_id IS NOT NULL AND state='QUEUED';
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_state TEXT NOT NULL DEFAULT 'NONE';
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_queued_at TIMESTAMPTZ;
 ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS admission_deadline TIMESTAMPTZ;
@@ -316,6 +326,9 @@ CREATE TABLE IF NOT EXISTS tool_approvals (
   decided_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE tool_approvals ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS tool_approvals_loop_expiry ON tool_approvals(expires_at)
+  WHERE kind='loop' AND state='PENDING';
 CREATE INDEX IF NOT EXISTS tool_approvals_pending
   ON tool_approvals(owner_id, state, created_at DESC);
 CREATE TABLE IF NOT EXISTS agent_executions (
@@ -379,10 +392,26 @@ CREATE TABLE IF NOT EXISTS runtime_pool_entries (
   claimed_job_id TEXT UNIQUE,
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  profile TEXT NOT NULL DEFAULT 'default'
 );
+ALTER TABLE runtime_pool_entries ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT 'default';
 CREATE INDEX IF NOT EXISTS runtime_pool_available
   ON runtime_pool_entries(pool_key,state,expires_at);
+CREATE TABLE IF NOT EXISTS cube_pool_targets (
+  pool_key TEXT PRIMARY KEY,
+  pool_name TEXT NOT NULL DEFAULT '',
+  profile TEXT NOT NULL DEFAULT 'default',
+  template TEXT NOT NULL DEFAULT '',
+  template_fingerprint TEXT NOT NULL DEFAULT '',
+  network_fingerprint TEXT NOT NULL DEFAULT '',
+  desired INT NOT NULL DEFAULT 0,
+  ready INT NOT NULL DEFAULT 0,
+  pending INT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cube_pool_targets_profile
+  ON cube_pool_targets(profile);
 CREATE TABLE IF NOT EXISTS workspace_storage_audits (
   bucket TEXT PRIMARY KEY,
   object_count BIGINT NOT NULL,
@@ -520,8 +549,10 @@ CREATE TABLE IF NOT EXISTS usage_events (
   quantity INT NOT NULL DEFAULT 1,
   unit TEXT NOT NULL DEFAULT 'count',
   detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+  event_key TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS event_key TEXT;
 CREATE TABLE IF NOT EXISTS audit_events (
   id TEXT PRIMARY KEY,
   owner_id TEXT,
@@ -603,9 +634,17 @@ CREATE TABLE IF NOT EXISTS tenant_quotas (
   version_limit INT,
   session_limit INT,
   usage_limit BIGINT,
+  inflight_limit INT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE tenant_quotas ADD COLUMN IF NOT EXISTS inflight_limit INT;
+CREATE TABLE IF NOT EXISTS tenant_dispatch_state (
+  tenant_id TEXT PRIMARY KEY,
+  dispatch_seq BIGINT NOT NULL DEFAULT 0,
+  last_dispatched_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE SEQUENCE IF NOT EXISTS agentone_tenant_dispatch_seq;
 CREATE TABLE IF NOT EXISTS notification_channels (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -667,11 +706,15 @@ class ProductStore:
             # several api/worker/reconciler pods start together.  Serialize
             # schema bootstrap across processes.
             con.run("SELECT pg_advisory_xact_lock(hashtext('agentone-product-schema'))")
-            for statement in SCHEMA.strip().split(';\n'):
+            from . import loop_budget
+            for statement in (SCHEMA + loop_budget.SCHEMA).strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
             from . import tenancy
             tenancy.ensure_columns(con, tenancy.PRODUCT_TABLES)
+            con.run("""CREATE UNIQUE INDEX IF NOT EXISTS usage_events_tenant_event_key
+                           ON usage_events(tenant_id,event_key)
+                         WHERE event_key IS NOT NULL""")
             tenancy.enable_rls(con)
             tenancy.ensure_app_role(con)
             tenancy.bootstrap_tenant(con)
@@ -2172,7 +2215,8 @@ class ProductStore:
     def end_user_access(self, token, deployment_id, widget_origin=None):
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT s.owner_id,s.application_id,s.end_user_id,s.id
+                """SELECT s.owner_id,s.application_id,s.end_user_id,s.id,
+                          a.tenant_id
                    FROM end_user_access_tokens t
                    JOIN agent_sessions s ON s.id=t.session_id
                    JOIN customer_applications a ON a.id=s.application_id AND a.owner_id=s.owner_id
@@ -2189,9 +2233,10 @@ class ProductStore:
                 h=_sha(token), d=deployment_id, origin=widget_origin)
         if not rows:
             return None
-        owner, app, end_user, session_id = rows[0]
+        owner, app, end_user, session_id, tenant = rows[0]
         return {'kind':'browser', 'id':deployment_id, 'owner_id':owner,
-                'application_id':app, 'end_user_id':end_user, 'session_id':session_id}
+                'application_id':app, 'end_user_id':end_user,
+                'session_id':session_id, 'tenant_id':tenant}
 
     def widget_origins(self, application_id):
         with self.ledger._tx() as con:
@@ -2392,12 +2437,15 @@ class ProductStore:
             return None
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT a.id,a.owner_id,a.name,c.id
+                """SELECT a.id,a.owner_id,a.name,c.id,a.tenant_id
                      FROM application_credentials c
                      JOIN customer_applications a ON a.id=c.application_id
+                       AND a.tenant_id=c.tenant_id
                      JOIN application_deployments ad
                        ON ad.application_id=a.id AND ad.deployment_id=:d
+                       AND ad.tenant_id=a.tenant_id
                      JOIN agent_deployments d ON d.id=ad.deployment_id
+                       AND d.tenant_id=a.tenant_id AND d.owner_id=a.owner_id
                     WHERE c.token_hash=:h AND c.state='ACTIVE'
                       AND a.state='ACTIVE' AND d.state='ACTIVE'
                       AND (c.expires_at IS NULL OR c.expires_at > now())""",
@@ -2407,7 +2455,41 @@ class ProductStore:
             r = rows[0]
             return {'application_id': r[0], 'owner_id': r[1],
                     'application_name': r[2], 'credential_id': r[3],
-                    'deployment_id': deployment_id}
+                    'tenant_id': r[4], 'deployment_id': deployment_id}
+
+    def application_http_identity(self, token):
+        """Resolve only the identity needed to enter the credential's tenant."""
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT a.tenant_id,a.id,a.owner_id,c.id
+                     FROM application_credentials c
+                     JOIN customer_applications a ON a.id=c.application_id
+                                                 AND a.tenant_id=c.tenant_id
+                    WHERE c.token_hash=:h""", h=_sha(token))
+        if not rows:
+            return None
+        tenant, app, owner, credential = rows[0]
+        return {"tenant_id": tenant, "application_id": app,
+                "owner_id": owner, "credential_id": credential}
+
+    def reserve_application_http(self, application_id, limit):
+        """Share a single fixed-minute request budget across application credentials."""
+        with self.ledger._tx() as con:
+            now, retry = con.run(
+                """SELECT floor(epoch/60)::bigint, 60-floor(mod(epoch,60))::int
+                     FROM (SELECT extract(epoch FROM clock_timestamp()) AS epoch) sampled""")[0]
+            rows = con.run(
+                """INSERT INTO application_http_limits(application_id,tenant_id,minute,used)
+                   VALUES(:a,current_setting('app.tenant_id'),:m,1)
+                   ON CONFLICT(application_id) DO UPDATE SET
+                       minute=EXCLUDED.minute,
+                       used=CASE WHEN application_http_limits.minute=EXCLUDED.minute
+                                 THEN application_http_limits.used+1 ELSE 1 END
+                   WHERE application_http_limits.minute<EXCLUDED.minute
+                      OR (application_http_limits.minute=EXCLUDED.minute
+                          AND application_http_limits.used<:lim)
+                   RETURNING used""", a=application_id, m=now, lim=limit)
+        return None if rows else retry
 
     # -------------------------------------------------------------- sessions
     def create_session(self, owner, deployment_id, title='',
@@ -2480,7 +2562,8 @@ class ProductStore:
                           s.application_id,s.end_user_id,s.session_store_id,
                           s.project_id,d.state,s.service_revision_id,
                           r.runtime_config,r.capability_bindings,
-                          r.model_connection_id,r.memory_instance_id,s.worker_workspace,d.service_mode
+                          r.model_connection_id,r.memory_instance_id,s.worker_workspace,d.service_mode,
+                          s.tenant_id
                      FROM agent_sessions s
                      LEFT JOIN agent_deployments d ON d.id=s.deployment_id
                      LEFT JOIN agent_service_revisions r
@@ -2500,7 +2583,8 @@ class ProductStore:
                     'runtime_config': r[16] or {},
                     'capability_bindings': r[17] or {},
                     'model_connection_id': r[18],
-                    'memory_instance_id': r[19], 'worker_workspace': r[20], 'service_mode': r[21]}
+                    'memory_instance_id': r[19], 'worker_workspace': r[20],
+                    'service_mode': r[21], 'tenant_id': r[22]}
 
     def get_endpoint_session(self, owner, session_id, application_id=None,
                              end_user_id=None):
@@ -2541,7 +2625,8 @@ class ProductStore:
                               AND r.owner_id=agent_sessions.owner_id),
                           (SELECT d.identity_id FROM agent_deployments d
                             WHERE d.id=agent_sessions.deployment_id),
-                          agent_sessions.project_id
+                          agent_sessions.project_id,
+                          agent_sessions.tenant_id
                      FROM agent_sessions
                     WHERE id=:i AND owner_id=:o
                       AND (application_id IS NOT DISTINCT FROM CAST(:app AS TEXT))
@@ -2561,7 +2646,8 @@ class ProductStore:
                     'capability_bindings': r[18] or {},
                     'source_type': r[19], 'runtime_config': r[20] or {},
                     'backup_model_connection_id': r[21],
-                    'identity_id': r[22], 'project_id': r[23]}
+                    'identity_id': r[22], 'project_id': r[23],
+                    'tenant_id': r[24]}
 
     def list_sessions(self, owner, agent_id=None, session_store_id=None):
         with self.ledger._tx() as con:
@@ -2912,8 +2998,11 @@ class ProductStore:
                       AND end_user_id IS NULL
                       AND state IN ('QUEUED','RUNNING','RECOVERING')
                       AND admission_state='ADMITTED'""", o=owner)[0][0]
+        from . import tenant_scheduler
+        tenant_limit = tenant_scheduler.effective_limit_con(
+            con, _effective_tenant())
         fits = (int(admitted) < policy['max_inflight']
-                and int(tenant) < config.ADMISSION_TENANT_MAX_INFLIGHT
+                and int(tenant) < tenant_limit
                 and int(scope) < policy['max_inflight_per_end_user'])
         if fits:
             return 'ADMITTED', None
@@ -2997,13 +3086,25 @@ class ProductStore:
                 raise ProductError('session is not active')
             app, eu = rows[0][1], rows[0][2]
             con.run("SELECT pg_advisory_xact_lock(hashtext(:s))", s=session_id)
+            if resume_of is not None:
+                source = con.run(
+                    """SELECT state FROM agent_turns
+                        WHERE id=:i AND session_id=:s AND owner_id=:o FOR UPDATE""",
+                    i=resume_of, s=session_id, o=owner)
+                if not source or source[0][0] not in ('FAILED', 'PAUSED'):
+                    raise ProductError('turn is no longer resumable')
+                if con.run("SELECT 1 FROM agent_turns WHERE resume_of=:i", i=resume_of):
+                    raise ProductError('turn has already been resumed')
             if parent[0][4] and resume_of is None and con.run(
                     "SELECT 1 FROM agent_turns WHERE session_id=:s LIMIT 1", s=session_id):
                 raise ProductError('worker workspace already has a task')
             active = con.run(
                 """SELECT 1 FROM agent_turns WHERE session_id=:s
-                    AND state IN ('QUEUED','RUNNING','RECOVERING') LIMIT 1""",
-                s=session_id)
+                    AND (state IN ('QUEUED','RUNNING','RECOVERING')
+                         OR (state='PAUSED' AND id IS DISTINCT FROM CAST(:source AS TEXT)
+                             AND NOT EXISTS (SELECT 1 FROM agent_turns r
+                                              WHERE r.resume_of=agent_turns.id)))
+                    LIMIT 1""", s=session_id, source=resume_of)
             if active:
                 raise ProductError('session already has an active turn')
             rows = con.run("SELECT COALESCE(MAX(seq),0)+1 FROM agent_turns WHERE session_id=:s", s=session_id)
@@ -3037,7 +3138,7 @@ class ProductStore:
                                            if wait_seconds else None)}
 
     def resume_turn(self, owner, turn_id):
-        """Create a new turn that continues a failed turn's safe checkpoint.
+        """Create a new turn that continues a paused or failed turn's safe checkpoint.
 
         Only a safe checkpoint (tool results applied) qualifies, and every child
         tool job must be terminal with its runtime released; otherwise the
@@ -3053,17 +3154,23 @@ class ProductStore:
                 raise ProductError("turn not found")
             (old_id, session_id, input_text, state, job_id,
              checkpoint, seq, safe) = rows[0]
-            if state not in ("FAILED", "CANCELLED"):
-                raise ProductError("only a failed or cancelled turn can resume")
+            if state not in ("FAILED", "PAUSED"):
+                raise ProductError("only a failed or paused turn can resume")
             if not safe or not seq or not isinstance(checkpoint, dict) or not checkpoint:
                 raise ProductError("turn has no safe checkpoint")
             if job_id:
                 old_job = con.run(
-                    """SELECT state,release_state,runtime_ref FROM ledger_jobs
-                        WHERE id=:j AND tenant=:o""", j=job_id, o=owner)
+                    """SELECT j.state,j.release_state,j.runtime_ref,
+                              b.exhausted IS NOT NULL OR b.deadline_at<=clock_timestamp()
+                              OR b.model_used>=b.model_limit
+                         FROM ledger_jobs j
+                         LEFT JOIN loop_budgets b ON b.job_id=j.id
+                        WHERE j.id=:j AND j.tenant=:o""", j=job_id, o=owner)
                 if not old_job:
                     raise ProductError("turn job not found")
-                job_state, release, ref = old_job[0]
+                job_state, release, ref, exhausted = old_job[0]
+                if exhausted:
+                    raise ProductError("Loop budget exhausted; resume refused")
                 if job_state not in ("SUCCEEDED", "FAILED", "CANCELLED"):
                     raise ProductError("turn job is still active")
                 if ref and release != "RELEASED":
@@ -3077,7 +3184,7 @@ class ProductStore:
                           AND (j.state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
                                OR j.release_state NOT IN ('NONE','RELEASED')
                                OR (j.runtime_ref IS NOT NULL AND j.release_state<>'RELEASED')
-                               OR e.state='UNKNOWN')
+                               OR e.state IN ('PENDING','UNKNOWN'))
                         LIMIT 1""", o=owner, j=job_id)
                 if pending:
                     raise ProductError(
@@ -3111,9 +3218,10 @@ class ProductStore:
         if not rows or rows[0][1] in TERMINAL:
             return False
         self.ledger.cancel_job(parent_job, tenant=owner, connection=con)
+        reason = ("tool denied by policy" if str(decision).upper() == "DENIED"
+                  else "tool approval " + str(decision).lower())
         self.finish_turn_in_transaction(
-            con, rows[0][0], "FAILED",
-            error="tool approval " + str(decision).lower())
+            con, rows[0][0], "FAILED", error=reason)
         con.run("""UPDATE agent_executions SET state='FAILED',updated_at=now()
                     WHERE job_id=:j AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')""",
                 j=parent_job)
@@ -3123,17 +3231,46 @@ class ProductStore:
         with self.ledger._tx() as con:
             return self._converge_approval_stop(con, owner, parent_job, decision)
 
-    def create_tool_approval(self, owner, parent_job, kind, payload):
-        """Idempotent per (turn, kind, payload) so a retried tool call reuses it."""
-        raw = json.dumps(payload or {}, sort_keys=True, ensure_ascii=False)
-        digest = hashlib.sha256(raw.encode()).hexdigest()
+    def create_tool_approval(self, owner, parent_job, kind, payload,
+                             decision_id=None, policy_version=None,
+                             reason=None, layer=None,
+                             authorization_context=None):
+        """Idempotent per (turn, kind, payload) so a retried tool call reuses it.
+
+        Bind approval to the call and policy context, but not the random audit
+        decision ID: retries of the same authorization reuse a live approval.
+        """
+        body = dict(payload or {})
+        if decision_id or policy_version is not None or reason or layer:
+            body["_policy"] = {"decision_id": decision_id,
+                               "version": policy_version,
+                               "reason": reason, "layer": layer}
+        if authorization_context is not None:
+            body.setdefault("_policy", {})["context_sha"] = hashlib.sha256(
+                json.dumps(authorization_context, sort_keys=True,
+                           ensure_ascii=False, default=str).encode()).hexdigest()
+        raw = json.dumps(body, sort_keys=True, ensure_ascii=False)
+        binding = dict(body)
+        if "_policy" in binding:
+            binding["_policy"] = dict(binding["_policy"])
+            binding["_policy"].pop("decision_id", None)
+        digest = hashlib.sha256(json.dumps(
+            {"kind": kind, "payload": binding}, sort_keys=True,
+            ensure_ascii=False).encode()).hexdigest()
         with self.ledger._tx() as con:
+            con.run("""SELECT pg_advisory_xact_lock(
+                           hashtext(current_setting('app.tenant_id')),
+                           hashtext(:k))""",
+                    k="tool-approval:" + str(owner) + ":" + str(parent_job)
+                      + ":" + digest)
             rows = con.run(
                 """SELECT id,state FROM tool_approvals
                     WHERE owner_id=:o AND parent_job_id=:j AND payload_sha=:h
                       AND state IN ('PENDING','APPROVED')
+                      AND created_at > now()-make_interval(secs => :ttl)
                     ORDER BY created_at DESC LIMIT 1""",
-                o=owner, j=parent_job, h=digest)
+                o=owner, j=parent_job, h=digest,
+                ttl=config.APPROVAL_TTL_SECONDS)
             if rows:
                 return {"id": rows[0][0], "state": rows[0][1]}
             approval_id = _id()
@@ -3151,38 +3288,50 @@ class ProductStore:
         state = "APPROVED" if action == "approve" else "REJECTED"
         expired = False
         with self.ledger._tx() as con:
-            rows = con.run(
-                """SELECT state,kind,parent_job_id,
-                          created_at <= now()-make_interval(secs => :ttl) AS stale
-                     FROM tool_approvals
-                    WHERE id=:i AND owner_id=:o FOR UPDATE""",
-                i=approval_id, o=owner, ttl=config.APPROVAL_TTL_SECONDS)
-            if not rows:
-                raise ProductError("approval not found")
-            current, kind, parent_job, stale = rows[0]
-            if current != "PENDING":
-                raise ProductError("approval already decided")
-            if stale:
-                con.run("""UPDATE tool_approvals SET state='EXPIRED',
-                               decided_at=now()
-                            WHERE id=:i AND owner_id=:o AND state='PENDING'""",
-                        i=approval_id, o=owner)
-                expired = True
+            loop_row = con.run(
+                """SELECT parent_job_id FROM tool_approvals
+                     WHERE id=:i AND owner_id=:o AND kind='loop'""",
+                i=approval_id, o=owner)
+            if loop_row:
+                from .loop_policy import decide
+                result = decide(self, con, approval_id, owner, action, actor,
+                                loop_row[0][0])
+                expired = result["state"] == "EXPIRED"
             else:
-                changed = con.run(
-                    """UPDATE tool_approvals SET state=:s,decided_by=:a,
-                           decided_at=now()
-                        WHERE id=:i AND owner_id=:o AND state='PENDING'
-                        RETURNING state""",
-                    s=state, a=actor, i=approval_id, o=owner)
-                if not changed:
+                result = None
+            if result is None:
+                rows = con.run(
+                    """SELECT state,kind,parent_job_id,
+                              created_at <= now()-make_interval(secs => :ttl) AS stale
+                         FROM tool_approvals
+                        WHERE id=:i AND owner_id=:o FOR UPDATE""",
+                    i=approval_id, o=owner, ttl=config.APPROVAL_TTL_SECONDS)
+                if not rows:
+                    raise ProductError("approval not found")
+                current, kind, parent_job, stale = rows[0]
+                if current != "PENDING":
                     raise ProductError("approval already decided")
-            if state == "REJECTED" or expired:
-                self._converge_approval_stop(
-                    con, owner, parent_job, "EXPIRED" if expired else state)
+                if stale:
+                    con.run("""UPDATE tool_approvals SET state='EXPIRED',
+                                   decided_at=now()
+                                WHERE id=:i AND owner_id=:o AND state='PENDING'""",
+                            i=approval_id, o=owner)
+                    expired = True
+                else:
+                    changed = con.run(
+                        """UPDATE tool_approvals SET state=:s,decided_by=:a,
+                               decided_at=now()
+                            WHERE id=:i AND owner_id=:o AND state='PENDING'
+                            RETURNING state""",
+                        s=state, a=actor, i=approval_id, o=owner)
+                    if not changed:
+                        raise ProductError("approval already decided")
+                if state == "REJECTED" or expired:
+                    self._converge_approval_stop(
+                        con, owner, parent_job, "EXPIRED" if expired else state)
         if expired:
             raise ProductError("approval expired")
-        return {"id": approval_id, "state": state, "kind": kind}
+        return result or {"id": approval_id, "state": state, "kind": kind}
 
     def await_tool_approval(self, owner, approval_id, timeout=None):
         timeout = config.APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
@@ -3246,14 +3395,19 @@ class ProductStore:
             delivered = self._notification_post(url, '', body) or delivered
         return delivered
 
-    def list_tool_approvals(self, owner, state="PENDING", limit=50):
+    def list_tool_approvals(self, owner, state="PENDING", limit=50, session_id=None):
         with self.ledger._tx() as con:
             rows = con.run(
                 """SELECT id,kind,parent_job_id,payload,state,created_at,decided_at
                      FROM tool_approvals
                     WHERE owner_id=:o AND state=:s
+                      AND (CAST(:session AS TEXT) IS NULL OR EXISTS (
+                          SELECT 1 FROM agent_turns t
+                           WHERE t.job_id=tool_approvals.parent_job_id
+                             AND t.tenant_id=tool_approvals.tenant_id
+                             AND t.owner_id=:o AND t.session_id=:session))
                     ORDER BY created_at DESC LIMIT :n""",
-                o=owner, s=state, n=min(int(limit), 200))
+                o=owner, s=state, session=session_id, n=min(int(limit), 200))
             return [{"id": r[0], "kind": r[1], "parent_job_id": r[2],
                      "payload": (json.loads(r[3]) if isinstance(r[3], str) else r[3]),
                      "state": r[4], "created_at": r[5],
@@ -3330,7 +3484,7 @@ class ProductStore:
                 """SELECT id,seq,input_text,state,assistant_message,result,checkpoint,
                           error,created_at,completed_at,checkpoint_seq,
                           checkpoint_safe,resume_of,admission_state,
-                          admission_deadline
+                          admission_deadline,pause_requested
                      FROM agent_turns
                     WHERE session_id=:s AND owner_id=:o ORDER BY seq""",
                 s=session_id, o=owner)
@@ -3339,7 +3493,7 @@ class ProductStore:
                      'error': r[7], 'created_at': r[8], 'completed_at': r[9],
                      'checkpoint_seq': r[10], 'checkpoint_safe': r[11],
                      'resume_of': r[12], 'admission_state': r[13],
-                     'admission_deadline': r[14]}
+                     'admission_deadline': r[14], 'pause_requested': r[15]}
                     for r in rows]
 
     def get_turn(self, turn_id):
@@ -3347,7 +3501,7 @@ class ProductStore:
             rows = con.run(
                 """SELECT id,session_id,owner_id,seq,input_text,state,job_id,
                           assistant_message,result,checkpoint,error,
-                          application_id,end_user_id,resume_of,admission_state
+                          application_id,end_user_id,resume_of,admission_state,loop_approval_id
                      FROM agent_turns WHERE id=:i AND tenant_id=:t""",
                 i=turn_id, t=_effective_tenant())
             if not rows:
@@ -3358,13 +3512,23 @@ class ProductStore:
                     'assistant_message': r[7], 'result': r[8],
                     'checkpoint': r[9], 'error': r[10],
                     'application_id': r[11], 'end_user_id': r[12],
-                    'resume_of': r[13], 'admission_state': r[14]}
+                    'resume_of': r[13], 'admission_state': r[14],
+                    'loop_approval_id': r[15]}
 
     def finish_turn(self, turn_id, state, assistant_message=None, result=None,
-                    checkpoint=None, error=None):
+                    checkpoint=None, error=None, *, expected_fence=None):
         """Close a turn once.  Late worker/reconciler writes cannot overwrite a
         terminal state (for example a user cancellation)."""
         with self.ledger._tx() as con:
+            if expected_fence is not None:
+                jobs = con.run(
+                    """SELECT j.state,j.fence_token FROM ledger_jobs j
+                         JOIN agent_turns t ON t.job_id=j.id
+                        WHERE t.id=:t FOR UPDATE OF j""", t=turn_id)
+                if not jobs or jobs[0][0] in TERMINAL:
+                    return False
+                if str(jobs[0][1]) != str(expected_fence):
+                    raise StaleFence("job fence has changed")
             closed = self.finish_turn_in_transaction(
                 con, turn_id, state, assistant_message, result, checkpoint, error)
         if closed and state == "FAILED":
@@ -3394,17 +3558,30 @@ class ProductStore:
                                        THEN checkpoint ELSE (:c)::jsonb END,
                        error=:e,completed_at=now()
                     WHERE id=:i AND state NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+                      AND (state<>'PAUSED' OR :st='CANCELLED')
                    RETURNING session_id""",
             i=turn_id, st=state, m=assistant_message,
             r=json.dumps(result or {}), c=json.dumps(checkpoint) if checkpoint is not None else None,
             e=error)
         if not rows:
             return False
+        con.run("""UPDATE loop_budgets SET finished_at=clock_timestamp(),
+                            exhausted=CASE WHEN exhausted IS NULL AND :state='FAILED'
+                                   AND deadline_at<=clock_timestamp() THEN 'runtime' ELSE exhausted END
+                    WHERE finished_at IS NULL AND job_id=(
+                        SELECT job_id FROM agent_turns WHERE id=:t)""", t=turn_id, state=state)
+        if state == "CANCELLED":
+            con.run("""UPDATE tool_approvals SET state='CANCELLED',decided_at=now()
+                        WHERE state='PENDING' AND kind='loop' AND id=(
+                            SELECT loop_approval_id FROM agent_turns WHERE id=:t)""",
+                    t=turn_id)
         con.run("UPDATE agent_sessions SET revision=revision+1 WHERE id=:s",
                 s=rows[0][0])
         return True
 
     def cancel_endpoint_turn(self, owner, session_id, turn_id):
+        from . import loop_budget
+
         with self.ledger._tx() as con:
             job = con.run(
                 """SELECT j.id FROM ledger_jobs j JOIN agent_turns t ON t.job_id=j.id
@@ -3416,14 +3593,30 @@ class ProductStore:
                 "SELECT state FROM agent_turns WHERE id=:t FOR UPDATE", t=turn_id)[0][0]
             if turn in TERMINAL:
                 return False
-            if not self.ledger.cancel_job(job[0][0], tenant=owner, connection=con):
+            job_id = job[0][0]
+            if turn == "PAUSED":
+                if con.run("SELECT 1 FROM agent_turns WHERE resume_of=:i", i=turn_id):
+                    return False
+            elif not self.ledger.cancel_job(job_id, tenant=owner, connection=con):
                 return False
+            loop_budget.cancel_children(self.ledger, con, job_id, owner)
             self.finish_turn_in_transaction(con, turn_id, "CANCELLED", error="cancelled by end user")
             con.run("UPDATE agent_executions SET state='CANCELLED',updated_at=now() WHERE job_id=:j",
-                    j=job[0][0])
+                    j=job_id)
             return True
 
-    def save_turn_checkpoint(self, job_id, checkpoint, seq, safe):
+    def request_turn_pause(self, owner, turn_id):
+        with self.ledger._tx() as con:
+            changed = con.run(
+                """UPDATE agent_turns t SET pause_requested=TRUE
+                      FROM agent_sessions s JOIN agent_versions v ON v.id=s.version_id
+                     WHERE t.id=:i AND t.owner_id=:o AND t.session_id=s.id
+                       AND t.state IN ('RUNNING','RECOVERING') AND v.mode='configured'
+                     RETURNING t.id""", i=turn_id, o=owner)
+            if not changed:
+                raise ProductError("only a running configured Loop can be paused")
+
+    def save_turn_checkpoint(self, job_id, checkpoint, seq, safe, *, fence=None):
         """Persist a monotonic mid-turn safe point; only the active turn wins.
 
         The sequence number is authoritative: a late or replayed request cannot
@@ -3437,11 +3630,16 @@ class ProductStore:
         if seq < 1:
             raise ProductError("checkpoint sequence must be positive")
         with self.ledger._tx() as con:
+            jobs = con.run(
+                """SELECT fence_token FROM ledger_jobs
+                    WHERE id=:j AND state IN ('RUNNING','RECOVERING')
+                      AND (lease_until IS NULL OR lease_until>clock_timestamp())
+                    FOR UPDATE""", j=job_id)
+            if not jobs or (fence is not None and str(jobs[0][0]) != str(fence)):
+                raise ProductError("checkpoint job is no longer active")
             rows = con.run(
-                """SELECT t.id, t.state FROM agent_turns t
-                     JOIN ledger_jobs j ON j.id=t.job_id
-                    WHERE t.job_id=:j AND j.state IN ('RUNNING','RECOVERING')
-                    FOR UPDATE OF t""", j=job_id)
+                """SELECT id,state,pause_requested,owner_id FROM agent_turns
+                    WHERE job_id=:j FOR UPDATE""", j=job_id)
             if not rows or rows[0][1] not in ("RUNNING", "RECOVERING"):
                 raise ProductError("turn is not active")
             updated = con.run(
@@ -3457,22 +3655,40 @@ class ProductStore:
                 """INSERT INTO agent_execution_events(tenant_id,job_id,stage,detail)
                    VALUES(current_setting('app.tenant_id'),:j,'loop_checkpoint',(:d)::jsonb)""",
                 j=job_id, d=json.dumps({"seq": seq, "safe": bool(safe)}))
+            turn_id, _, pause_requested, owner = rows[0]
+            if safe and pause_requested:
+                from . import loop_budget
+
+                self.ledger.cancel_job(job_id, tenant=owner, connection=con)
+                loop_budget.cancel_children(self.ledger, con, job_id, owner)
+                self.finish_turn_in_transaction(con, turn_id, "PAUSED")
+                con.run("""UPDATE agent_executions SET state='CANCELLED',updated_at=now()
+                            WHERE job_id=:j""", j=job_id)
+                con.run(
+                    """INSERT INTO agent_execution_events(tenant_id,job_id,stage,detail)
+                       VALUES(current_setting('app.tenant_id'),:j,'loop_paused',CAST(:d AS JSONB))""",
+                    j=job_id, d=json.dumps({"seq": seq}))
+                return "PAUSED"
         return True
 
-    def complete_turn(self, turn, files, assistant_message, result, checkpoint):
+    def complete_turn(self, turn, files, assistant_message, result, checkpoint,
+                      *, expected_fence=None):
         """Publish staged object references only in the winning turn transaction."""
         owner, session_id, job_id = turn['owner_id'], turn['session_id'], turn['job_id']
         with self.ledger._tx() as con:
             # Use the same job -> turn lock order as adoption. A task-level
             # cancellation may have won before its product update is visible.
             jobs = con.run(
-                "SELECT state FROM ledger_jobs WHERE id=:j AND tenant=:o FOR UPDATE",
+                "SELECT state,fence_token FROM ledger_jobs WHERE id=:j AND tenant=:o FOR UPDATE",
                 j=job_id, o=owner)
             if not jobs or jobs[0][0] in TERMINAL:
                 return False
+            if expected_fence is not None and str(jobs[0][1]) != str(expected_fence):
+                raise StaleFence("job fence has changed")
             expired = con.run(
-                """SELECT (payload->>'hard_deadline_at')::bigint <= EXTRACT(EPOCH FROM clock_timestamp())
-                     FROM ledger_jobs WHERE id=:j""", j=job_id)
+                """SELECT (j.payload->>'hard_deadline_at')::bigint <= EXTRACT(EPOCH FROM clock_timestamp())
+                       OR b.deadline_at<=clock_timestamp()
+                     FROM ledger_jobs j LEFT JOIN loop_budgets b ON b.job_id=j.id WHERE j.id=:j""", j=job_id)
             if expired[0][0]:
                 return False
             if not self.finish_turn_in_transaction(
@@ -3908,10 +4124,43 @@ class ProductStore:
 
     def record_usage(self, owner, kind, quantity=1, unit='count', agent_id=None,
                      session_id=None, execution_id=None, detail=None,
-                     application_id=None, end_user_id=None):
+                     application_id=None, end_user_id=None, event_key=None,
+                     tenant_id=None, dedupe_execution=False):
         from provider.task_ledger import _effective_tenant
-        tenant = _effective_tenant()
-        with self.ledger._tx() as con:
+        tenant = tenant_id or _effective_tenant()
+        with self.ledger._tx(tenant=tenant) as con:
+            if event_key is not None:
+                if dedupe_execution:
+                    rows = con.run(
+                        """INSERT INTO usage_events(id,owner_id,tenant_id,application_id,
+                               end_user_id,agent_id,session_id,execution_id,kind,quantity,
+                               unit,detail,event_key)
+                           SELECT :i,:o,:t,:app,:eu,:a,:s,:e,:k,:q,:u,(:d)::jsonb,:ek
+                             FROM (SELECT 1) AS _once
+                            WHERE NOT EXISTS (
+                              SELECT 1 FROM usage_events
+                               WHERE tenant_id=:t AND owner_id=:o AND kind=:k
+                                 AND session_id IS NOT DISTINCT FROM CAST(:s AS TEXT)
+                                 AND execution_id IS NOT DISTINCT FROM CAST(:e AS TEXT))
+                           ON CONFLICT (tenant_id,event_key) WHERE event_key IS NOT NULL
+                           DO NOTHING RETURNING id""",
+                        i=_id(), o=owner, t=tenant, app=application_id,
+                        eu=end_user_id, a=agent_id, s=session_id, e=execution_id,
+                        k=kind, q=quantity, u=unit, d=json.dumps(detail or {}),
+                        ek=event_key)
+                else:
+                    rows = con.run(
+                        """INSERT INTO usage_events(id,owner_id,tenant_id,application_id,
+                               end_user_id,agent_id,session_id,execution_id,kind,quantity,
+                               unit,detail,event_key)
+                           VALUES(:i,:o,:t,:app,:eu,:a,:s,:e,:k,:q,:u,(:d)::jsonb,:ek)
+                           ON CONFLICT (tenant_id,event_key) WHERE event_key IS NOT NULL
+                           DO NOTHING RETURNING id""",
+                        i=_id(), o=owner, t=tenant, app=application_id,
+                        eu=end_user_id, a=agent_id, s=session_id, e=execution_id,
+                        k=kind, q=quantity, u=unit, d=json.dumps(detail or {}),
+                        ek=event_key)
+                return bool(rows)
             con.run(
                 """INSERT INTO usage_events(id,owner_id,tenant_id,application_id,
                        end_user_id,agent_id,session_id,execution_id,kind,quantity,
@@ -3920,15 +4169,17 @@ class ProductStore:
                 i=_id(), o=owner, t=tenant, app=application_id,
                 eu=end_user_id, a=agent_id, s=session_id, e=execution_id,
                 k=kind, q=quantity, u=unit, d=json.dumps(detail or {}))
+            return True
 
     def record_model_usage(self, session, execution_id, source, connection_id, started,
-                           result=None):
+                           result=None, event_key=None):
         usage = (result or {}).get("usage") or {}
-        self.record_usage(
+        return self.record_usage(
             session["owner_id"], "model_call" if result is not None else "model_call_failed",
             1, "call", agent_id=session["agent_id"], session_id=session["id"],
             execution_id=execution_id, application_id=session.get("application_id"),
             end_user_id=session.get("end_user_id"),
+            tenant_id=session.get("tenant_id"), event_key=event_key,
             detail={"connection_id": connection_id, "source": source,
                     "input_tokens": int(usage.get("input_tokens") or 0),
                     "output_tokens": int(usage.get("output_tokens") or 0),

@@ -13,7 +13,8 @@ from tests import test_release_tickets_pg as release_module
 class FailureTaxonomyTests(unittest.TestCase):
     def test_six_sources_and_termination_are_independent(self):
         for source,message in [('INPUT','invalid input'),('AGENT','SyntaxError'),('MODEL','model provider timeout'),
-                               ('TOOL','MCP timeout'),('POLICY','permission denied'),('SUPPLY','ImagePullBackOff')]:
+                               ('TOOL','MCP timeout'),('POLICY','permission denied'),('SUPPLY','ImagePullBackOff'),
+                               ('POLICY','Loop approval rejected')]:
             self.assertEqual(failure_explanation('FAILED',message)['source'],source)
         self.assertEqual(failure_explanation('FAILED','model provider timeout')['termination'],'TIMEOUT')
         self.assertIsNone(failure_explanation('CANCELLED','cancelled')['source'])

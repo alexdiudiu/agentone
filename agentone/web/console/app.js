@@ -1,5 +1,8 @@
 const TOKEN_KEY = 'agentone_console_token';
+const ACCOUNT_KEY = 'agentone_account_token';
+const TENANT_KEY = 'agentone_active_tenant';
 let TOKEN = sessionStorage.getItem(TOKEN_KEY) || '';
+let ACCOUNT_TOKEN = sessionStorage.getItem(ACCOUNT_KEY) || '';
 let ME = null;
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -161,29 +164,117 @@ const get = (path) => api(path);
 const post = (path, body = {}, timeout = 15000) => api(path, {method: 'POST', body: JSON.stringify(body)}, timeout);
 const del = (path) => api(path, {method: 'DELETE'});
 
+// Account-level calls used before an active tenant exists (login/switch).
+async function authCall(token, path, opts = {}, timeout = 15000) {
+  const headers = {'Content-Type': 'application/json', ...(opts.headers || {})};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  let res;
+  try { res = await fetch(path, {...opts, headers, signal: ctrl.signal}); }
+  catch (e) {
+    if (e.name === 'AbortError') throw new Error('请求超时：' + path);
+    throw e;
+  } finally { clearTimeout(timer); }
+  const raw = await res.text();
+  let data = {};
+  try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {raw}; }
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function openTenant(accountToken, tenantId) {
+  const session = await authCall(accountToken, '/api/tenant/session',
+    {method: 'POST', body: JSON.stringify({tenant_id: tenantId})});
+  TOKEN = session.token;
+  sessionStorage.setItem(TOKEN_KEY, TOKEN);
+  localStorage.setItem(TENANT_KEY, tenantId);
+  return session;
+}
+
+async function switchTenant(tenantId) {
+  try {
+    const session = await openTenant(ACCOUNT_TOKEN || TOKEN, tenantId);
+    await boot();
+    toast('已切换到 ' + ((session.tenant && session.tenant.name) || tenantId));
+  } catch (e) {
+    toast(e.message);
+    await boot();
+  }
+}
+
+async function renewSession() {
+  if (!ACCOUNT_TOKEN) return false;
+  try {
+    const saved = localStorage.getItem(TENANT_KEY);
+    if (saved) {
+      try { await openTenant(ACCOUNT_TOKEN, saved); return true; } catch (e) { /* fall through */ }
+    }
+    const account = await authCall(ACCOUNT_TOKEN, '/api/me');
+    const pick = (account.tenants || []).find(t => t.id === account.tenant_id)
+      || (account.tenants || [])[0];
+    if (!pick) return false;
+    await openTenant(ACCOUNT_TOKEN, pick.id);
+    return true;
+  } catch (e) { return false; }
+}
+
 function logout() {
-  TOKEN = ''; ME = null; sessionStorage.removeItem(TOKEN_KEY);
+  TOKEN = ''; ACCOUNT_TOKEN = ''; ME = null;
+  sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(ACCOUNT_KEY);
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
   $('#login-token').value = '';
 }
 async function boot() {
   if (!TOKEN) return;
   try {
-    ME = await get('/api/me');
+    try {
+      ME = await authCall(TOKEN, '/api/me');
+    } catch (e) {
+      if (!(ACCOUNT_TOKEN && await renewSession())) throw e;
+      ME = await authCall(TOKEN, '/api/me');
+    }
+    const platformAdmin = Boolean(ME.platform_admin || ME.role === 'admin');
+    const tenantAdmin = Boolean(ME.tenant_admin)
+      || (ME.tenants || []).some(t => t.role === 'admin');
+    const tenant = ME.tenant || {};
+    const tenantName = tenant.name || ME.tenant_id || '当前租户';
     $('#who').textContent = ME.username;
-    $('#role').textContent = ME.role === 'admin' ? '管理员' : '开发者';
+    $('#role').textContent = platformAdmin ? '平台管理员' : tenantAdmin ? '租户管理员' : '成员';
     $('#user-avatar').textContent = (ME.username || 'A').slice(0, 1).toUpperCase();
-    $('#admin-group').style.display = ME.role === 'admin' ? '' : 'none';
-    $('#admin-nav').style.display = ME.role === 'admin' ? '' : 'none';
+    $('#tenant-name').textContent = tenantName;
+    $('#tenant-state').textContent = '活动租户 · ' + (tenant.state || 'ACTIVE');
+    $('#tenant-crumb').textContent = tenantName;
+    $('#tenant-badge').textContent = tenantName;
+    const tenants = ME.tenants || [];
+    const switcher = $('#tenant-switch');
+    if (switcher) {
+      if (tenants.length > 1) {
+        switcher.innerHTML = tenants.map(t => `<option value="${esc(t.id)}">${esc(t.name)}${t.role === 'admin' ? '（管理员）' : ''}</option>`).join('');
+        switcher.value = ME.tenant_id;
+        switcher.style.display = '';
+        switcher.onchange = () => switchTenant(switcher.value);
+        $('#tenant-badge').style.display = 'none';
+      } else {
+        switcher.style.display = 'none';
+        switcher.onchange = null;
+        $('#tenant-badge').style.display = '';
+      }
+    }
+    $('#admin-group').style.display = (platformAdmin || tenantAdmin) ? '' : 'none';
+    $('#admin-nav').style.display = (platformAdmin || tenantAdmin) ? '' : 'none';
+    const adminEntry = $('#admin-nav [data-route="admin"]');
+    if (adminEntry) adminEntry.style.display = platformAdmin ? '' : 'none';
     $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
     const m = await get('/api/model-status').catch(() => ({}));
     $('#model-badge').textContent = m.configured ? '模型：' + m.model : '模型未配置';
-    route();
+    await route();
   } catch (e) { logout(); $('#login-error').textContent = e.message; }
 }
 
-function nav(name, param = '') {
-  const target = '#/' + name + (param ? '/' + encodeURIComponent(param) : '');
+function nav(name, param = '', query = {}) {
+  const search = new URLSearchParams(query).toString();
+  const target = '#/' + name + (param ? '/' + encodeURIComponent(param) : '') + (search ? '?' + search : '');
   if (location.hash === target) route();
   else location.hash = target;
 }
@@ -192,7 +283,8 @@ function activeRoute() {
   const [pathPart, query] = raw.split('?', 2);
   const bits = pathPart.split('/');
   return {route: bits[0] || 'overview', param: bits[1] ? decodeURIComponent(bits[1]) : '',
-          tab: new URLSearchParams(query || '').get('tab') || ''};
+          tab: new URLSearchParams(query || '').get('tab') || '',
+          service: new URLSearchParams(query || '').get('service') || ''};
 }
 function setCrumb(text) { $('#crumb').textContent = text; }
 function setNav(route) {
@@ -207,7 +299,7 @@ function setNav(route) {
 }
 
 function attachTableTools(root = view) {
-  root.querySelectorAll('table.table').forEach(table => {
+  root.querySelectorAll('table.table:not(.no-tools)').forEach(table => {
     if (table.dataset.toolsApplied) return;
     const tbody = table.querySelector('tbody');
     const rows = tbody ? Array.from(tbody.querySelectorAll('tr')) : [];
@@ -255,7 +347,15 @@ function attachTableTools(root = view) {
   });
 }
 
-async function route(showLoading = true, soft = false) {
+let routeChain = Promise.resolve();
+function route(showLoading = true, soft = false) {
+  // Serialize navigation: an earlier render may still be awaiting API calls
+  // and would otherwise overwrite the page the user just navigated to.
+  routeChain = routeChain.then(() => routeNow(showLoading, soft)).catch(() => {});
+  return routeChain;
+}
+
+async function routeNow(showLoading = true, soft = false) {
   clearTimeout(sessionPoll);
   if (!soft) closeModal();
   const {route: r, param} = activeRoute();
@@ -299,6 +399,8 @@ async function route(showLoading = true, soft = false) {
     else if (r === 'apps' && param) await renderApp(param);
     else if (r === 'apps') await renderApps();
     else if (r === 'usage') await renderUsage();
+    else if (r === 'tenant') await renderTenant(param);
+    else if (r === 'policy') await renderPolicy();
     else if (r === 'admin') await renderAdmin();
     else await renderOverview();
     attachTableTools();
@@ -447,8 +549,8 @@ async function renderOverview() {
   const as = agents.items || [], ds = deployments.items || [], ss = sessions.items || [];
   const active = ds.filter(d => d.state === 'ACTIVE');
   const activeSessions = ss.filter(s => s.state === 'ACTIVE');
-  view.innerHTML = pageHead('概览', '智能体从构建、发布到客户接入的运行视图。当前为单区域、单租户受控版本。', '<button class="btn primary" data-nav="agents">创建智能体</button>') +
-    `<div class="card" style="margin-bottom:16px"><div class="row between"><h2 style="margin:0">平台范围</h2><span class="badge gray">单区域 · 单租户</span></div><p class="small muted" style="margin:8px 0 0">组织/IAM、计费、多区域、SLA/工单、服务目录等公共云能力在后续批次接入；未实现前不进入主导航，也不提供可点击假入口。</p></div>
+  view.innerHTML = pageHead('概览', '智能体从构建、发布到客户接入的运行视图。当前为单区域受控版本，已提供租户隔离与租户配额。', '<button class="btn primary" data-nav="agents">创建智能体</button>') +
+    `<div class="card" style="margin-bottom:16px"><div class="row between"><h2 style="margin:0">平台范围</h2><span class="badge gray">单区域 · ${esc((ME && ME.tenant && ME.tenant.name) || '当前租户')}</span></div><p class="small muted" style="margin:8px 0 0">多区域、计费、SLA/工单、服务目录等公共云能力在后续批次接入；未实现前不进入主导航，也不提供可点击假入口。租户隔离、成员与配额在本版提供。</p></div>
     <div class="stats">
       <div class="stat"><span>智能体</span><b>${as.length}</b><small>当前账号可见</small></div>
       <div class="stat"><span>智能体服务</span><b>${active.length}</b><small>ACTIVE 服务</small></div>
@@ -954,12 +1056,12 @@ async function renderAgent(id) {
   if ($('#refresh-mcp-bindings')) $('#refresh-mcp-bindings').onclick = () => { refreshMcpBinding = true; $('#mcp-binding-status').textContent = '待保存：按当前目录重新固定'; toast('下一次保存草稿将刷新 MCP 绑定；已发布版本保持原快照'); };
   $('#save').onclick = () => save().catch(e => toast(e.message));
   $('#create-version').onclick = async () => {
-    try { await save(); const v = await post(`/api/agents/${id}/versions`, {}); toast(`已创建 v${v.seq}，请在版本行点“发布”`); nav('agents', id); }
+    try { await save(); const v = await post(`/api/agents/${id}/versions`, {}); toast(`已创建 v${v.seq}，请在版本行点“发布”`); nav('agents', id, {tab: 'versions'}); }
     catch (e) { $('#version-msg').textContent = e.message; }
   };
   $$('[data-publish], [data-deploy]').forEach(b => { b.disabled = !!agent.state && agent.state !== 'ACTIVE'; if (b.disabled) b.title = '请先恢复智能体'; });
   $$('[data-publish]').forEach(b => b.onclick = async () => {
-    try { await post(`/api/agents/${id}/publications`, {version_id: b.dataset.publish}); toast('已发布'); nav('agents', id); }
+    try { await post(`/api/agents/${id}/publications`, {version_id: b.dataset.publish}); toast('已发布'); nav('agents', id, {tab: 'versions'}); }
     catch (e) { toast(e.message); }
   });
   $$('[data-deploy]').forEach(b => b.onclick = () => {
@@ -1482,9 +1584,10 @@ function bindOverrideToggle() {
 
 async function renderService(id) {
   setCrumb('智能体服务');
-  const [d, revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp, identityResp, projectsResp] = await Promise.all([
-    get('/api/deployments/' + id), get('/api/deployments/' + id + '/revisions'),
-    get('/api/applications'), get('/api/sessions'), get('/api/agents/' + (await get('/api/deployments/' + id)).agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
+  const d = await get('/api/deployments/' + id);
+  const [revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp, identityResp, projectsResp] = await Promise.all([
+    get('/api/deployments/' + id + '/revisions'),
+    get('/api/applications'), get('/api/sessions'), get('/api/agents/' + d.agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
     get('/api/deployments/' + id + '/admission').catch(() => ({unavailable: true, policy: {}, metrics: null})),
     get('/api/deployments/' + id + '/releases').catch(() => ({items: [], unavailable: true})),
     get('/api/deployments/' + id + '/candidate').catch(() => ({candidate:null,unavailable:true})),
@@ -1516,13 +1619,13 @@ async function renderService(id) {
   const currentBackup = (models.items || []).find(m => m.id === current?.backup_model_connection_id);
   const currentMemory = (instances.items || []).find(m => m.id === current?.memory_instance_id);
   view.innerHTML = pageHead(d.name, '服务拥有修订历史，引用智能体版本并提供稳定 Endpoint；不是版本的从属对象。',
-    `<button class="btn" id="back-services">返回列表</button>${lifecycleActions('deployments', d)}<button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本或模型</button>`) +
+    `<button class="btn" id="back-services">返回列表</button><button class="btn" id="service-agent">智能体版本</button><button class="btn" id="service-access">客户接入</button>${lifecycleActions('deployments', d)}<button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本或模型</button>`) +
     `<div class="stats"><div class="stat"><span>当前修订</span><b>r${d.generation}</b><small>绑定 v${current?.version_seq || '?'}</small></div>
       <div class="stat"><span>调用入口</span><b class="small" style="font-size:13px;word-break:break-all">/v1/endpoints/${id}</b><small>稳定路径</small></div>
       <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
       <div class="stat"><span>运行实例</span><b>—</b><small>实例状态尚未接入，不能据此判断空闲</small></div></div>
      <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
-     <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>服务模式</dt><dd>${esc(serviceModeLabel(d.service_mode))}</dd><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(activeVersion?.runtime_kind || d.runtime_kind || 'container'))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
+     <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>服务模式</dt><dd>${esc(serviceModeLabel(d.service_mode))}</dd><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(runtimeCfg.runtime_kind || d.runtime_kind || activeVersion?.runtime_kind || ''))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
      <div class="card" style="margin-bottom:16px"><h2>运行配置</h2>
        <div class="stats">
          <div class="stat"><span>推理模型</span><b class="small" style="font-size:13px">${esc(currentModel?.name || '平台默认（历史兼容）')}</b><small>${currentBackup ? '备用 ' + esc(currentBackup.name) : '无备用'}</small></div>
@@ -1549,7 +1652,9 @@ async function renderService(id) {
      <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">${r.id === previousRevision?.id ? '回退上一版' : '发布此版本'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
       <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
 Authorization: Bearer &lt;应用凭据&gt;
-X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => esc(a.name)).join('、') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
+X-AgentOne-End-User: &lt;最终用户&gt;
+X-AgentOne-Timestamp: &lt;Unix 秒&gt;
+X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => `<button class="btn small" data-bound-app="${esc(a.id)}">${esc(a.name)}</button>`).join(' ') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
      <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}${t.state==='RUNNING'?` <button class="btn small" data-cancel-release="${esc(t.id)}">取消发布</button>`:''}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
      <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div><div id="worker-jobs-box" class="hidden" style="margin-top:12px"></div></div>
      <div class="card" style="margin-top:16px"><h2>伸缩与准入</h2>
@@ -1575,6 +1680,9 @@ X-AgentOne-End-User: &lt;最终用户&gt;</pre><div class="small muted" style="m
        <dl class="kv" style="margin-top:14px"><dt>线上版本</dt><dd>v${current?.version_seq || '?'} · r${d.generation}（只读）</dd><dt>候选</dt><dd>${candidate ? esc('来源 '+candidate.source_version_id+' · c'+candidate.revision) : '尚未设置'}</dd></dl>
        ${candidateResp.unavailable ? '<div class="notice warn">候选服务读取失败，请刷新重试。</div>' : `<fieldset class="formgrid" ${d.state!=='ACTIVE'?'disabled':''}><div class="field"><label>候选来源版本</label><select class="select" id="candidate-version">${(allVersions.items || []).filter(v=>!v.debug).map(v=>`<option value="${esc(v.id)}" ${v.id===candidate?.source_version_id?'selected':''}>v${v.seq} · ${esc(v.mode)}</option>`).join('')}</select></div><div class="field"><label>独立测试模型连接</label><select class="select" id="candidate-model"><option value="">请选择独立测试连接</option>${(models.items || []).filter(m=>m.state==='ACTIVE' && m.id!==current?.model_connection_id).map(m=>`<option value="${esc(m.id)}" ${m.id===candidate?.model_connection_id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="row"><button class="btn" id="candidate-save">保存候选</button><button class="btn" id="candidate-debug" ${!candidate?'disabled':''}>隔离调试</button><button class="btn primary" id="candidate-promote" ${!candidate?'disabled':''}>校验并发布候选</button></div></fieldset>`}
      </div>`;
+  $('#service-agent').onclick = () => nav('agents', d.agent_id);
+  $('#service-access').onclick = () => nav('apps', '', {service: id});
+  $$('[data-bound-app]').forEach(b => b.onclick = () => nav('apps', b.dataset.boundApp, {service: id}));
   $('#new-session').disabled = d.state !== 'ACTIVE';
   $('#switch').disabled = d.state !== 'ACTIVE';
   bindLifecycle((kind, resource, action) => action === 'delete' ? nav('services') : renderService(id));
@@ -1809,23 +1917,27 @@ async function renderSession(id) {
   const [turns, files, versions, approvals, toolSessions, artifacts] = await Promise.all([
     get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files'),
     get('/api/agents/' + session.agent_id + '/versions'),
-    get('/api/approvals?state=PENDING').catch(() => ({items: []})),
+    get('/api/approvals?state=PENDING&session_id=' + encodeURIComponent(id)).catch(e => ({error: e.message})),
     get('/api/tool-sessions?agent_session_id=' + encodeURIComponent(id)).catch(() => ({items: []})),
     get('/api/sessions/' + id + '/workspace/artifacts').catch(e => ({error: e.message}))
   ]);
   const ts = turns.items || [];
-  const versionSeq = (versions.items || []).find(v => v.id === session.version_id)?.seq;
+  const sessionVersion = (versions.items || []).find(v => v.id === session.version_id);
+  const versionSeq = sessionVersion?.seq;
+  const resumedTurns = new Set(ts.map(turn => turn.resume_of));
   const fs = files.items || [];
   const artifactRows = (artifacts.items || []).map(a => `<tr><td>${esc(a.name)}</td><td>v${a.file_version}</td><td>${esc(new Date(a.expires_at).toLocaleString())}</td><td class="mono">${esc(a.execution_id)}</td><td><button class="btn small" data-artifact-download="${esc(a.id)}" data-artifact-name="${esc(a.name)}">下载</button>${session.project_id ? ` <button class="btn small" data-artifact-share="${esc(a.id)}">共享到本项目</button>` : ''}</td></tr>`).join('');
   view.innerHTML = pageHead((session.debug ? '调试会话 ' : '会话 ') + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : (session.debug ? '调试 Harness' : '开发者会话')}`,
-    `<button class="btn" id="back-sessions">${session.debug ? '返回智能体' : '返回会话存储'}</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
+    `${session.deployment_id && !session.debug ? '<button class="btn" id="session-service">打开服务</button>' : ''}<button class="btn" id="back-sessions">${session.debug ? '返回智能体' : '返回会话存储'}</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
+    (!session.debug ? `<div class="notice" style="margin-bottom:12px">固定版本 v${esc(versionSeq || '—')} · 修订 ${esc(session.service_revision_id?.slice(0, 8) || '—')} · ${esc(runtimeLabel(session.runtime_config?.runtime_kind || sessionVersion?.runtime_kind || ''))}</div>` : '') +
     (session.debug ? `<div class="notice" style="margin-bottom:12px"><b>调试会话</b>由智能体调试临时创建，不占用智能体服务的会话存储；关闭后可随时从智能体重新发起。</div>` : '') +
-    `<div class="grid g2"><div class="card"><h2>轮次</h2>${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>待审批工具调用</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${['QUEUED','RUNNING','RECOVERING'].includes(t.state)?`<button class="btn small danger" data-cancel="${t.id}">取消</button>`:''}${['FAILED','CANCELLED'].includes(t.state) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
+    `<div class="grid g2"><div class="card"><h2>轮次</h2>${approvals.error ? `<div class="notice warn" role="alert">审批读取失败：${esc(approvals.error)}</div>` : ''}${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>本会话待审批</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {})._policy?.reason || (a.payload || {}).reason || (a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${sessionVersion?.mode === 'configured' && ['RUNNING','RECOVERING'].includes(t.state) ? (t.pause_requested ? '<span class="small muted">等待安全点</span>' : `<button class="btn small" data-pause="${esc(t.id)}">暂停</button>`) : ''}${['QUEUED','RUNNING','RECOVERING','PAUSED'].includes(t.state) && !resumedTurns.has(t.id)?`<button class="btn small danger" data-cancel="${esc(t.id)}">取消</button>`:''}${['FAILED','PAUSED'].includes(t.state) && !resumedTurns.has(t.id) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>
       <div class="card" style="margin-top:16px"><h2>执行产物</h2>${artifacts.error ? `<div class="notice warn">${esc(artifacts.error)}</div>` : artifactRows ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th>有效期至</th><th>执行</th><th></th></tr></thead><tbody>${artifactRows}</tbody></table>` : empty('暂无执行产物。')}</div>
       <div class="card" style="margin-top:16px"><h2>工具会话</h2><div class="small muted" style="margin-bottom:8px">Code/Browser 工具版本与调用记录；按工具版本复用独立运行环境；关闭工具会话后释放运行环境，已回写文件保留。</div>${(toolSessions.items || []).length ? `<table class="table"><thead><tr><th>工具版本</th><th>类型</th><th>状态</th><th>调用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${toolSessions.items.map(t => `<tr><td class="mono">${esc(t.tool_version_id)}</td><td>${esc(t.tool_kind || '-')}</td><td>${statusBadge(t.state)}</td><td>${t.invocation_count}</td><td>${new Date(t.last_used_at).toLocaleString()}</td><td><div class="actions"><button class="btn small" data-ts-invocations="${t.id}">调用记录</button>${t.state === 'ACTIVE' ? `<button class="btn small danger" data-ts-close="${t.id}">关闭</button>` : ''}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有工具会话。</div>'}</div>`;
+  if ($('#session-service')) $('#session-service').onclick = () => nav('services', session.deployment_id);
   $('#back-sessions').onclick = () => session.debug
     ? nav('agents', session.agent_id)
     : (session.session_store_id ? nav('session-stores', session.session_store_id) : nav('sessions'));
@@ -1872,9 +1984,18 @@ async function renderSession(id) {
     try { await post(`/api/sessions/${id}/turns`, {input: text}); toast('已提交'); nav('sessions', id); }
     catch (e) { toast(e.message); }
   };
+  $$('[data-pause]').forEach(button => button.onclick = async () => {
+    try {
+      await post(`/api/turns/${button.dataset.pause}/pause`, {});
+      toast('已请求暂停，等待安全点');
+      nav('sessions', id);
+    } catch (error) {
+      toast(error.message);
+    }
+  });
   $$('[data-cancel]').forEach(b => b.onclick = async () => { try { await post(`/api/turns/${b.dataset.cancel}/cancel`, {}); toast('已取消'); nav('sessions', id); } catch (e) { toast(e.message); } });
   $$('[data-resume]').forEach(b => b.onclick = async () => { try { await post(`/api/turns/${b.dataset.resume}/resume`, {}); toast('已从安全点续跑'); nav('sessions', id); } catch (e) { toast(e.message); } });
-  const decideApproval = action => async b => { try { await post(`/api/approvals/${b.dataset[action]}/decide`, {action}); toast(action === 'approve' ? '已批准' : '已拒绝'); nav('sessions', id); } catch (e) { toast(e.message); } };
+  const decideApproval = action => async event => { try { await post(`/api/approvals/${event.currentTarget.dataset[action]}/decide`, {action}); toast(action === 'approve' ? '已批准' : '已拒绝'); nav('sessions', id); } catch (e) { toast(e.message); } };
   $$('[data-approve]').forEach(b => b.onclick = decideApproval('approve'));
   $$('[data-reject]').forEach(b => b.onclick = decideApproval('reject'));
   $$('[data-evidence]').forEach(b => b.onclick = async () => {
@@ -1907,7 +2028,7 @@ async function renderSession(id) {
       } else if (!trace) {
         timeline = '<p class="small muted">暂时无法读取步骤时间线。</p>';
       }
-      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>失败解释</dt><dd>${esc(evidence.failure?.summary || '—')}${evidence.failure?.termination?' · '+esc(evidence.failure.termination):''}</dd><dt>服务修订</dt><dd>${esc(evidence.service_revision_id || '—')}</dd><dt>会话</dt><dd>${esc(evidence.session_id)}</dd><dt>资源释放</dt><dd>${esc(evidence.resource?.release_state || '—')}</dd><dt>会话当前产物</dt><dd>${(evidence.artifacts||[]).map(a=>esc(a.name)).join('、') || '无'}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${timeline}${raw}`);
+      modal('执行证据 · 第 ' + t.seq + ' 轮', `<dl class="kv"><dt>状态</dt><dd>${statusBadge(t.state)}</dd><dt>失败解释</dt><dd>${esc(evidence.failure?.summary || '—')}${evidence.error ? `<div class="small muted">${esc(evidence.error)}</div>` : ''}${evidence.failure?.termination?' · '+esc(evidence.failure.termination):''}</dd><dt>服务修订</dt><dd>${esc(evidence.service_revision_id || '—')}</dd><dt>会话</dt><dd>${esc(evidence.session_id)}</dd><dt>资源释放</dt><dd>${esc(evidence.resource?.release_state || '—')}</dd><dt>会话当前产物</dt><dd>${(evidence.artifacts||[]).map(a=>esc(a.name)).join('、') || '无'}</dd><dt>执行</dt><dd>${esc(e.id || '-')}</dd><dt>Job</dt><dd>${esc(e.job_id || '-')}</dd><dt>版本</dt><dd>${esc(e.version_id || '-')}</dd><dt>实例</dt><dd>${esc(e.runtime_kind || '-')}</dd><dt>模型调用</dt><dd>${e.model_calls ?? 0}</dd><dt>输入/输出 token</dt><dd>${e.input_tokens ?? 0} / ${e.output_tokens ?? 0}</dd>${summary}</dl>${timeline}${raw}`);
     } catch (e) { toast(e.message); }
   });
   $$('[data-preview]').forEach(b => b.onclick = async () => {
@@ -1948,11 +2069,12 @@ async function renderSession(id) {
 async function renderApps() {
   setCrumb('客户接入');
   const apps = (await get('/api/applications')).items || [];
+  const service = activeRoute().service;
   view.innerHTML = pageHead('客户应用', '客户应用通过服务端凭据绑定智能体服务；浏览器和前端代码包不接触长期应用密钥。', '') +
     `<div class="card" style="margin-bottom:16px"><h2>新建客户应用</h2><div class="row"><input class="input" id="app-name" placeholder="应用名称" style="max-width:280px"><button class="btn primary" id="create-app">创建</button></div></div>
      <div class="card">${apps.length ? `<table class="table"><thead><tr><th>名称</th><th>状态</th><th>操作</th></tr></thead><tbody>${apps.map(a => `<tr><td><b>${esc(a.name)}</b></td><td>${statusBadge(a.state || 'ACTIVE')}</td><td><div class="actions"><button class="btn small" data-app="${a.id}">打开</button>${lifecycleActions('applications', a)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有客户应用。创建应用后绑定服务并签发服务端凭据。')}</div>`;
-  $('#create-app').onclick = async () => { const name=$('#app-name').value.trim(); if(!name)return toast('请输入名称'); try{const a=await post('/api/applications',{name});nav('apps',a.id)}catch(e){toast(e.message)} };
-  $$('[data-app]').forEach(b => b.onclick=()=>nav('apps',b.dataset.app));
+  $('#create-app').onclick = async () => { const name=$('#app-name').value.trim(); if(!name)return toast('请输入名称'); try{const a=await post('/api/applications',{name});nav('apps',a.id,{service})}catch(e){toast(e.message)} };
+  $$('[data-app]').forEach(b => b.onclick=()=>nav('apps',b.dataset.app,{service}));
   bindLifecycle(() => renderApps());
 }
 
@@ -1965,7 +2087,8 @@ async function renderApp(id) {
   const cs = creds.items || [], bs = bindings.items || [], ss = sessions.items || [];
   const ds = (deployments.items || []).filter(d => d.state === 'ACTIVE');
   const endUsers = [...new Set(ss.map(s => s.end_user_id).filter(Boolean))];
-  const primaryBinding = bs[0];
+  const selectedService = activeRoute().service;
+  const primaryBinding = bs.find(d => d.id === selectedService) || bs[0];
   view.innerHTML = pageHead(app.name, '客户应用通过服务端凭据绑定智能体服务；凭据只显示一次，浏览器不保存。',
     `<button class="btn" id="back-apps">返回列表</button><button class="btn" id="app-experience">体验配置</button>${lifecycleActions('applications', app)}<button class="btn primary" id="issue">签发凭据</button>`) +
     `<div class="grid g2"><div class="grid" style="gap:16px"><div class="card"><h2>接入概览</h2><div class="notice warn">应用凭据只显示一次。复制后放入客户后端环境变量；不要写入浏览器、前端代码包、localStorage/sessionStorage 或持久缓存。</div><pre class="codebox" style="margin-top:12px">AGENTONE_BASE_URL=${location.origin}
@@ -1973,7 +2096,7 @@ AGENTONE_APP_ID=${esc(app.id)}
 AGENTONE_DEPLOYMENT_ID=${esc(primaryBinding ? primaryBinding.id : '<先绑定服务>')}
 AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显示一次</pre><div class="small muted" style="margin-top:6px">应用 ID 与绑定服务 ID 已自动填充；令牌只在签发弹窗显示一次。</div></div>
       <div class="card"><h2>服务绑定</h2>${bs.length ? `<table class="table"><thead><tr><th>服务</th><th>版本</th><th></th></tr></thead><tbody>${bs.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>v${esc((d.active_version_id||'').slice(0,6))}</td><td><button class="btn small danger" data-unbind="${d.id}">解绑</button></td></tr>`).join('')}</tbody></table>` : empty('尚未绑定服务。')}
-        <div class="row" style="margin-top:12px"><select class="select" id="bind-service" style="max-width:320px">${ds.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select><button class="btn" id="bind">绑定服务</button></div></div></div>
+        <div class="row" style="margin-top:12px"><select class="select" id="bind-service" style="max-width:320px">${ds.map(d => `<option value="${esc(d.id)}" ${d.id === selectedService ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select><button class="btn" id="bind">绑定服务</button></div></div></div>
       <div class="grid" style="gap:16px"><div class="card"><h2>凭据</h2>${cs.length ? `<table class="table"><thead><tr><th>标签</th><th>状态</th><th></th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc(c.label || '-')}</td><td>${statusBadge(c.state)}</td><td><button class="btn small danger" data-revoke="${c.id}">撤销</button></td></tr>`).join('')}</tbody></table>` : empty('还没有凭据。')}</div>
         <div class="card"><h2>最终用户</h2>${endUsers.length ? `<div class="list">${endUsers.map(u => `<div class="listrow"><div><b>${esc(u)}</b><span>${ss.filter(s=>s.end_user_id===u).length} 个会话</span></div><span class="badge ok">隔离范围</span></div>`).join('')}</div>` : '<div class="small muted">还没有最终用户会话。最终用户必须由客户后端断言。</div>'}</div>
         <div class="card"><h2>会话</h2>${ss.length ? `<table class="table"><thead><tr><th>会话</th><th>用户</th><th>状态</th><th></th></tr></thead><tbody>${ss.slice(0,8).map(s => `<tr><td>${esc(s.title || s.id.slice(0,8))}</td><td>${esc(s.end_user_id || '-')}</td><td>${statusBadge(s.state)}</td><td><button class="btn small" data-session="${s.id}">打开</button></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">暂无会话。</div>'}</div></div></div>`;
@@ -1981,13 +2104,27 @@ AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显
   $('#issue').disabled = app.state !== 'ACTIVE';
   $('#bind').disabled = app.state !== 'ACTIVE';
   $('#app-experience').onclick = () => nav('app-experience', id);
-  $('#back-apps').onclick = () => nav('apps');
+  $('#back-apps').onclick = () => nav('apps', '', selectedService ? {service: selectedService} : {});
   $('#issue').onclick = async () => {
     try {
       const c = await post(`/api/applications/${id}/credentials`, {label: 'console'});
-      modal('应用凭据（只显示一次）', `<div class="notice warn">复制到客户后端环境变量。关闭后不再显示；不要写入浏览器或前端代码包。</div><pre class="codebox" style="margin-top:10px">${esc(c.token)}</pre>`, '<button class="btn primary" id="copy-token">复制到剪贴板</button>');
-      $('#copy-token').onclick = () => { navigator.clipboard.writeText(c.token); toast('已复制；请放入客户后端'); };
-      nav('apps', id);
+      modal('应用凭据（只显示一次）', `<div class="notice warn">复制到客户后端环境变量。关闭后不再显示；不要写入浏览器或前端代码包。</div><pre class="codebox" id="issued-token" style="margin-top:10px">${esc(c.token)}</pre>`, '<button class="btn primary" id="copy-token">复制凭据</button>');
+      $('#copy-token').onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(c.token);
+          toast('已复制；请放入客户后端');
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents($('#issued-token'));
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+          toast('凭据已选中，请手动复制');
+        }
+      };
+      modalOnClose = () => {
+        const current = activeRoute();
+        if (current.route === 'apps' && current.param === id) route(false, true);
+      };
     } catch (e) { toast(e.message); }
   };
   $('#bind').onclick = async () => { const dep=$('#bind-service').value; if(!dep)return; try{await post(`/api/applications/${id}/deployments`,{deployment_id:dep});toast('已绑定');nav('apps',id)}catch(e){toast(e.message)} };
@@ -3023,26 +3160,158 @@ async function renderUsage() {
   });
 }
 
-async function renderAdmin() {
-  setCrumb('管理控制台');
-  if (!ME || ME.role !== 'admin') { view.innerHTML = pageHead('管理控制台','仅管理员可用。',''); view.innerHTML += `<div class="notice warn">当前账号不是管理员。</div>`; return; }
-  const [users, audit, members] = await Promise.all([
-    get('/api/admin/users'), get('/api/admin/audit'),
-    get('/api/tenant/members').catch(() => ({items: []})),
-  ]);
-  const memberRows = members.items || [];
-  view.innerHTML = pageHead('管理控制台', '账户、租户成员角色与审计；计费、运行池、模型连接等公共云能力不在本批。', '<button class="btn primary" id="new-user">创建用户</button>') +
-    `<div class="card" style="margin-bottom:16px"><h2>租户成员</h2><div class="small muted">当前租户：默认租户。至少保留一名管理员；角色变更同时更新账户角色。</div>
-      <table class="table" style="margin-top:10px"><thead><tr><th>用户名</th><th>角色</th><th>加入时间</th><th></th></tr></thead><tbody>${memberRows.length ? memberRows.map(m => `<tr><td><b>${esc(m.username)}</b><div class="tiny muted mono">${esc(String(m.user_id).slice(0,8))}</div></td><td>${statusBadge((m.role || 'user').toUpperCase())}</td><td>${new Date(m.created_at).toLocaleString()}</td><td><div class="actions">${m.role === 'admin' ? `<button class="btn small" data-member-role="${m.user_id}" data-role="user">设为成员</button>` : `<button class="btn small primary" data-member-role="${m.user_id}" data-role="admin">设为管理员</button>`}</div></td></tr>`).join('') : empty('暂无成员。')}</tbody></table></div>
-     <div class="grid g2"><div class="card"><h2>账户</h2><table class="table"><thead><tr><th>用户名</th><th>角色</th></tr></thead><tbody>${(users.items||[]).map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td></tr>`).join('')}</tbody></table></div>
-     <div class="card"><h2>审计</h2>${(audit.items||[]).length ? `<table class="table"><thead><tr><th>动作</th><th>资源</th><th>时间</th></tr></thead><tbody>${audit.items.slice(0,20).map(a=>`<tr><td>${esc(a.action)}</td><td>${esc(a.resource||'-')}</td><td>${new Date(a.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无审计。')}</div></div>`;
-  $$('[data-member-role]').forEach(b => b.onclick = async () => {
-    try { await post(`/api/tenant/members/${b.dataset.memberRole}/role`, {role: b.dataset.role}); toast('角色已更新'); nav('admin'); }
+async function renderTenant(param) {
+  setCrumb('租户与配额');
+  const me = ME || await get('/api/me');
+  ME = me;
+  const platformAdmin = Boolean(me.platform_admin || me.role === 'admin');
+  const tenantAdmin = Boolean(me.tenant_admin)
+    || (me.tenants || []).some(t => t.role === 'admin');
+  if (!platformAdmin && !tenantAdmin) {
+    view.innerHTML = pageHead('租户与配额', '仅平台管理员或租户管理员可用。', '') +
+      '<div class="notice warn">当前账号没有租户管理权限；资源范围仍由账户所属租户决定。</div>';
+    return;
+  }
+  const allTenants = platformAdmin
+    ? ((await get('/api/admin/tenants')).items || [])
+    : (me.tenants || []).filter(t => t.role === 'admin');
+  let selected = param || '';
+  if (!selected || !allTenants.some(t => t.id === selected)) {
+    selected = (allTenants.find(t => t.id === me.tenant_id) || allTenants[0] || {}).id
+      || me.tenant_id;
+  }
+  let members = {items: []}, quota = {};
+  if (selected) {
+    [members, quota] = await Promise.all([
+      get('/api/tenants/' + selected + '/members').catch(e => ({error: e.message})),
+      get('/api/tenants/' + selected + '/quota').catch(e => ({error: e.message}))
+    ]);
+  }
+  const t = allTenants.find(x => x.id === selected)
+    || {id: selected, name: selected, state: 'ACTIVE'};
+  const rows = members.items || [];
+  const tenantList = `<div class="card" style="margin-bottom:16px"><h2>${platformAdmin ? '租户' : '我管理的租户'}</h2><div class="small muted">${platformAdmin ? '平台管理员可管理全部租户；新建租户后，创建者成为该租户的第一名管理员。' : '租户管理员只管理自己所属的租户；不能查看其他租户的成员或配额。'}</div>
+    <table class="table" style="margin-top:10px"><thead><tr><th>名称</th><th>ID</th><th>状态</th>${platformAdmin ? '<th>成员</th>' : ''}<th></th></tr></thead><tbody>${allTenants.length ? allTenants.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="mono tiny">${esc(x.id)}</td><td>${statusBadge(x.state)}</td>${platformAdmin ? `<td>${x.member_count ?? '-'}</td>` : ''}<td><button class="btn small ${x.id === selected ? 'primary' : ''}" data-tenant-open="${esc(x.id)}">${x.id === selected ? '当前' : '查看'}</button></td></tr>`).join('') : empty('还没有租户。')}</tbody></table></div>`;
+  view.innerHTML = pageHead('租户与配额', '租户是部署与隔离边界；成员、角色和配额按租户生效。平台角色与租户角色相互独立。',
+    (platformAdmin ? '<button class="btn primary" id="tenant-create">创建租户</button>' : '')) +
+    tenantList +
+    `<div class="grid g2"><div class="card"><h2>${esc(t.name)} · 成员</h2><div class="small muted" style="margin-bottom:8px">角色仅作用于本租户，不改变平台角色；至少保留一名租户管理员。</div>${members.error ? `<div class="notice warn">${esc(members.error)}</div>` : rows.length ? `<table class="table"><thead><tr><th>用户名</th><th>角色</th><th>加入时间</th><th></th></tr></thead><tbody>${rows.map(m => `<tr><td><b>${esc(m.username)}</b><div class="tiny muted mono">${esc(String(m.user_id).slice(0,8))}</div></td><td>${statusBadge((m.role || 'user').toUpperCase())}</td><td>${new Date(m.created_at).toLocaleString()}</td><td><div class="actions">${m.role === 'admin' ? `<button class="btn small" data-member-role="${esc(m.user_id)}" data-role="user">设为成员</button>` : `<button class="btn small primary" data-member-role="${esc(m.user_id)}" data-role="admin">设为租户管理员</button>`}<button class="btn small danger" data-member-remove="${esc(m.user_id)}">移除</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无成员。')}</div>
+      <div class="card"><h2>租户配额</h2><div class="small muted" style="margin-bottom:8px">按租户合计限制；留空表示不设该项上限。版本与活动会话为计数上限，用量为累计上限。</div>${quota.error ? `<div class="notice warn">${esc(quota.error)}</div>` : `<table class="table no-tools"><thead><tr><th>项目</th><th>上限</th></tr></thead><tbody>${[['version_limit','版本上限'],['session_limit','活动会话上限'],['usage_limit','累计用量上限']].map(([k,label]) => `<tr><td>${label}</td><td><input class="input" type="number" min="0" style="max-width:140px" data-tenant-quota="${k}" value="${quota[k] == null ? '' : quota[k]}"></td></tr>`).join('')}</tbody></table><div class="row" style="margin-top:10px"><button class="btn primary" id="tenant-quota-save">保存配额</button><span class="small muted">保存后新请求立即按新上限校验。</span></div>`}</div></div>
+    <div class="card" style="margin-top:16px"><h2>添加已有账户</h2><div class="small muted" style="margin-bottom:8px">账户是平台级身份，由平台管理员在「管理控制台」创建；这里按用户名把已有账户加入本租户，邀请不创建新身份。</div>
+      <div class="formgrid"><div class="field"><label for="tenant-member-name">用户名</label><input class="input" id="tenant-member-name" placeholder="输入已有账户的用户名"></div><div class="field"><label for="tenant-member-role">租户角色</label><select class="select" id="tenant-member-role"><option value="user">成员</option><option value="admin">租户管理员</option></select></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="tenant-member-add">添加成员</button></div></div></div>`;
+  if ($('#tenant-create')) $('#tenant-create').onclick = async () => {
+    const name = prompt('租户名称'); if (!name) return;
+    try { const r = await post('/api/admin/tenants', {name}); toast('租户已创建'); nav('tenant', r.id); }
     catch (e) { toast(e.message); }
+  };
+  $$('[data-tenant-open]').forEach(b => b.onclick = () => nav('tenant', b.dataset.tenantOpen));
+  $$('[data-member-role]').forEach(b => b.onclick = async () => {
+    try {
+      await api(`/api/tenants/${selected}/members/${b.dataset.memberRole}/role`,
+        {method: 'PUT', body: JSON.stringify({role: b.dataset.role})});
+      toast('角色已更新'); nav('tenant', selected);
+    } catch (e) { toast(e.message); }
   });
-  $('#new-user').onclick = async () => { const username=prompt('用户名'); if(!username)return; const role=(prompt('角色 user/admin','user')||'user'); try{const u=await post('/api/admin/users',{username,role});modal('用户已创建',`<div class="notice warn">令牌只显示一次，交给用户本人。</div><pre class="codebox">${esc(u.token)}</pre>`);nav('admin')}catch(e){toast(e.message)} };
+  if ($('#tenant-member-add')) $('#tenant-member-add').onclick = async () => {
+    const username = $('#tenant-member-name').value.trim();
+    if (!username) return toast('请输入用户名');
+    try {
+      const m = await post(`/api/tenants/${selected}/members`,
+        {username, role: $('#tenant-member-role').value});
+      toast('已添加成员 ' + (m.user_id ? String(m.user_id).slice(0, 8) : username));
+      nav('tenant', selected);
+    } catch (e) { toast(e.message); }
+  };
+  $$('[data-member-remove]').forEach(b => b.onclick = async () => {
+    if (!confirm('从本租户移除该成员？其账户仍保留，可再次被邀请。')) return;
+    try {
+      await del(`/api/tenants/${selected}/members/${b.dataset.memberRemove}`);
+      toast('已移除成员'); nav('tenant', selected);
+    } catch (e) { toast(e.message); }
+  });
+  if ($('#tenant-quota-save')) $('#tenant-quota-save').onclick = async () => {
+    const body = {};
+    $$('[data-tenant-quota]').forEach(input => {
+      body[input.dataset.tenantQuota] = input.value === '' ? null : Number(input.value);
+    });
+    try { await post(`/api/tenants/${selected}/quota`, body); toast('租户配额已保存'); nav('tenant', selected); }
+    catch (e) { toast(e.message); }
+  };
 }
 
+async function renderPolicy() {
+  setCrumb('策略');
+  const me = ME || await get('/api/me');
+  ME = me;
+  const platformAdmin = Boolean(me.platform_admin || me.role === 'admin');
+  const tenantAdmin = Boolean(me.tenant_admin) || (me.tenants || []).some(t => t.role === 'admin');
+  if (!platformAdmin && !tenantAdmin) {
+    view.innerHTML = pageHead('策略', '仅平台管理员或租户管理员可用。', '') +
+      '<div class="notice warn">当前账号没有策略管理权限；执行结果仍会按策略判定。</div>';
+    return;
+  }
+  const data = await get('/api/policy?layer=all');
+  const layers = data.layers || {};
+  const labels = {loop: 'Loop 全局策略', tool: 'Tool 策略', app: 'App 接入策略'};
+  const hints = {
+    loop: '控制任务能否启动、是否需要审批与运行约束；运行期预算仍由服务配置决定。',
+    tool: '控制工具调用、RAG 与沙箱文件写入；审批规则在本层。',
+    app: '控制外部应用访问 Endpoint、协议与动作；本层仅支持 allow / deny，不支持审批。'
+  };
+  const cards = ['loop', 'tool', 'app'].map(layer => {
+    const active = layers[layer]?.active;
+    const versions = layers[layer]?.versions || [];
+    const rules = (active && active.rules && active.rules.rules) || [];
+    const decisions = (data.decisions || []).filter(d => d.layer === layer).slice(0, 10);
+    return `<div class="card" style="margin-top:16px"><div class="row between"><h2>${labels[layer]}</h2>${active ? `<span class="badge ok">生效 r${active.revision}</span>` : '<span class="badge gray">未配置</span>'}</div>
+      <p class="small muted">${hints[layer]}</p>
+      ${active ? `<pre class="codebox">${esc(JSON.stringify(rules, null, 2))}</pre>` : '<div class="small muted">当前无显式规则，按默认行为执行。</div>'}
+      <div class="formgrid" style="margin-top:10px"><div class="field"><label for="policy-rules-${layer}">规则 JSON（数组）</label><textarea class="input" id="policy-rules-${layer}" rows="6" style="font-family:monospace">${esc(JSON.stringify(rules, null, 2))}</textarea></div><div class="field"><label for="policy-note-${layer}">说明</label><input class="input" id="policy-note-${layer}" placeholder="本次策略说明"></div><div class="field"><label>&nbsp;</label><button class="btn primary" data-policy-save="${layer}">保存并激活</button></div></div>
+      <div class="small muted">保存会创建新版本并立即激活；历史版本可回切。</div>
+      ${versions.length > 1 ? `<table class="table no-tools" style="margin-top:10px"><thead><tr><th>版本</th><th>状态</th><th>说明</th><th>创建</th><th></th></tr></thead><tbody>${versions.map(v => `<tr><td>r${v.revision}</td><td>${statusBadge(v.state)}</td><td class="small muted">${esc(v.note || '-')}</td><td>${new Date(v.created_at).toLocaleString()}</td><td>${v.state === 'ACTIVE' ? '' : `<button class="btn small" data-policy-activate="${layer}" data-revision="${v.revision}">激活</button>`}</td></tr>`).join('')}</tbody></table>` : ''}
+      <div class="small muted" style="margin-top:12px">最近决策</div>${decisions.length ? `<table class="table no-tools"><thead><tr><th>动作</th><th>决定</th><th>原因</th><th>版本</th><th>范围</th><th>时间</th></tr></thead><tbody>${decisions.map(d => `<tr><td class="mono small">${esc(d.action)}</td><td>${statusBadge(d.decision)}</td><td class="small muted">${esc(d.reason || '-')}</td><td>${d.policy_version ?? '-'}${d.platform_policy_version != null ? ' / 平台 ' + d.platform_policy_version : ''}</td><td>${esc(d.policy_scope || '-')}</td><td>${new Date(d.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">暂无决策。</div>'}</div>`;
+  }).join('');
+  view.innerHTML = pageHead('策略', '三层策略：Loop 全局、Tool 工具、App 接入。每层独立版本；同层平台与租户规则取最严。保存即创建新版本并激活。', '') + cards;
+  $$('[data-policy-save]').forEach(b => b.onclick = async () => {
+    const layer = b.dataset.policySave;
+    const raw = $('#policy-rules-' + layer).value.trim() || '[]';
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { return toast('规则 JSON 无效：' + e.message); }
+    const rules = Array.isArray(parsed) ? parsed : (parsed.rules || []);
+    try {
+      await post('/api/policy/versions', {layer, rules, note: $('#policy-note-' + layer).value});
+      toast('策略已保存并激活'); nav('policy');
+    } catch (e) { toast(e.message); }
+  });
+  $$('[data-policy-activate]').forEach(b => b.onclick = async () => {
+    try {
+      await post('/api/policy/activate', {layer: b.dataset.policyActivate, revision: Number(b.dataset.revision)});
+      toast('已切换策略版本'); nav('policy');
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function renderAdmin() {
+  setCrumb('管理控制台');
+  if (!ME || !(ME.platform_admin || ME.role === 'admin')) { view.innerHTML = pageHead('管理控制台','仅平台管理员可用。',''); view.innerHTML += '<div class="notice warn">当前账号不是平台管理员。租户成员与配额请使用「租户与配额」。</div>'; return; }
+  const [users, audit] = await Promise.all([
+    get('/api/admin/users'), get('/api/admin/audit'),
+  ]);
+  view.innerHTML = pageHead('管理控制台', '平台账户、所属租户与审计；租户成员、角色与配额在「租户与配额」。计费、运行池、模型连接等公共云能力不在本批。', '<button class="btn primary" id="new-user">创建用户</button>') +
+    `<div class="card"><h2>账户</h2><table class="table"><thead><tr><th>用户名</th><th>平台角色</th><th>所属租户 / 租户角色</th></tr></thead><tbody>${(users.items||[]).map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${(u.tenants || []).length ? (u.tenants || []).map(t=>esc(t.name) + '<span class="tiny muted">（' + esc(t.role) + '）</span>').join('、') : '<span class="small muted">尚未加入租户</span>'}</td></tr>`).join('')}</tbody></table></div>
+     <div class="card" style="margin-top:16px"><h2>审计</h2>${(audit.items||[]).length ? `<table class="table"><thead><tr><th>动作</th><th>资源</th><th>时间</th></tr></thead><tbody>${audit.items.slice(0,20).map(a=>`<tr><td>${esc(a.action)}</td><td>${esc(a.resource||'-')}</td><td>${new Date(a.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无审计。')}</div>`;
+  $('#new-user').onclick = () => {
+    modal('创建用户', `<div class="field"><label for="nu-name">用户名</label><input class="input" id="nu-name" placeholder="例如 user-a"></div><div class="field"><label for="nu-role">平台角色</label><select class="select" id="nu-role"><option value="user">普通用户</option><option value="admin">平台管理员</option></select></div><div class="small muted">账户是全局身份；创建后到「租户与配额」按用户名邀请进租户。平台角色授予跨租户管理权限。</div>`, '<button class="btn primary" id="nu-create">创建</button>');
+    $('#nu-create').onclick = async () => {
+      const username = $('#nu-name').value.trim();
+      if (!username) return toast('请输入用户名');
+      try {
+        const u = await post('/api/admin/users', {username, role: $('#nu-role').value});
+        modal('用户已创建', `<div class="notice warn">令牌只显示一次，交给用户本人。</div><pre class="codebox">${esc(u.token)}</pre>`);
+      } catch (e) { toast(e.message); }
+    };
+  };
+}
 function bindNav() {
   $$('[data-nav]').forEach(b => b.onclick = (e) => { e.preventDefault(); nav(b.dataset.nav, b.dataset.id || ''); });
 }
@@ -3051,8 +3320,29 @@ $('#login-form').onsubmit = async (e) => {
   e.preventDefault();
   const token = $('#login-token').value.trim();
   if (!token) return;
-  TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
-  try { await boot(); } catch (err) { $('#login-error').textContent = err.message; }
+  $('#login-error').textContent = '';
+  try {
+    // The account token identifies the person.  The tenant session token
+    // identifies the active tenant; the console always switches to a tenant
+    // the account is a member of.
+    const account = await authCall(token, '/api/me');
+    ACCOUNT_TOKEN = token;
+    sessionStorage.setItem(ACCOUNT_KEY, token);
+    const tenants = account.tenants || [];
+    const saved = localStorage.getItem(TENANT_KEY);
+    const active = (tenants.find(t => t.id === saved)
+      || tenants.find(t => t.id === account.tenant_id)
+      || tenants[0] || {}).id;
+    if (active) {
+      try { await openTenant(token, active); }
+      catch (err) {
+        TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
+      }
+    } else {
+      TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
+    }
+    await boot();
+  } catch (err) { $('#login-error').textContent = err.message; }
 };
 $('#logout').onclick = logout;
 $$('.navitem').forEach(b => b.onclick = () => nav(b.dataset.route));

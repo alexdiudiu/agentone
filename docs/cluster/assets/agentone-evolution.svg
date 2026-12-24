@@ -1,0 +1,46 @@
+<svg role="img" viewBox="0 0 680 272" width="100%">
+  <title>AgentOne 演进历程</title>
+  <desc>从单机 MVP 到四节点集群底座，再到产品闭环、能力发布与现网收口的五阶段演进楼梯</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
+      markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A"
+        stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t { font-family: sans-serif; font-size: 13px; fill: #2C2C2A; }
+    .ts { font-family: sans-serif; font-size: 12px; fill: #5F5E5A; }
+    .th { font-family: sans-serif; font-size: 14px; font-weight: 500; fill: #2C2C2A; }
+    .c-blue rect { fill: #E6F1FB; stroke: #185FA5; }
+    .c-teal rect { fill: #E1F5EE; stroke: #1D9E75; }
+  </style>
+
+  <g class="c-blue">
+    <rect x="98" y="40" width="140" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="168" y="60" text-anchor="middle" dominant-baseline="central">单机 MVP</text>
+    <text class="ts" x="168" y="80" text-anchor="middle" dominant-baseline="central">v0.3 / v0.4</text>
+    <rect x="266" y="40" width="140" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="336" y="60" text-anchor="middle" dominant-baseline="central">集群底座</text>
+    <text class="ts" x="336" y="80" text-anchor="middle" dominant-baseline="central">K8s/Cube/Ceph</text>
+  </g>
+  <line x1="238" y1="68" x2="266" y2="68" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <g class="c-blue">
+    <rect x="266" y="118" width="140" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="336" y="138" text-anchor="middle" dominant-baseline="central">产品闭环</text>
+    <text class="ts" x="336" y="158" text-anchor="middle" dominant-baseline="central">Batch A/B</text>
+  </g>
+  <line x1="336" y1="96" x2="336" y2="118" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <g class="c-teal">
+    <rect x="434" y="118" width="140" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="504" y="138" text-anchor="middle" dominant-baseline="central">能力发布</text>
+    <text class="ts" x="504" y="158" text-anchor="middle" dominant-baseline="central">v43–v64</text>
+    <rect x="434" y="196" width="140" height="56" rx="8" stroke-width="0.5"/>
+    <text class="th" x="504" y="216" text-anchor="middle" dominant-baseline="central">现网收口</text>
+    <text class="ts" x="504" y="236" text-anchor="middle" dominant-baseline="central">v64.x 修复</text>
+  </g>
+  <line x1="406" y1="146" x2="434" y2="146" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="504" y1="174" x2="504" y2="196" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#arrow)"/>
+</svg>
