@@ -12,12 +12,13 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from provider.task_ledger import IdempotencyConflict, Ledger, reset_request_tenant, set_request_tenant as _set_request_tenant, tenant_context
+from provider.task_ledger import IdempotencyConflict, Ledger, StaleFence, reset_request_tenant, set_request_tenant as _set_request_tenant, tenant_context
 
 from . import agent_templates, config, knowledge_parse, openapi, principal as principal_model, tenancy, metrics, startup
 from .capabilities import CapabilityError, CapabilityStore, normalize_loop, budget_memory_facts
 from . import workload_token
-from . import tool_gateway
+from . import runtime_credentials
+from . import loop_budget, tool_gateway
 from .files import FileWorkspace
 from . import model as model_client
 from . import model_gateway
@@ -28,6 +29,7 @@ from . import container_pool, registry_token
 from .images import ImageStore, ImageError
 from .product import ProductStore, ProductError, AdmissionRejected, _UNSET
 from .governance import GovernanceStore
+from .policy import PLATFORM_POLICY_KEY, PolicyStore, PolicyError
 from .runtime import get_runtime
 from .storage import S3
 from .store import PlatformStore
@@ -273,6 +275,26 @@ def _code_tool_payload(code, **extra):
     return payload
 
 
+def _code_approval_params(code, files=None):
+    """Binding data for approval: code and file set, never the source itself."""
+    return {"kind": "code_tool",
+            "code_sha256": hashlib.sha256(code.encode()).hexdigest(),
+            "files_sha256": hashlib.sha256(json.dumps(
+                files or {}, sort_keys=True, default=str).encode()).hexdigest()}
+
+
+def _browser_approval_params(payload):
+    return {"kind": "browser_tool",
+            "url": payload.get("url"), "action": payload.get("action")}
+
+
+def _mcp_approval_params(server, tool, arguments):
+    args_sha = hashlib.sha256(json.dumps(
+        arguments, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {"kind": "mcp_external", "server": server, "tool": tool,
+            "args_sha256": args_sha}
+
+
 KB_ID_PATTERN = r"(?:[0-9a-f-]{36}|kb-default-[0-9a-f-]{36})"
 
 
@@ -309,6 +331,7 @@ class Handler(BaseHTTPRequestHandler):
     ledger = None
     store = None
     capabilities = None
+    policies = None
     server_version = "agentone/1"
 
     def log_message(self, fmt, *args):
@@ -356,6 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _send(self, code, obj, content_type="application/json", headers=None):
+        self._audit_application_http(code, obj)
         body = obj if isinstance(obj, bytes) else json.dumps(
             obj, default=str, ensure_ascii=False).encode()
         request_id = getattr(self, "request_id", "") or "-"
@@ -398,14 +422,14 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _user(self):
-        header = self.headers.get("Authorization") or ""
-        if not header.startswith("Bearer "):
-            return None
-        user = self.store.user_by_token(header[7:].strip())
-        return principal_model.Principal.from_user(user) if user else None
+        """User principal for either an account token or a tenant session."""
+        principal = self._principal()
+        if principal and principal.get("kind") == "user":
+            return principal["user"]
+        return None
 
     def _principal(self):
-        """User token (full tenant) or short-lived workload token (prefixes)."""
+        """Account token, tenant session token, or workload token."""
         header = self.headers.get("Authorization") or ""
         if not header.startswith("Bearer "):
             return None
@@ -427,6 +451,23 @@ class Handler(BaseHTTPRequestHandler):
                     "tenant_id": tenant_id,
                     "agent": payload["a"], "prefixes": payload["p"],
                     "resources": payload["r"], "payload": payload}
+        session = workload_token.verify_tenant_session(
+            config.WORKLOAD_KEY, token)
+        if session:
+            tenant_id = session["tid"]
+            user = self.store.get_user(session["u"])
+            membership = self.store.get_tenant_member(tenant_id, session["u"])
+            tenant = self.store.get_tenant(tenant_id)
+            if (not user or not membership or not tenant
+                    or tenant.get("state") != "ACTIVE"):
+                return None
+            wrapped = principal_model.Principal.from_user(
+                dict(user, tenant_id=tenant_id))
+            wrapped["member_role"] = membership["role"]
+            wrapped["session"] = True
+            return {"kind": "user", "user": wrapped, "tenant": user["id"],
+                    "tenant_id": tenant_id, "session": True,
+                    "member_role": membership["role"]}
         return None
 
     def _data_allowed(self, principal, resource, path):
@@ -576,6 +617,12 @@ class Handler(BaseHTTPRequestHandler):
         app = self.product.application_by_token(token, deployment_id)
         if not app:
             return None
+        end_user = self._signed_application_end_user(app["application_id"], token)
+        if end_user is None:
+            return None
+        return dict(app, kind="application", end_user_id=end_user, id=deployment_id)
+
+    def _signed_application_end_user(self, application_id, token):
         end_user = (self.headers.get("X-AgentOne-End-User") or "").strip()
         stamp = (self.headers.get("X-AgentOne-Timestamp") or "").strip()
         signature = (self.headers.get("X-AgentOne-Signature") or "").strip()
@@ -587,14 +634,152 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if abs(int(time.time()) - ts) > self.END_USER_WINDOW:
             return None
-        message = "%s:%s:%s" % (app["application_id"], end_user, ts)
+        message = "%s:%s:%s" % (application_id, end_user, ts)
         expected = hmac.new(token.encode(), message.encode(), "sha256").hexdigest()
         if not hmac.compare_digest(signature.lower(), expected):
             return None
-        app = dict(app)
-        app.update({'kind': 'application', 'end_user_id': end_user,
-                    'id': deployment_id})
-        return app
+        return end_user
+
+    def _audit_application_http(self, status, body=None):
+        access = getattr(self, "_application_http_access", None)
+        if access is None:
+            return
+        self._application_http_access = None
+        detail = {"status": status, "method": self.command,
+                  "credential_id": access["credential_id"],
+                  "request_id": getattr(self, "request_id", None)}
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and type(error.get("code")) is int:
+            detail["rpc_error_code"] = error["code"]
+        self.product.audit(
+            access["owner_id"], "app:" + access["application_id"],
+            "endpoint." + access["protocol"] + ".access",
+            "deployment:" + access["deployment_id"], detail,
+            application_id=access["application_id"], end_user_id=access["end_user_id"])
+
+    def _endpoint_action(self, protocol):
+        """Map an endpoint request to the app-layer action it performs."""
+        method = self.command
+        path = self.path.split("?", 1)[0]
+        if path.endswith("/.well-known/agent-card.json"):
+            return "endpoint.protocol.discover"
+        if method == "GET" and protocol in ("a2a", "mcp"):
+            return "endpoint.protocol.discover"
+        if method == "GET":
+            if path.endswith("/events"):
+                return "endpoint.stream.open"
+            return "endpoint.result.read"
+        if method == "POST":
+            if path.rstrip("/").endswith("/sessions"):
+                return "endpoint.session.create"
+            if path.endswith("/files"):
+                return "endpoint.file.write"
+            if path.endswith("/access-token"):
+                return "endpoint.session.token"
+            return "endpoint.call"
+        return "endpoint.read"
+
+    def _app_policy_gate(self, dep, protocol, action):
+        """Evaluate the app layer before any session, turn, read or stream.
+
+        The app layer currently supports allow/deny only.  A require_approval
+        rule (legacy data) is safely rejected rather than treated as allow.
+        """
+        if not dep or not dep.get("tenant_id") or not dep.get("application_id"):
+            return True, "", None
+        tenant = dep["tenant_id"]
+        app = dep["application_id"]
+        end_user = dep.get("end_user_id")
+        subject = {"tenant_id": tenant, "owner_id": dep["owner_id"],
+                   "application_id": app, "end_user_id": end_user,
+                   "credential_id": dep.get("credential_id"),
+                   "actor": "application",
+                   "roles": ["application"] + (["end_user"] if end_user else [])}
+        resource = {"kind": "endpoint", "deployment_id": dep["id"],
+                    "protocol": protocol}
+        context = {"method": self.command,
+                   "path": self.path.split("?", 1)[0],
+                   "action": action}
+        with tenant_context(tenant):
+            decision = self.policies.evaluate(
+                tenant, layer="app", action=action, resource=resource,
+                subject=subject, context=context)
+            decision_id = "decision-" + uuid.uuid4().hex[:20]
+            self.policies.record_decision(
+                tenant_id=tenant, owner_id=dep["owner_id"],
+                job_id=None, subject=subject, resource=resource,
+                action=action, context=context,
+                decision=decision["decision"], reason=decision["reason"],
+                policy_version=decision.get("policy_version"),
+                platform_policy_version=decision.get("platform_policy_version"),
+                policy_scope=decision.get("policy_scope"),
+                rule_id=decision.get("rule_id"),
+                decision_id=decision_id, layer="app")
+            detail = {"protocol": protocol, "action": action,
+                      "reason": decision["reason"],
+                      "policy_version": decision.get("policy_version"),
+                      "platform_policy_version": decision.get(
+                          "platform_policy_version"),
+                      "policy_scope": decision.get("policy_scope"),
+                      "credential_id": dep.get("credential_id")}
+            if decision["decision"] == "DENY":
+                self.product.audit(
+                    dep["owner_id"], "app:" + app,
+                    "endpoint.policy.deny",
+                    "deployment:" + dep["id"], detail,
+                    application_id=app, end_user_id=end_user)
+                return False, ("endpoint denied by policy: "
+                               + str(decision["reason"] or "denied")), \
+                    "APP_POLICY_DENIED"
+            if decision["decision"] == "REQUIRE_APPROVAL":
+                self.product.audit(
+                    dep["owner_id"], "app:" + app,
+                    "endpoint.policy.deny",
+                    "deployment:" + dep["id"],
+                    dict(detail, unsupported_approval=True),
+                    application_id=app, end_user_id=end_user)
+                return False, ("app layer does not support approvals; "
+                               "request denied"), "APP_APPROVAL_UNSUPPORTED"
+        return True, "", None
+
+    def _endpoint_precheck(self, dep, protocol, action=None):
+        return self._app_policy_gate(
+            dep, protocol, action or self._endpoint_action(protocol))
+
+    def _endpoint_http(self, handler, protocol="http"):
+        match = re.match(r"^/v1/endpoints/([0-9a-f-]+)(?:/|$)", self.path.split("?", 1)[0])
+        auth = self.headers.get("Authorization", "")
+        if not match or not auth.startswith("Bearer "):
+            return handler()
+        token = auth[7:].strip()
+        if not token or token.startswith(("aou_", "aow_")) or not self.headers.get("X-AgentOne-Signature"):
+            return handler()
+        access = self.product.application_http_identity(token)
+        if access is None:
+            return handler()
+        end_user = self._signed_application_end_user(access["application_id"], token)
+        if end_user is None:
+            return self._send(401, {"error": "invalid endpoint token"})
+        with tenant_context(access["tenant_id"]):
+            self._application_http_access = dict(access, deployment_id=match.group(1),
+                                                 end_user_id=end_user, protocol=protocol)
+            self._sensitive_response = True
+            try:
+                dep = self._application_principal(match.group(1), token)
+                if dep is None:
+                    return self._send(401, {"error": "invalid endpoint token"})
+                if protocol not in self._endpoint_protocols(dep):
+                    return self._send(404, {
+                        "error": protocol.upper() + " protocol not enabled for this service"})
+                retry = self.product.reserve_application_http(
+                    access["application_id"], config.APPLICATION_HTTP_REQUESTS_PER_MINUTE)
+                if retry is not None:
+                    return self._send(429, {"error": "application HTTP rate limit exceeded",
+                                            "code": "APPLICATION_HTTP_RATE_LIMIT"},
+                                      headers={"Retry-After": str(retry)})
+                return handler(dep)
+            finally:
+                self._application_http_access = None
 
     def _endpoint_auth(self):
         header = self.headers.get("Authorization") or ""
@@ -628,6 +813,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
         except (ValueError, TypeError):
             return self._send(400, {"error": "invalid event cursor"})
+        self._audit_application_http(200)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -676,12 +862,15 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.connection.settimeout(None)
 
-    def _endpoint_get(self):
-        dep = self._endpoint_auth()
+    def _endpoint_get(self, dep=None):
+        dep = dep or self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
         if "http" not in self._endpoint_protocols(dep):
             return self._send(404, {"error": "HTTP protocol not enabled for this service"})
+        ok, error, code = self._endpoint_precheck(dep, "http")
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
         path = self.path.split("?", 1)[0]
         match = re.match(
             r"^/v1/endpoints/[0-9a-f-]+/sessions/([0-9a-f-]+)(.*)$", path)
@@ -826,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
         turn = None
         while time.time() < deadline:
             turn = self.product.get_turn(turn_id)
-            if turn and turn.get("state") in ("SUCCEEDED", "FAILED", "CANCELLED"):
+            if turn and turn.get("state") in ("SUCCEEDED", "FAILED", "CANCELLED", "PAUSED"):
                 return turn
             time.sleep(0.5)
         return turn or {}
@@ -841,15 +1030,18 @@ class Handler(BaseHTTPRequestHandler):
                 dep["owner_id"], protocol + "_turns_per_minute"):
             raise ProductError(protocol + " turn rate limit exceeded")
         turn = self.product.create_turn(dep["owner_id"], session["id"], text)
-        if turn.get("admission_state") == "WAITING":
-            raise ProductError("admission waiting; retry later")
         actor = ("app:%s:%s" % (dep["application_id"], dep["end_user_id"])
                  if dep.get("kind") in ("application", "browser") else "endpoint")
-        self._enqueue_turn(
-            {"id": dep["owner_id"], "username": actor,
-             "application_id": dep.get("application_id"),
-             "end_user_id": dep.get("end_user_id")},
-            agent, session, turn["id"])
+        if turn.get("admission_state") != "WAITING":
+            try:
+                self._enqueue_turn(
+                    {"id": dep["owner_id"], "username": actor,
+                     "application_id": dep.get("application_id"),
+                     "end_user_id": dep.get("end_user_id")},
+                    agent, session, turn["id"])
+            except ProductError as exc:
+                self.product.finish_turn(turn["id"], "FAILED", error=str(exc)[:500])
+                raise
         self.product.audit(dep["owner_id"], actor, "endpoint.turn",
                            "turn:" + turn["id"],
                            {"protocol": protocol, "deployment": dep["id"]},
@@ -861,8 +1053,93 @@ class Handler(BaseHTTPRequestHandler):
         turn = self._start_endpoint_turn(dep, session, text, protocol)
         return self._wait_turn(dep["owner_id"], session["id"], turn["id"])
 
-    def _endpoint_mcp(self):
-        dep = self._endpoint_auth()
+    def _endpoint_rpc_stream(self, dep, turn, request_id, frames, headers=None):
+        """Stream one authorized RPC, with no replay or cancellation on disconnect."""
+        self._audit_application_http(200)
+        self.send_response(200)
+        for name, value in {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "Connection": "close",
+            **(headers or {}),
+        }.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.close_connection = True
+        self.connection.settimeout(10)
+
+        def emit(payload):
+            data = json.dumps(dict(payload, jsonrpc="2.0"), ensure_ascii=False, default=str)
+            self.wfile.write(("data: " + data + "\n\n").encode())
+            self.wfile.flush()
+
+        deadline = time.monotonic() + 120
+        heartbeat = 0
+        try:
+            while time.monotonic() < deadline:
+                current = self._endpoint_auth()
+                keys = ("id", "owner_id", "application_id", "end_user_id", "credential_id")
+                if not current or any(current.get(key) != dep.get(key) for key in keys):
+                    emit({"id": request_id, "error": {"code": -32000, "message": "access revoked"}})
+                    return
+                snapshot = self.product.get_turn(turn["id"]) or turn
+                done = snapshot.get("state") in ("SUCCEEDED", "FAILED", "CANCELLED", "PAUSED")
+                for payload in frames(snapshot, done):
+                    emit(payload)
+                if done:
+                    return
+                if time.monotonic() >= heartbeat:
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+                    heartbeat = time.monotonic() + 5
+                time.sleep(0.4)
+            emit({"id": request_id, "error": {"code": -32000, "message": "stream timed out"}})
+        except OSError:
+            return
+        finally:
+            self.connection.settimeout(None)
+
+    @staticmethod
+    def _mcp_turn_result(turn):
+        return {"content": [{"type": "text", "text": turn.get("assistant_message") or ""}],
+                "_meta": {"turn_id": turn["id"], "state": turn["state"]}}
+
+    def _mcp_turn_stream(self, dep, session, turn, request_id, token):
+        previous = None
+        progress = 0
+
+        def frames(snapshot, done):
+            nonlocal previous, progress
+            state = snapshot["state"]
+            if token is not None and state != previous:
+                previous = state
+                progress += 1
+                yield {"method": "notifications/progress", "params": {
+                    "progressToken": token, "progress": progress, "message": state}}
+            if state == "SUCCEEDED":
+                yield {"id": request_id, "result": self._mcp_turn_result(snapshot)}
+            elif done:
+                yield {"id": request_id, "error": {
+                    "code": -32000, "message": snapshot.get("error") or "turn ended: " + state}}
+
+        self._endpoint_rpc_stream(dep, turn, request_id, frames,
+                                  headers={"Mcp-Session-Id": session["id"]})
+
+    def _endpoint_mcp_get(self, dep=None):
+        dep = dep or self._endpoint_auth()
+        if not dep:
+            return self._send(401, {"error": "invalid endpoint token"})
+        if "mcp" not in self._endpoint_protocols(dep):
+            return self._send(404, {"error": "MCP protocol not enabled for this service"})
+        ok, error, code = self._endpoint_precheck(dep, "mcp")
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
+        return self._send(405, {"error": "use POST for request-scoped streams"},
+                          headers={"Allow": "POST"})
+
+    def _endpoint_mcp(self, dep=None):
+        dep = dep or self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
         if "mcp" not in self._endpoint_protocols(dep):
@@ -874,9 +1151,15 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._send(400, {"error": "object body required"})
         method = str(body.get("method") or "")
+        reads_result = (method == "tools/call" and isinstance(body.get("params"), dict)
+                        and body["params"].get("name") == "agent_chat_result")
+        action = "endpoint.result.read" if reads_result else "endpoint.call"
+        ok, error, code = self._endpoint_precheck(dep, "mcp", action)
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
         request_id = body.get("id")
         if request_id is None:
-            return self._send(202, {})
+            return self._send(202, b"")
         def ok(result, headers=None):
             return self._send(200, {"jsonrpc": "2.0", "id": request_id,
                                     "result": result}, headers=headers)
@@ -896,13 +1179,29 @@ class Handler(BaseHTTPRequestHandler):
                 "inputSchema": {"type": "object", "properties": {
                     "message": {"type": "string"},
                     "session_id": {"type": "string"}},
-                    "required": ["message"]}}]})
+                    "required": ["message"]}}, {
+                "name": "agent_chat_result",
+                "description": "Read an Agent Service turn in the caller's session.",
+                "inputSchema": {"type": "object", "properties": {
+                    "turn_id": {"type": "string"}},
+                    "required": ["turn_id"]}}]})
         if method != "tools/call":
             return fail(-32601, "method not found")
         params = body.get("params") or {}
+        if not isinstance(params, dict):
+            return fail(-32602, "invalid parameters")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return fail(-32602, "invalid arguments")
+        if params.get("name") == "agent_chat_result":
+            found = self._endpoint_task(dep, arguments.get("turn_id"))
+            if not found:
+                return fail(-32602, "turn not found")
+            session, turn = found
+            return ok(self._mcp_turn_result(turn),
+                      headers={"Mcp-Session-Id": session["id"]})
         if params.get("name") != "agent_chat":
             return fail(-32602, "unknown tool")
-        arguments = params.get("arguments") or {}
         text = str(arguments.get("message") or "")
         session_id = str(arguments.get("session_id")
                          or self.headers.get("Mcp-Session-Id") or "")
@@ -918,33 +1217,47 @@ class Handler(BaseHTTPRequestHandler):
                     dep["owner_id"], dep["id"], "MCP session",
                     application_id=dep.get("application_id"),
                     end_user_id=dep.get("end_user_id"))
+            if "text/event-stream" in self.headers.get("Accept", "").lower():
+                meta = params.get("_meta")
+                token = meta.get("progressToken") if isinstance(meta, dict) else None
+                if type(token) not in (str, int):
+                    token = None
+                turn = self._start_endpoint_turn(dep, session, text, "mcp")
+                return self._mcp_turn_stream(dep, session, turn, request_id, token)
             turn = self._run_endpoint_turn(dep, session, text, "mcp")
         except (ProductError, AdmissionRejected) as exc:
             return fail(-32000, str(exc))
         if turn.get("state") != "SUCCEEDED":
             return fail(-32000, turn.get("error") or "turn failed")
-        return ok({"content": [{"type": "text",
-                                "text": turn.get("assistant_message") or ""}]},
+        return ok(self._mcp_turn_result(turn),
                   headers={"Mcp-Session-Id": session["id"]})
 
-    def _endpoint_agent_card(self):
-        dep = self._endpoint_auth()
+    def _endpoint_agent_card(self, dep=None):
+        dep = dep or self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
         if "a2a" not in self._endpoint_protocols(dep):
             return self._send(404, {"error": "A2A protocol not enabled"})
-        base = config.DATA_API_URL.rstrip("/")
+        ok, error, code = self._endpoint_precheck(dep, "a2a")
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
+        base = (config.ENDPOINT_PUBLIC_URL or config.DATA_API_URL).rstrip("/")
         return self._send(200, {
             "name": "agentone-service",
             "description": "AgentOne Agent Service",
             "url": base + "/v1/endpoints/" + dep["id"] + "/a2a",
             "version": "1.0",
-            "capabilities": {"streaming": False},
+            "protocolVersion": "0.3.0",
+            "preferredTransport": "JSONRPC",
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "capabilities": {"streaming": True},
             "skills": [{"id": "chat", "name": "chat",
+                        "tags": ["chat"],
                         "description": "Send a message and receive the agent answer."}]})
 
-    def _endpoint_a2a(self):
-        dep = self._endpoint_auth()
+    def _endpoint_a2a(self, dep=None):
+        dep = dep or self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
         if "a2a" not in self._endpoint_protocols(dep):
@@ -957,16 +1270,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "object body required"})
         request_id = body.get("id")
         method = str(body.get("method") or "")
+        reads_result = method == "tasks/get"
+        action = "endpoint.result.read" if reads_result else "endpoint.call"
+        ok, error, code = self._endpoint_precheck(dep, "a2a", action)
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
         def ok(result):
             return self._send(200, {"jsonrpc": "2.0", "id": request_id,
                                     "result": result})
         def fail(code, message):
             return self._send(200, {"jsonrpc": "2.0", "id": request_id,
                                     "error": {"code": code, "message": message}})
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            return fail(-32602, "invalid parameters")
+        if method == "tasks/get":
+            found = self._endpoint_task(dep, params.get("id"))
+            if not found:
+                return fail(-32602, "task not found")
+            return ok(self._a2a_task(*found))
         if method not in ("message/send", "message/stream"):
             return fail(-32601, "method not found")
-        params = body.get("params") or {}
         message = params.get("message") or {}
+        if not isinstance(message, dict) or not isinstance(message.get("parts"), list):
+            return fail(-32602, "invalid message")
         parts = message.get("parts") or []
         text = "".join(str(p.get("text") or "") for p in parts
                        if isinstance(p, dict) and p.get("kind") == "text")
@@ -983,14 +1310,62 @@ class Handler(BaseHTTPRequestHandler):
                     dep["owner_id"], dep["id"], "A2A session",
                     application_id=dep.get("application_id"),
                     end_user_id=dep.get("end_user_id"))
+            if method == "message/stream":
+                turn = self._start_endpoint_turn(dep, session, text, "a2a")
+                return self._a2a_turn_stream(dep, session, turn, request_id)
             turn = self._run_endpoint_turn(dep, session, text, "a2a")
         except (ProductError, AdmissionRejected) as exc:
             return fail(-32000, str(exc))
-        state = "completed" if turn.get("state") == "SUCCEEDED" else "failed"
-        return ok({"id": turn.get("id"), "contextId": session["id"],
-                   "status": {"state": state},
-                   "artifacts": [{"parts": [{"kind": "text",
-                                             "text": turn.get("assistant_message") or ""}]}]})
+        return ok(self._a2a_task(session, turn))
+
+    def _a2a_turn_stream(self, dep, session, turn, request_id):
+        previous = None
+        context = {"taskId": turn["id"], "contextId": session["id"]}
+
+        def frames(snapshot, done):
+            nonlocal previous
+            task = self._a2a_task(session, snapshot)
+            state = task["status"]["state"]
+            if previous is None:
+                initial = self._a2a_task(session, turn)
+                previous = initial["status"]["state"]
+                yield {"id": request_id, "result": initial}
+            if done:
+                for artifact in task.get("artifacts", []):
+                    yield {"id": request_id, "result": dict(
+                        context, kind="artifact-update", artifact=artifact, lastChunk=True)}
+            if state != previous or done:
+                previous = state
+                yield {"id": request_id, "result": dict(
+                    context, kind="status-update", status=task["status"], final=done)}
+
+        self._endpoint_rpc_stream(dep, turn, request_id, frames)
+
+    def _endpoint_task(self, dep, task_id):
+        if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-f-]+", task_id):
+            return None
+        turn = self.product.get_turn(task_id)
+        if not turn:
+            return None
+        session = self.product.get_endpoint_session(
+            dep["owner_id"], turn["session_id"], dep.get("application_id"),
+            dep.get("end_user_id"))
+        if not session or session["deployment_id"] != dep["id"]:
+            return None
+        return session, turn
+
+    @staticmethod
+    def _a2a_task(session, turn):
+        state = {"SUCCEEDED": "completed", "FAILED": "failed",
+                 "CANCELLED": "canceled", "QUEUED": "submitted",
+                 "PAUSED": "input-required"}.get(turn.get("state"), "working")
+        task = {"id": turn.get("id"), "contextId": session["id"],
+                "kind": "task", "status": {"state": state}}
+        if state == "completed":
+            task["artifacts"] = [{"artifactId": turn["id"],
+                                  "parts": [{"kind": "text",
+                                             "text": turn.get("assistant_message") or ""}]}]
+        return task
 
     def _endpoint_agui(self):
         dep = self._endpoint_auth()
@@ -998,6 +1373,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "invalid endpoint token"})
         if "agui" not in self._endpoint_protocols(dep):
             return self._send(404, {"error": "AG-UI protocol not enabled for this service"})
+        ok, error, code = self._endpoint_precheck(dep, "agui")
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
         try:
             body = self._body()
         except (ValueError, UnicodeError):
@@ -1061,12 +1439,15 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, TimeoutError):
             return
 
-    def _endpoint_post(self):
-        dep = self._endpoint_auth()
+    def _endpoint_post(self, dep=None):
+        dep = dep or self._endpoint_auth()
         if not dep:
             return self._send(401, {"error": "invalid endpoint token"})
         if "http" not in self._endpoint_protocols(dep):
             return self._send(404, {"error": "HTTP protocol not enabled for this service"})
+        ok, error, code = self._endpoint_precheck(dep, "http")
+        if not ok:
+            return self._send(403, {"error": error, "code": code})
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length < 0 or length > 1048576:
@@ -1219,6 +1600,217 @@ class Handler(BaseHTTPRequestHandler):
 
     def _is_admin(self, user):
         return bool(user) and user.get("role") == "admin"
+
+    def _can_manage_tenant(self, user, tenant_id):
+        """Platform admins manage every tenant; tenant admins only their own."""
+        return bool(user) and (self._is_admin(user)
+                               or self._tenant_admin(user["id"], tenant_id))
+
+    def _policy_target(self, user, scope, tenant_id):
+        if scope == "platform":
+            if not self._is_admin(user):
+                raise PermissionError("platform admin required")
+            if tenant_id is not None:
+                raise PolicyError("tenant_id is only valid for tenant scope")
+            return PLATFORM_POLICY_KEY
+        if scope != "tenant" or tenant_id == PLATFORM_POLICY_KEY:
+            raise PolicyError("invalid policy scope or tenant")
+        target = tenant_id or user.get("tenant_id") or config.TENANT_ID
+        if not self._can_manage_tenant(user, target):
+            raise PermissionError("tenant admin required")
+        return target
+
+    def _legacy_approval(self, caps, kind, version_policy=None,
+                         resource_extra=None):
+        """Preserve the pre-v67 approval settings without widening them.
+
+        Only code/browser and external MCP had legacy approval flags; RAG,
+        built-in MCP and tool-file writes rely on explicit policy rules.
+        """
+        tools = (((caps or {}).get("approval") or {}).get("tools") or {})
+        mode = str((resource_extra or {}).get("mode") or "")
+        if kind in ("code", "browser"):
+            return bool(tools.get(kind)
+                        or (version_policy or {}).get("approval_required"))
+        if kind == "mcp" and mode == "external":
+            return bool(tools.get("mcp_external"))
+        return False
+
+    def _authorize_tool(self, *, tenant_id, owner_id, job_id, turn, kind,
+                        params, caps, version_policy=None, agent_id=None,
+                        application_id=None, end_user_id=None,
+                        actor="workload", action="tool.invoke",
+                        layer="tool", resource_extra=None,
+                        context_extra=None):
+        """One policy decision shared by every tool entry.
+
+        The legacy agent/tool-version approval flag is folded in as the
+        default REQUIRE_APPROVAL rule, so existing deployments keep their
+        behaviour until a tenant policy version is created.
+        """
+        legacy = self._legacy_approval(caps, kind, version_policy,
+                                       resource_extra)
+        subject = {"owner_id": owner_id, "tenant_id": tenant_id,
+                   "agent_id": agent_id, "application_id": application_id,
+                   "end_user_id": end_user_id, "actor": actor,
+                   "roles": [actor]}
+        resource = dict({"kind": kind}, **(resource_extra or {}))
+        context = dict({"params": params}, **(context_extra or {}))
+        decision_id = "decision-" + uuid.uuid4().hex[:20]
+        meta = self.policies.evaluate(
+            tenant_id, layer=layer, action=action, resource=resource,
+            subject=subject, context=context, legacy_approval=legacy)
+        common = dict(tenant_id=tenant_id, owner_id=owner_id, job_id=job_id,
+                      subject=subject, resource=resource, action=action,
+                      context=context, decision=meta["decision"],
+                      reason=meta["reason"],
+                      policy_version=meta["policy_version"],
+                      platform_policy_version=meta.get("platform_policy_version"),
+                      policy_scope=meta.get("policy_scope"),
+                      rule_id=meta["rule_id"], decision_id=decision_id,
+                      layer=layer)
+        if meta["decision"] == "DENY":
+            self.policies.record_decision(**common, approval_id=None)
+            self.product.audit(owner_id, actor, "tool.policy.deny",
+                               "job:" + str(job_id),
+                               {"tool": kind, "reason": meta["reason"],
+                                "rule": meta["rule_id"]},
+                               application_id=application_id,
+                               end_user_id=end_user_id)
+            return dict(meta, id=decision_id, approval_id=None)
+        if meta["decision"] == "ALLOW":
+            self.policies.record_decision(**common, approval_id=None)
+            return dict(meta, id=decision_id, approval_id=None)
+        approval = self.product.create_tool_approval(
+            owner_id, job_id, kind, params, decision_id=decision_id,
+            policy_version=meta["policy_version"], reason=meta["reason"],
+            layer=meta.get("layer"),
+            authorization_context={"subject": subject, "resource": resource,
+                                   "action": action, "context": context,
+                                   "platform_policy_version": meta.get("platform_policy_version")})
+        self.product.notify_approval(owner_id, approval["id"], kind, job_id)
+        self.product.audit(owner_id, actor, "tool.approval.request",
+                           "approval:" + approval["id"], {"tool": kind},
+                           application_id=application_id,
+                           end_user_id=end_user_id)
+        self.policies.record_decision(**common, approval_id=approval["id"])
+        return dict(meta, id=decision_id, approval_id=approval["id"],
+                    approval_state=approval["state"])
+
+    def _reserve_loop_call(self, principal, job, dimension, body, legacy_limit=None,
+                           native_replay=False):
+        if not isinstance(body, dict):
+            self._send(400, {"error": "call body must be an object"})
+            return False
+        key = body.get("budget_request_id")
+        if key is not None:
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", key):
+                self._send(400, {"error": "invalid budget_request_id"})
+                return False
+            key = "request:" + key
+        invocation = body.get("invocation")
+        if dimension == "tool" and invocation is not None:
+            try:
+                key = _tool_invocation_key(job, invocation)
+            except ProductError as exc:
+                self._send(400, {"error": str(exc)})
+                return False
+        fingerprint = {k: value for k, value in body.items() if k != "budget_request_id"}
+        outcome = loop_budget.reserve(
+            self.product, job, principal["payload"].get("fence"), dimension,
+            key, {"path": self.path, "arguments": fingerprint})
+        if outcome == "legacy" and dimension == "model":
+            if self.product.reserve_model_call(job, legacy_limit):
+                return True
+            outcome = "model"
+        if (outcome in ("admitted", "legacy") or
+                (outcome == "duplicate" and native_replay and invocation is not None)):
+            return True
+        if outcome in ("model", "tool", "runtime"):
+            self._send(429, {"error": "Loop " + outcome + " budget exhausted",
+                             "code": "LOOP_BUDGET_EXHAUSTED"})
+        else:
+            errors = {"inactive": "turn is not active",
+                      "conflict": "invocation ID already bound to a different request",
+                      "duplicate": "invocation already admitted"}
+            self._send(409, {"error": errors[outcome],
+                             "code": "LOOP_CALL_" + outcome.upper()})
+        return False
+
+    def _tool_policy_gate_user(self, *, user, kind, params,
+                               caps=None, version_policy=None,
+                               action="tool.invoke", resource_extra=None,
+                               context_extra=None):
+        """Gate a developer-direct tool run (no turn/job yet).
+
+        Denial and rejected approval return before the job is enqueued, so no
+        sandbox or external call is ever started.
+        """
+        tenant_id = user.get("tenant_id") or config.TENANT_ID
+        job_key = "direct-" + uuid.uuid4().hex[:16]
+        result = self._authorize_tool(
+            tenant_id=tenant_id, owner_id=user["id"], job_id=job_key,
+            turn=None, kind=kind, params=params, caps=caps or {},
+            version_policy=version_policy, agent_id=None,
+            application_id=None, end_user_id=None, actor="user",
+            action=action, resource_extra=resource_extra,
+            context_extra=context_extra)
+        if result["decision"] == "DENY":
+            return False, ("tool denied by policy: "
+                           + str(result.get("reason") or "denied"))
+        if result["decision"] == "REQUIRE_APPROVAL":
+            state = self.product.await_tool_approval(
+                user["id"], result["approval_id"], timeout=220)
+            if state != "APPROVED":
+                return False, "tool approval " + state.lower()
+            if self.policies.revisions(tenant_id, result["layer"]) != (
+                    result["platform_policy_version"], result["policy_version"]):
+                return False, "tool policy changed; retry for a fresh decision"
+        return True, ""
+
+    def _tool_policy_gate(self, *, tenant_id, owner_id, job_id, turn, kind,
+                          params, caps, version_policy=None, agent_id=None,
+                          application_id=None, end_user_id=None,
+                          actor="workload", action="tool.invoke",
+                          resource_extra=None, context_extra=None):
+        """Return (allowed, error). Denial and rejected approval stop the turn
+        before any tool side effect is enqueued."""
+        result = self._authorize_tool(
+            tenant_id=tenant_id, owner_id=owner_id, job_id=job_id, turn=turn,
+            kind=kind, params=params, caps=caps,
+            version_policy=version_policy, agent_id=agent_id,
+            application_id=application_id, end_user_id=end_user_id,
+            actor=actor, action=action, resource_extra=resource_extra,
+            context_extra=context_extra)
+        if result["decision"] == "DENY":
+            self._fail_turn_after_approval(turn, job_id, "DENIED")
+            return False, ("tool denied by policy: "
+                           + str(result.get("reason") or "denied"))
+        if result["decision"] == "REQUIRE_APPROVAL":
+            state = self.product.await_tool_approval(
+                owner_id, result["approval_id"], timeout=220)
+            if state != "APPROVED":
+                self._fail_turn_after_approval(turn, job_id, state)
+                return False, "tool approval " + state.lower()
+            if self.policies.revisions(tenant_id, result["layer"]) != (
+                    result["platform_policy_version"], result["policy_version"]):
+                return False, "tool policy changed; retry for a fresh decision"
+        return True, ""
+
+    def _tenant_member_role(self, user, tenant_id, member_id, body):
+        """Change a tenant membership role; POST/PUT share this handler."""
+        if not self._can_manage_tenant(user, tenant_id):
+            return self._send(403, {"error": "tenant admin required"})
+        try:
+            result = self.store.set_tenant_member_role(
+                tenant_id, member_id, str((body or {}).get("role") or ""))
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc)})
+        with tenant_context(tenant_id):
+            self.product.audit(user["id"], user["username"],
+                               "tenant.member.role", "tenant:" + tenant_id,
+                               {"user": member_id, "role": result["role"]})
+        return self._send(200, result)
 
     def _tenant_admin(self, user_id, tenant_id):
         """True if the user is an admin member of the given tenant.
@@ -1495,6 +2087,11 @@ class Handler(BaseHTTPRequestHandler):
         with self.ledger._tx() as con:
             lock_owner(con, principal['tenant'])
             job, turn, session, version = self._job_context(principal)
+            parent = con.run(
+                "SELECT state,fence_token FROM ledger_jobs WHERE id=:j FOR UPDATE", j=job)
+            if (not parent or parent[0][0] not in ("RUNNING", "RECOVERING")
+                    or str(parent[0][1]) != str(principal["payload"].get("fence"))):
+                raise ProductError("parent turn is no longer active")
             if session['state'] != 'ACTIVE':
                 raise ProductError('会话已关闭，不能提交工具任务')
             tool_version_id = self._tool_version_for(version, kind)
@@ -1731,6 +2328,14 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
             if length > config.CODE_TOOL_MAX_FILE_BYTES:
                 return self._send(413, {"error": "file too large"})
+            ok, error = self._tool_policy_gate_user(
+                user=user, kind="tool_fs",
+                params={"kind": "tool_fs", "path": path, "bytes": length},
+                action="tool.fs.write",
+                resource_extra={"path": path,
+                                "tool_session_id": tool_file.group(1)})
+            if not ok:
+                return self._send(403, {"error": error})
             raw = self.rfile.read(length) if length else b""
             try:
                 runtime = self.capabilities.get_tool_session_runtime(
@@ -1824,6 +2429,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, result)
             except CapabilityError as exc:
                 return self._send(409, {"error": str(exc)})
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/members/([0-9a-f-]+)/role$",
+                         self.path)
+        if match:
+            user = (principal.get("user")
+                    if principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(403, {"error": "user credential required"})
+            return self._tenant_member_role(
+                user, match.group(1), match.group(2), self._body())
         return self._send(404, {"error": "not found"})
 
     # ------------------------------------------------------------------ GET
@@ -1927,8 +2541,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/endpoints/"):
             path = self.path.split("?", 1)[0]
             if path.endswith("/.well-known/agent-card.json"):
-                return self._endpoint_agent_card()
-            return self._endpoint_get()
+                return self._endpoint_http(self._endpoint_agent_card, "a2a")
+            if re.fullmatch(r"/v1/endpoints/[0-9a-f-]+/mcp", path):
+                return self._endpoint_http(self._endpoint_mcp_get, "mcp")
+            return self._endpoint_http(self._endpoint_get)
 
         if self.path.split("?", 1)[0] == "/api/registry/token":
             query = urllib.parse.parse_qs(
@@ -1961,51 +2577,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"token": token, "access_token": token,
                                     "expires_in": claims["exp"] - claims["iat"]})
 
+        if self.path.split("?", 1)[0] == "/api/runtime/pool/credential":
+            return self._pool_credential()
+
         if self.path.split("?", 1)[0] == "/api/runtime/pool/assignment":
-            token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
-            try:
-                container_pool.authorize(token)
-                query = self.path.split("?", 1)[1] if "?" in self.path else ""
-                pod = dict(part.split("=", 1) for part in query.split("&")
-                           if "=" in part).get("pod", "")
-                deadline = time.time() + 5
-                while True:
-                    assigned = self.pool.assignment(pod)
-                    if assigned is not None or time.time() >= deadline:
-                        break
-                    time.sleep(0.2)
-            except container_pool.PoolError as exc:
-                return self._send(403, {"error": str(exc)})
-            if assigned is None:
-                return self._send(204, {})
-            if assigned.get("retire"):
-                return self._send(409, {"retire": True})
-            job_id = assigned["job_id"]
-            job = self.ledger.get(job_id)
-            if not job or job["state"] not in ("RUNNING", "CLAIMED"):
-                return self._send(409, {"error": "job is not active"})
-            from .runtime import _proxy_env
-            payload = payload_of(job)
-            prefix = payload.get("data_prefix") or (
-                "agents/%s/" % (payload.get("agent_id") or ""))
-            data_token = workload_token.issue(
-                config.WORKLOAD_KEY, job["tenant"], payload.get("agent_id"), job_id,
-                ttl=config.WORKLOAD_TOKEN_TTL, prefixes=[prefix],
-                resources=("objects", "files", "tools"),
-                application_id=payload.get("application_id"),
-                end_user_id=payload.get("end_user_id"),
-                fence=job.get("fence_token"))
-            env = dict(_proxy_env())
-            env.update({"AGENTONE_DATA_URL": config.DATA_API_URL,
-                        "AGENTONE_DATA_TOKEN": data_token,
-                        "AGENTONE_DATA_PREFIX": prefix,
-                        "AGENTONE_DATA_RENEW_URL": config.DATA_API_URL + "/api/data/token",
-                        "AGENTONE_JOB_ID": job_id,
-                        "HOME": "/tmp", "TMPDIR": "/tmp"})
-            return self._send(200, {"job_id": job_id,
-                                    "command": container_pool.agent_command(),
-                                    "env": env,
-                                    "timeout": config.TASK_TIMEOUT_SECONDS})
+            return self._pool_assignment()
 
 
 
@@ -2139,19 +2715,81 @@ class Handler(BaseHTTPRequestHandler):
                                      "revision": session["revision"]}}
             return self._send(200, payload)
         if self.path == "/api/me":
-            return self._send(200, {"id": user["id"], "username": user["username"],
-                                    "role": user.get("role")})
+            tenant_id = user.get("tenant_id") or config.TENANT_ID
+            tenant = self.store.get_tenant(tenant_id) or {
+                "id": tenant_id, "name": tenant_id, "state": "UNKNOWN"}
+            membership = self.store.get_tenant_member(tenant_id, user["id"])
+            return self._send(200, {
+                "id": user["id"], "username": user["username"],
+                "role": user.get("role"),
+                "tenant_id": tenant_id, "tenant": tenant,
+                "member_role": (membership or {}).get("role"),
+                "platform_admin": self._is_admin(user),
+                "tenant_admin": bool(membership and membership["role"] == "admin"),
+                "session": bool(user.get("session")),
+                "tenants": self.store.list_user_tenants(user["id"])})
+        if self.path == "/api/tenants":
+            return self._send(200, {
+                "items": self.store.list_user_tenants(user["id"])})
+        if self.path.split("?", 1)[0] == "/api/policy":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            scope = query.get("scope", ["tenant"])[0]
+            layer = query.get("layer", ["tool"])[0]
+            try:
+                tenant_id = self._policy_target(
+                    user, scope, query.get("tenant_id", [None])[0])
+                identity = {"scope": scope,
+                            "tenant_id": tenant_id if scope == "tenant" else None}
+                if layer == "all":
+                    layers = {}
+                    for name in ("loop", "tool", "app"):
+                        layers[name] = {
+                            "active": self.policies.active(tenant_id, name),
+                            "versions": self.policies.list_versions(
+                                tenant_id, name),
+                        }
+                    return self._send(200, {
+                        **identity, "layers": layers,
+                        "decisions": self.policies.recent_decisions(
+                            tenant_id)})
+                return self._send(200, {
+                    **identity, "layer": layer,
+                    "active": self.policies.active(tenant_id, layer),
+                    "versions": self.policies.list_versions(
+                        tenant_id, layer),
+                    "decisions": self.policies.recent_decisions(
+                        tenant_id, layer=layer)})
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            except PermissionError as exc:
+                return self._send(403, {"error": str(exc)})
         if self.path == "/api/tenant":
-            members = self.store.list_tenant_members(config.TENANT_ID)
-            return self._send(200, {"id": config.TENANT_ID, "name": "默认租户",
-                                    "members": len(members)})
+            tenant_id = user.get("tenant_id") or config.TENANT_ID
+            members = self.store.list_tenant_members(tenant_id)
+            tenant = self.store.get_tenant(tenant_id) or {
+                "id": tenant_id, "name": tenant_id, "state": "UNKNOWN"}
+            return self._send(200, dict(tenant, members=len(members)))
         if self.path == "/api/tenant/members":
+            # Hard-coded default tenant leaked every deployment's member list
+            # to any authenticated token.  Bind to the caller's own tenant and
+            # require membership administration.
+            tenant_id = user.get("tenant_id") or config.TENANT_ID
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
             return self._send(200, {"items": self.store.list_tenant_members(
-                config.TENANT_ID)})
+                tenant_id)})
         if self.path == "/api/admin/users":
             if not self._is_admin(user):
                 return self._send(403, {"error": "admin required"})
-            return self._send(200, {"items": self.store.list_users()})
+            users = self.store.list_users()
+            by_user = {}
+            for m in self.store.list_all_memberships():
+                by_user.setdefault(m["user_id"], []).append(
+                    {"id": m["tenant_id"], "name": m["tenant_name"],
+                     "role": m["role"]})
+            for entry in users:
+                entry["tenants"] = by_user.get(entry["id"], [])
+            return self._send(200, {"items": users})
         if self.path == "/api/admin/tenants":
             if not self._is_admin(user):
                 return self._send(403, {"error": "admin required"})
@@ -2159,13 +2797,13 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/members$", self.path)
         if match:
             tenant_id = match.group(1)
-            if not self._tenant_admin(user["id"], tenant_id):
+            if not self._can_manage_tenant(user, tenant_id):
                 return self._send(403, {"error": "tenant admin required"})
             return self._send(200, {"items": self.store.list_tenant_members(tenant_id)})
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/quota$", self.path)
         if match:
             tenant_id = match.group(1)
-            if not self._tenant_admin(user["id"], tenant_id):
+            if not self._can_manage_tenant(user, tenant_id):
                 return self._send(403, {"error": "tenant admin required"})
             return self._send(200,
                               self.store.get_tenant_quota(tenant_id)
@@ -2644,10 +3282,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": str(exc)})
         if self.path.split("?", 1)[0] == "/api/approvals":
             from urllib.parse import parse_qs, urlsplit
-            state = (parse_qs(urlsplit(self.path).query).get("state")
-                     or ["PENDING"])[0]
+            query = parse_qs(urlsplit(self.path).query)
+            state = (query.get("state") or ["PENDING"])[0]
+            session_id = (query.get("session_id") or [None])[0]
+            if session_id and not self.product.get_session(user["id"], session_id):
+                return self._send(404, {"error": "session not found"})
             return self._send(200, {"items": self.product.list_tool_approvals(
-                user["id"], state=state)})
+                user["id"], state=state, session_id=session_id)})
         if self.path == "/api/images/repositories":
             return self._send(200, {"items": self.images.list_repositories(user["id"])})
         if self.path == "/api/images/deployable":
@@ -2805,6 +3446,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "turn not found"})
             if t.get("job_id"):
                 t["execution"] = self.product.execution_by_job(t["job_id"])
+                t["loop_budget"] = loop_budget.view(self.ledger, t["job_id"])
             return self._send(200, t)
         if self.path == "/api/usage/services":
             return self._send(200, self.product.usage_by_service(
@@ -2967,9 +3609,138 @@ class Handler(BaseHTTPRequestHandler):
         return self.product.normalize_capability_bindings(
             owner, version_id, overrides)
 
+    def _pool_assignment(self):
+        """Runner channel: identity comes only from the per-runner token."""
+        token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
+        try:
+            identity = self.pool.authenticate_runner(token)
+            query = urllib.parse.parse_qs(
+                self.path.split("?", 1)[1] if "?" in self.path else "")
+            pod = (query.get("pod") or [""])[0]
+            if pod and pod != identity["pod"]:
+                raise container_pool.PoolDenied(
+                    "runner identity does not match pod")
+            pod = identity["pod"]
+            deadline = time.time() + 5
+            while True:
+                assigned = self.pool.assignment(pod, token)
+                if assigned is not None or time.time() >= deadline:
+                    break
+                time.sleep(0.2)
+        except container_pool.PoolDenied as exc:
+            return self._send(403, {"error": str(exc)})
+        except container_pool.PoolError as exc:
+            return self._send(403, {"error": str(exc)})
+        if assigned is None:
+            return self._send(204, {})
+        if assigned.get("retire"):
+            return self._send(409, {"retire": True})
+        job_id = assigned["job_id"]
+        getter = getattr(self.ledger, "get_privileged", None) or self.ledger.get
+        job = getter(job_id)
+        if (not job or job["state"] not in ("RUNNING", "CLAIMED")
+                or job.get("runtime_ref") != pod):
+            return self._send(409, {"error": "job is not active"})
+        from .runtime import _proxy_env
+        payload = payload_of(job)
+        prefix = payload.get("data_prefix") or (
+            "agents/%s/" % (payload.get("agent_id") or ""))
+        data_token = runtime_credentials.issue_token(
+            dict(job, tenant=job["tenant"], id=job["id"],
+                 fence_token=job.get("fence_token")), payload)
+        if not data_token:
+            return self._send(409, {"error": "job cannot receive a credential"})
+        env = dict(_proxy_env())
+        env.update({"AGENTONE_DATA_URL": config.DATA_API_URL,
+                    "AGENTONE_DATA_TOKEN": data_token,
+                    "AGENTONE_DATA_PREFIX": prefix,
+                    "AGENTONE_DATA_RENEW_URL": config.DATA_API_URL + "/api/data/token",
+                    "AGENTONE_RECOVERY_TOKEN_FILE": container_pool.RECOVERY_TOKEN_FILE,
+                    "AGENTONE_JOB_ID": job_id,
+                    "HOME": "/tmp", "TMPDIR": "/tmp"})
+        return self._send(200, {"job_id": job_id,
+                                "command": container_pool.agent_command(),
+                                "env": env,
+                                "timeout": config.TASK_TIMEOUT_SECONDS})
+
+    def _runtime_rekey(self):
+        """VM guest channel: exchange a runtime-bound proof for the current token.
+
+        The old data bearer token is never accepted here: the proof is derived
+        from the server key and the ledger-confirmed tenant, job and runtime
+        reference, and a fresh token is issued only for the current fence.
+        """
+        proof = self.headers.get("X-AgentOne-Rekey-Proof") or ""
+        body = self._body()
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "invalid request"})
+        job_id = str(body.get("job_id") or "")
+        if not proof or not job_id:
+            return self._send(403, {"error": "rekey is not available"})
+        getter = getattr(self.ledger, "get_privileged", None) or self.ledger.get
+        job = getter(job_id)
+        if (not job or job.get("state") not in ("RUNNING", "RECOVERING")
+                or not job.get("runtime_ref")):
+            return self._send(403, {"error": "rekey is not available"})
+        if not runtime_credentials.verify_runtime_proof(
+                proof, runtime_credentials.tenant_id(job), job_id,
+                job["runtime_ref"]):
+            return self._send(403, {"error": "rekey is not available"})
+        token = runtime_credentials.issue_token(
+            dict(job, tenant=job["tenant"], id=job["id"]), payload_of(job))
+        if not token:
+            return self._send(409, {"error": "job cannot receive a credential"})
+        return self._send(200, {"token": token, "fence": job["fence_token"],
+                                "expires_in": config.WORKLOAD_TOKEN_TTL})
+
+    def _pool_credential(self):
+        """Pool runner channel: identity comes only from the per-runner token."""
+        token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
+        try:
+            identity = self.pool.authenticate_runner(token)
+            query = urllib.parse.parse_qs(
+                self.path.split("?", 1)[1] if "?" in self.path else "")
+            pod = (query.get("pod") or [""])[0]
+            job_id = (query.get("job") or [""])[0]
+            fence = (query.get("fence") or [None])[0]
+            if pod and pod != identity["pod"]:
+                raise container_pool.PoolDenied(
+                    "runner identity does not match pod")
+            claimed_job = identity.get("job_id") or ""
+            if job_id and job_id != claimed_job:
+                raise container_pool.PoolDenied(
+                    "runner identity does not match assignment")
+            if identity.get("state") != "CLAIMED" or not claimed_job:
+                return self._send(409, {"error": "pool assignment is not active"})
+            pod, job_id = identity["pod"], claimed_job
+            try:
+                self.pool.touch(pod, job_id, runner_token=token)
+            except container_pool.PoolDenied as exc:
+                return self._send(403, {"error": str(exc)})
+            except container_pool.PoolError:
+                return self._send(409, {"error": "pool assignment is not active"})
+        except container_pool.PoolDenied as exc:
+            return self._send(403, {"error": str(exc)})
+        getter = getattr(self.ledger, "get_privileged", None) or self.ledger.get
+        job = getter(job_id)
+        if (not job or job.get("state") not in ("RUNNING", "CLAIMED", "RECOVERING")
+                or job.get("runtime_ref") != pod):
+            return self._send(409, {"error": "pool assignment is not active"})
+        if fence not in (None, "") and str(fence) == str(job.get("fence_token")):
+            return self._send(204, {})
+        token = runtime_credentials.issue_token(
+            dict(job, tenant=job["tenant"], id=job["id"]), payload_of(job))
+        if not token:
+            return self._send(409, {"error": "job cannot receive a credential"})
+        return self._send(200, {"token": token, "fence": job.get("fence_token"),
+                                "job_id": job_id,
+                                "expires_in": config.WORKLOAD_TOKEN_TTL})
+
     def do_POST(self):
         if self.path == "/api/runtime/memory-model":
             return self._memory_model()
+        if self.path == "/api/runtime/rekey":
+            return self._runtime_rekey()
         if self.path == "/api/login":
             body = self._body()
             user = self.store.user_by_token(str(body.get("token") or ""))
@@ -2977,10 +3748,48 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "invalid token"})
             return self._send(200, {"id": user["id"], "username": user["username"]})
 
+        # Cloud-style context switch: the account credential names the person;
+        # the tenant session token names the active tenant.  Membership is
+        # checked here and again on every request that uses the token.
+        if self.path in ("/api/tenant/session", "/api/tenant/switch"):
+            principal = self._principal()
+            user = (principal.get("user")
+                    if principal and principal["kind"] == "user" else None)
+            if user is None:
+                return self._send(401, {"error": "unauthorized"})
+            body = self._body()
+            tenant_id = str(body.get("tenant_id") or "").strip()
+            if not tenant_id:
+                return self._send(400, {"error": "tenant_id required"})
+            tenant = self.store.get_tenant(tenant_id)
+            membership = self.store.get_tenant_member(tenant_id, user["id"])
+            if (not tenant or tenant.get("state") != "ACTIVE"
+                    or not membership):
+                return self._send(403, {"error": "tenant membership required"})
+            try:
+                token = workload_token.issue_tenant_session(
+                    config.WORKLOAD_KEY, user["id"], tenant_id,
+                    ttl=config.TENANT_SESSION_TTL)
+            except ValueError as exc:
+                return self._send(500, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.session.open", "tenant:" + tenant_id,
+                                   {"role": membership["role"]})
+            return self._send(200, {"token": token,
+                                    "expires_in": config.TENANT_SESSION_TTL,
+                                    "tenant": tenant,
+                                    "member_role": membership["role"]})
+
         if self.path == "/api/data/token":
             principal = self._principal()
             if not principal or principal["kind"] != "workload":
                 return self._send(401, {"error": "workload credential required"})
+            fence = principal["payload"].get("fence")
+            if fence is not None:
+                job = self.ledger.get(principal["payload"]["j"])
+                if not job or str(job.get("fence_token")) != str(fence):
+                    return self._send(409, {"error": "job fence has changed"})
             token = workload_token.issue(
                 config.WORKLOAD_KEY, principal["tenant"], principal["agent"],
                 principal["payload"]["j"], ttl=config.WORKLOAD_TOKEN_TTL,
@@ -2991,7 +3800,8 @@ class Handler(BaseHTTPRequestHandler):
                 fence=principal["payload"].get("fence"),
                 identity_id=principal["payload"].get("sid"),
                 service_id=principal["payload"].get("svc"),
-                scopes=principal["payload"].get("sc"))
+                scopes=principal["payload"].get("sc"),
+                tenant_id=principal["tenant_id"])
             return self._send(200, {
                 "token": token, "expires_in": config.WORKLOAD_TOKEN_TTL,
                 "prefix": principal["prefixes"][0],
@@ -3000,29 +3810,48 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/runtime/pool/register":
             token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
             body = self._body()
+            if not isinstance(body, dict):
+                body = {}
             try:
-                container_pool.authorize(token)
-                result = self.pool.register(
-                    str(body.get("pod_name") or ""),
-                    str(body.get("pod_ip") or ""),
-                    str(body.get("profile") or "default"))
+                if not token:
+                    raise container_pool.PoolDenied("pool token required")
+                pod_name = str(body.get("pod_name") or "")
+                pod_ip = str(body.get("pod_ip") or "")
+                profile = str(body.get("profile") or "default")
+                if container_pool.matches_shared_token(token):
+                    result = self.pool.register(pod_name, pod_ip, profile)
+                else:
+                    result = self.pool.register(
+                        pod_name, pod_ip, profile, runner_token=token)
+            except container_pool.PoolDenied as exc:
+                return self._send(403, {"error": str(exc)})
             except container_pool.PoolError as exc:
                 return self._send(409, {"error": str(exc)})
             return self._send(200, result)
-
 
         if self.path == "/api/runtime/pool/done":
             token = (self.headers.get("Authorization") or "").split(" ", 1)[-1]
             body = self._body()
+            if not isinstance(body, dict):
+                body = {}
             try:
-                container_pool.authorize(token)
-                result = self.pool.done(
-                    str(body.get("pod_name") or ""),
-                    str(body.get("job_id") or ""))
+                identity = self.pool.authenticate_runner(token)
+                pod = str(body.get("pod_name") or "")
+                job_id = str(body.get("job_id") or "")
+                if pod and pod != identity["pod"]:
+                    raise container_pool.PoolDenied(
+                        "runner identity does not match pod")
+                if not job_id:
+                    raise container_pool.PoolError("job_id required")
+                if identity.get("job_id") and job_id != identity["job_id"]:
+                    raise container_pool.PoolDenied(
+                        "runner identity does not match assignment")
+                result = self.pool.done(identity["pod"], job_id, token)
+            except container_pool.PoolDenied as exc:
+                return self._send(403, {"error": str(exc)})
             except container_pool.PoolError as exc:
                 return self._send(409, {"error": str(exc)})
             return self._send(200, result)
-
 
         if self.path == "/api/runtime/tools/code/execute":
             principal = self._principal()
@@ -3073,17 +3902,22 @@ class Handler(BaseHTTPRequestHandler):
                 tool_version = self.capabilities.get_tool_version(
                     session["owner_id"], tool_version_id)
                 policy = tool_gateway.resolve_policy(tool_version, "code")
-                if tool_gateway.approval_required(caps, "code", policy):
-                    approval = self.product.create_tool_approval(
-                        session["owner_id"], job, "code", {"kind": "code_tool"})
-                    self.product.notify_approval(
-                        session["owner_id"], approval["id"], "code", job)
-                    decision = self.product.await_tool_approval(
-                        session["owner_id"], approval["id"], timeout=220)
-                    if decision != "APPROVED":
-                        self._fail_turn_after_approval(turn, job, decision)
-                        return self._send(403, {
-                            "error": "tool approval " + decision.lower()})
+                ok, error = self._tool_policy_gate(
+                    tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                    owner_id=session["owner_id"], job_id=job, turn=turn,
+                    kind="code", params=_code_approval_params(code, files),
+                    caps=caps, version_policy=policy,
+                    agent_id=session.get("agent_id"),
+                    resource_extra={"tool_version_id": tool_version_id,
+                                    "mode": "managed"},
+                    context_extra={"image": policy.get("image"),
+                                    "timeout_seconds": policy.get("timeout_seconds")},
+                    application_id=session.get("application_id"),
+                    end_user_id=session.get("end_user_id"))
+                if not ok:
+                    return self._send(403, {"error": error})
+                if not self._reserve_loop_call(principal, job, "tool", body, native_replay=True):
+                    return
                 if not self._tool_scope_valid(job, turn, session, principal):
                     return self._send(409, {"error": "tool scope changed"})
                 if session_inputs:
@@ -3225,19 +4059,25 @@ class Handler(BaseHTTPRequestHandler):
                 tool_version = self.capabilities.get_tool_version(
                     session["owner_id"], tool_version_id)
                 policy = tool_gateway.resolve_policy(tool_version, "browser")
-                if tool_gateway.approval_required(caps, "browser", policy):
-                    approval = self.product.create_tool_approval(
-                        session["owner_id"], job, "browser",
-                        {"kind": "browser_tool", "action": action,
-                         "url": body.get("url")})
-                    self.product.notify_approval(
-                        session["owner_id"], approval["id"], "browser", job)
-                    decision = self.product.await_tool_approval(
-                        session["owner_id"], approval["id"], timeout=220)
-                    if decision != "APPROVED":
-                        self._fail_turn_after_approval(turn, job, decision)
-                        return self._send(403, {
-                            "error": "tool approval " + decision.lower()})
+                ok, error = self._tool_policy_gate(
+                    tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                    owner_id=session["owner_id"], job_id=job, turn=turn,
+                    kind="browser",
+                    params=_browser_approval_params(
+                        {"url": body.get("url"), "action": action}),
+                    caps=caps, version_policy=policy,
+                    agent_id=session.get("agent_id"),
+                    resource_extra={"tool_version_id": tool_version_id,
+                                    "mode": "managed"},
+                    context_extra={"image": policy.get("image"),
+                                    "allow_hosts": policy.get("allow_hosts"),
+                                    "timeout_seconds": policy.get("timeout_seconds")},
+                    application_id=session.get("application_id"),
+                    end_user_id=session.get("end_user_id"))
+                if not ok:
+                    return self._send(403, {"error": error})
+                if not self._reserve_loop_call(principal, job, "tool", body, native_replay=True):
+                    return
                 tool_session = self.capabilities.get_or_create_tool_session(
                     session["owner_id"], session["id"], tool_version_id)
                 if not self._tool_scope_valid(job, turn, session, principal):
@@ -3351,24 +4191,22 @@ class Handler(BaseHTTPRequestHandler):
             if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
                 return self._send(400, {"error": "code required and bounded"})
             payload = _code_tool_payload(code)
-            if (caps.get("approval") or {}).get("tools", {}).get("code"):
-                try:
-                    approval = self.product.create_tool_approval(
-                        principal["tenant"], job, "code", payload)
-                    self.product.notify_approval(
-                        principal["tenant"], approval["id"], "code", job)
-                    self.product.audit(
-                        principal["tenant"], "workload", "tool.approval.request",
-                        "approval:" + approval["id"],
-                        {"tool": "code"}, application_id=principal["payload"].get("app"),
-                        end_user_id=principal["payload"].get("eu"))
-                    decision = self.product.await_tool_approval(
-                        principal["tenant"], approval["id"], timeout=220)
-                except ProductError as exc:
-                    return self._send(409, {"error": str(exc)})
-                if decision != "APPROVED":
-                    self._fail_turn_after_approval(turn, job, decision)
-                    return self._send(403, {"error": "tool approval " + decision.lower()})
+            try:
+                ok, error = self._tool_policy_gate(
+                    tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                    owner_id=principal["tenant"], job_id=job, turn=turn,
+                    kind="code", params=_code_approval_params(code),
+                    caps=caps, agent_id=principal.get("agent"),
+                    resource_extra={"mode": "runtime"},
+                    context_extra={"image": config.CODE_TOOL_IMAGE},
+                    application_id=principal["payload"].get("app"),
+                    end_user_id=principal["payload"].get("eu"))
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            if not ok:
+                return self._send(403, {"error": error})
+            if not self._reserve_loop_call(principal, job, "tool", body, native_replay=True):
+                return
             try:
                 job_id = self._enqueue_scoped_tool(principal, 'code_tool', payload,
                                                    invocation=body.get('invocation'))
@@ -3405,19 +4243,23 @@ class Handler(BaseHTTPRequestHandler):
                     end_user_id=principal["payload"].get("eu"))
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
-            if (caps.get("approval") or {}).get("tools", {}).get("browser"):
-                try:
-                    approval = self.product.create_tool_approval(
-                        principal["tenant"], job, "browser", payload)
-                    self.product.notify_approval(
-                        principal["tenant"], approval["id"], "browser", job)
-                    decision = self.product.await_tool_approval(
-                        principal["tenant"], approval["id"], timeout=220)
-                except ProductError as exc:
-                    return self._send(409, {"error": str(exc)})
-                if decision != "APPROVED":
-                    self._fail_turn_after_approval(turn, job, decision)
-                    return self._send(403, {"error": "tool approval " + decision.lower()})
+            try:
+                ok, error = self._tool_policy_gate(
+                    tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                    owner_id=principal["tenant"], job_id=job, turn=turn,
+                    kind="browser", params=_browser_approval_params(payload),
+                    caps=caps, agent_id=principal.get("agent"),
+                    resource_extra={"mode": "runtime"},
+                    context_extra={"image": config.BROWSER_TOOL_IMAGE,
+                                    "allow_hosts": config.BROWSER_ALLOW},
+                    application_id=principal["payload"].get("app"),
+                    end_user_id=principal["payload"].get("eu"))
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            if not ok:
+                return self._send(403, {"error": error})
+            if not self._reserve_loop_call(principal, job, "tool", body, native_replay=True):
+                return
             try:
                 job_id = self._enqueue_scoped_tool(principal, 'browser_tool', payload,
                                                    invocation=body.get('invocation'))
@@ -3449,6 +4291,10 @@ class Handler(BaseHTTPRequestHandler):
                 turn_id=turn["id"], execution_id=job)
             try:
                 action = str(body.get("action") or "get")
+                if action not in ("get", "list", "put", "delete"):
+                    return self._send(400, {"error": "action=get|list|put|delete"})
+                if not self._reserve_loop_call(principal, job, "tool", body):
+                    return
                 if action == "get":
                     return self._send(200, {"item": self.capabilities.memory_get(
                         scope_ctx, scope, str(body.get("key") or ""))})
@@ -3482,9 +4328,31 @@ class Handler(BaseHTTPRequestHandler):
             if not ids:
                 return self._send(403, {"error": "knowledge not bound"})
             body = self._body()
+            query = str(body.get("query") or "")
             try:
+                ok, error = self._tool_policy_gate(
+                    tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                    owner_id=turn["owner_id"], job_id=job, turn=turn,
+                    kind="rag",
+                    params={"kind": "rag",
+                            "query_sha256": hashlib.sha256(
+                                query.encode()).hexdigest(),
+                            "knowledge_version_ids": ids},
+                    caps=caps, agent_id=principal.get("agent"),
+                    action="rag.query",
+                    resource_extra={"knowledge_version_ids": ids},
+                    application_id=session.get("application_id"),
+                    end_user_id=session.get("end_user_id"))
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            if not ok:
+                return self._send(403, {"error": error})
+            if not self._reserve_loop_call(principal, job, "tool", body):
+                return
+            try:
+                self.product.record_execution_event(job, "knowledge_search_started")
                 items = self.capabilities.search_knowledge(
-                    turn["owner_id"], ids, str(body.get("query") or ""),
+                    turn["owner_id"], ids, query,
                     session.get("application_id"), session.get("end_user_id"))
                 if items:
                     self.product.record_execution_event(job, "knowledge_sources", {
@@ -3510,6 +4378,26 @@ class Handler(BaseHTTPRequestHandler):
             tool = str(body.get("tool") or "")
             arguments = body.get("arguments") or {}
             if tool in (mcp.get("tools") or []):
+                args_sha = hashlib.sha256(json.dumps(
+                    arguments, sort_keys=True,
+                    separators=(",", ":")).encode()).hexdigest()
+                try:
+                    ok, error = self._tool_policy_gate(
+                        tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                        owner_id=turn["owner_id"], job_id=job, turn=turn,
+                        kind="mcp",
+                        params={"kind": "mcp_builtin", "tool": tool,
+                                "args_sha256": args_sha},
+                        caps=caps, agent_id=principal.get("agent"),
+                        resource_extra={"mode": "builtin"},
+                        application_id=session.get("application_id"),
+                        end_user_id=session.get("end_user_id"))
+                except ProductError as exc:
+                    return self._send(409, {"error": str(exc)})
+                if not ok:
+                    return self._send(403, {"error": error})
+                if not self._reserve_loop_call(principal, job, "tool", body):
+                    return
                 scope_ctx = {"owner_id": turn["owner_id"],
                              "application_id": session.get("application_id"),
                              "end_user_id": session.get("end_user_id"),
@@ -3539,54 +4427,36 @@ class Handler(BaseHTTPRequestHandler):
                 prefix, name = tool.split(".", 1)
                 binding = external.get(prefix)
                 if binding and name in (binding.get("tools") or []):
-                    approval_required = ((caps.get("approval") or {})
-                                         .get("tools", {})
-                                         .get("mcp_external"))
-                    if approval_required:
-                        import hashlib as _hashlib
-                        args_sha = _hashlib.sha256(json.dumps(
-                            arguments, sort_keys=True,
-                            separators=(",", ":")).encode()).hexdigest()
-                        try:
-                            approval = self.product.create_tool_approval(
-                                turn["owner_id"], job, "mcp",
-                                {"server": prefix, "tool": name,
-                                 "args_sha256": args_sha})
-                            self.product.notify_approval(
-                                turn["owner_id"], approval["id"], "mcp", job)
-                            self.product.audit(
-                                turn["owner_id"], "workload",
-                                "tool.approval.request",
-                                "approval:" + approval["id"],
-                                {"server": prefix, "tool": name},
-                                application_id=session.get("application_id"),
-                                end_user_id=session.get("end_user_id"))
-                            decision = self.product.await_tool_approval(
-                                turn["owner_id"], approval["id"], timeout=220)
-                        except ProductError as exc:
-                            return self._send(409, {"error": str(exc)})
-                        if decision != "APPROVED":
-                            self._fail_turn_after_approval(turn, job, decision)
-                            return self._send(403, {
-                                "error": "tool approval " + decision.lower()})
-                        # Approval may have waited for minutes. Re-read the
-                        # turn/session/job lease before starting a side effect.
-                        try:
-                            principal_now = self._principal()
-                            if not principal_now or principal_now["kind"] != "workload":
-                                raise ProductError("workload credential expired")
-                            job_now, turn_now, session_now, _version_now = \
-                                self._job_context(principal_now)
-                        except ProductError:
-                            return self._send(409, {
-                                "error": "turn is no longer active; external MCP call not started"})
-                        if (job_now != job or turn_now["id"] != turn["id"]
-                                or session_now["id"] != session["id"]):
-                            return self._send(409, {
-                                "error": "execution context changed; external MCP call not started"})
-                        if not config.MCP_EXTERNAL_ENABLED:
-                            return self._send(503, {
-                                "error": "external MCP is disabled at runtime"})
+                    try:
+                        ok, error = self._tool_policy_gate(
+                            tenant_id=principal.get("tenant_id") or config.TENANT_ID,
+                            owner_id=turn["owner_id"], job_id=job, turn=turn,
+                            kind="mcp",
+                            params=_mcp_approval_params(prefix, name, arguments),
+                            caps=caps, agent_id=principal.get("agent"),
+                            resource_extra={"mode": "external",
+                                            "server": prefix, "tool": name},
+                            application_id=session.get("application_id"),
+                            end_user_id=session.get("end_user_id"))
+                    except ProductError as exc:
+                        return self._send(409, {"error": str(exc)})
+                    if not ok:
+                        return self._send(403, {"error": error})
+                    # Approval may have waited for minutes. Re-read the
+                    # turn/session/job lease before starting a side effect.
+                    try:
+                        principal_now = self._principal()
+                        if not principal_now or principal_now["kind"] != "workload":
+                            raise ProductError("workload credential expired")
+                        job_now, turn_now, session_now, _version_now = \
+                            self._job_context(principal_now)
+                    except ProductError:
+                        return self._send(409, {
+                            "error": "turn is no longer active; external MCP call not started"})
+                    if (job_now != job or turn_now["id"] != turn["id"]
+                            or session_now["id"] != session["id"]):
+                        return self._send(409, {
+                            "error": "execution context changed; external MCP call not started"})
                     invocation = body.get("invocation")
                     call_key = None
                     if invocation is not None:
@@ -3594,6 +4464,8 @@ class Handler(BaseHTTPRequestHandler):
                             call_key = _tool_invocation_key(job, invocation)
                         except ProductError as exc:
                             return self._send(400, {"error": str(exc)})
+                    if not self._reserve_loop_call(principal_now, job, "tool", body, native_replay=True):
+                        return
                     started_at = time.monotonic()
                     try:
                         value = self.capabilities.mcp_external_call(
@@ -3621,6 +4493,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, value)
             return self._send(403, {"error": "MCP tool not bound"})
 
+        if self.path == "/api/runtime/budget/tool":
+            principal = self._principal()
+            if not principal or principal["kind"] != "workload":
+                return self._send(403, {"error": "workload credential required"})
+            try:
+                job, _, _, version = self._job_context(principal)
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            body = self._body()
+            if (version["mode"] != "configured" or not isinstance(body, dict)
+                    or body.get("name") not in ("summarize_csv", "read_file",
+                                                "write_file", "delegate")):
+                return self._send(403, {"error": "configured local tool required"})
+            if not self._reserve_loop_call(principal, job, "tool", body):
+                return
+            return self._send(200, {"admitted": True})
+
         if self.path == "/api/runtime/model":
             principal = self._principal()
             if not principal or principal["kind"] != "workload":
@@ -3631,8 +4520,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"error": str(exc)})
             body = self._body()
             budget = normalize_loop((version.get("capabilities") or {}).get("loop"))
-            if not self.product.reserve_model_call(job, budget["max_model_calls"]):
-                return self._send(429, {"error": "model call budget exhausted or turn inactive"})
+            if not self._reserve_loop_call(
+                    principal, job, "model", body, legacy_limit=budget["max_model_calls"]):
+                return
             started = time.monotonic()
             primary_id = session.get("model_connection_id")
             backup_id = session.get("backup_model_connection_id")
@@ -3720,10 +4610,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 saved = self.product.save_turn_checkpoint(
                     job, body["checkpoint"], body.get("seq") or 0,
-                    bool(body.get("safe")))
+                    bool(body.get("safe")),
+                    fence=principal["payload"]["fence"])
             except (ProductError, TypeError, ValueError) as exc:
                 return self._send(409, {"error": str(exc)})
-            return self._send(200, {"saved": bool(saved)})
+            return self._send(200, {"saved": bool(saved), "paused": saved == "PAUSED"})
 
         if self.path == "/api/runtime/step":
             principal = self._principal()
@@ -3777,6 +4668,12 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             body = self._body()
+            fence = principal["payload"]["fence"]
+
+            def finish_failed(error):
+                return self.product.finish_turn(
+                    turn["id"], "FAILED", error=error, expected_fence=fence)
+
             if body.get("state") == "SUCCEEDED":
                 staged = []
                 try:
@@ -3785,12 +4682,19 @@ class Handler(BaseHTTPRequestHandler):
                             turn, staged,
                             assistant_message=str(body.get("assistant_message") or ""),
                             result=body.get("result") or {},
-                            checkpoint=body.get("checkpoint")):
+                            checkpoint=body.get("checkpoint"), expected_fence=fence):
                         self._discard_completion_files(staged)
                         return self._send(409, {"error": "turn is already terminal"})
+                except StaleFence as exc:
+                    self._discard_completion_files(staged)
+                    return self._send(409, {"error": str(exc)})
                 except ProductError as exc:
                     self._discard_completion_files(staged)
-                    if self.product.finish_turn(turn["id"], "FAILED", error=str(exc)):
+                    try:
+                        closed = finish_failed(str(exc))
+                    except StaleFence as stale:
+                        return self._send(409, {"error": str(stale)})
+                    if closed:
                         self.product.update_execution(job, state="FAILED")
                     return self._send(400, {"error": str(exc)})
                 else:
@@ -3823,7 +4727,11 @@ class Handler(BaseHTTPRequestHandler):
                                           turn["id"])
                     return self._send(200, {"ok": True})
             error = str(body.get("error") or "turn failed")[:500]
-            if not self.product.finish_turn(turn["id"], "FAILED", error=error):
+            try:
+                closed = finish_failed(error)
+            except StaleFence as exc:
+                return self._send(409, {"error": str(exc)})
+            if not closed:
                 return self._send(409, {"error": "turn is already terminal"})
             self.product.update_execution(job, state="FAILED")
             self.product.audit(session["owner_id"], "workload", "turn.failed",
@@ -3833,12 +4741,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/endpoints/"):
             path = self.path.split("?", 1)[0]
             if path.endswith("/mcp"):
-                return self._endpoint_mcp()
+                return self._endpoint_http(self._endpoint_mcp, "mcp")
             if path.endswith("/a2a"):
-                return self._endpoint_a2a()
+                return self._endpoint_http(self._endpoint_a2a, "a2a")
             if path.endswith("/agui"):
                 return self._endpoint_agui()
-            return self._endpoint_post()
+            return self._endpoint_http(self._endpoint_post)
 
         user = self._user()
         if user is None:
@@ -4038,6 +4946,12 @@ class Handler(BaseHTTPRequestHandler):
             code = str(body.get("code") or "")
             if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
                 return self._send(400, {"error": "code required and bounded"})
+            ok, error = self._tool_policy_gate_user(
+                user=user, kind="code", params=_code_approval_params(code),
+                resource_extra={"mode": "direct"},
+                context_extra={"image": config.CODE_TOOL_IMAGE})
+            if not ok:
+                return self._send(403, {"error": error})
             client_key = (self.headers.get("Idempotency-Key") or "").strip()[:200] or None
             job_id = self.ledger.enqueue(
                 "code_tool", _code_tool_payload(code), tenant=user["id"],
@@ -4055,6 +4969,14 @@ class Handler(BaseHTTPRequestHandler):
                 payload = _browser_tool_payload(str(body.get("url") or ""), action)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
+            ok, error = self._tool_policy_gate_user(
+                user=user, kind="browser",
+                params=_browser_approval_params(payload),
+                resource_extra={"mode": "direct"},
+                context_extra={"image": config.BROWSER_TOOL_IMAGE,
+                               "allow_hosts": config.BROWSER_ALLOW})
+            if not ok:
+                return self._send(403, {"error": error})
             client_key = (self.headers.get("Idempotency-Key") or "").strip()[:200] or None
             job_id = self.ledger.enqueue("browser_tool", payload,
                                          tenant=user["id"],
@@ -4065,17 +4987,19 @@ class Handler(BaseHTTPRequestHandler):
 
         match = re.match(r"^/api/tenant/members/([0-9a-f-]+)/role$", self.path)
         if match:
-            if not self._is_admin(user):
-                return self._send(403, {"error": "admin required"})
+            tenant_id = user.get("tenant_id") or config.TENANT_ID
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
             body = self._body()
             try:
                 result = self.store.set_tenant_member_role(
-                    config.TENANT_ID, match.group(1),
+                    tenant_id, match.group(1),
                     str(body.get("role") or ""))
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             self.product.audit(user["id"], user["username"],
-                               "tenant.member.role", "user:" + match.group(1),
+                               "tenant.member.role",
+                               "tenant:" + tenant_id + "/user:" + match.group(1),
                                {"role": result["role"]})
             return self._send(200, result)
         match = re.match(r"^/api/admin/users/([0-9a-f-]+)$", self.path)
@@ -4086,18 +5010,50 @@ class Handler(BaseHTTPRequestHandler):
             username = str(body.get("username") or "").strip()
             role = str(body.get("role") or "user")
             token = str(body.get("token") or "")
+            tenant_id = str(body.get("tenant_id") or "").strip() or config.TENANT_ID
             if not username or role not in ("user", "admin"):
                 return self._send(400, {"error": "username and role=user|admin required"})
             if not token:
                 import secrets as _secrets
                 token = _secrets.token_urlsafe(24)
             try:
-                uid = self.store.create_user(username, token, role)
+                uid = self.store.create_user(
+                    username, token, role, tenant_id=tenant_id,
+                    member_role=role)
             except ValueError as exc:
                 return self._send(409, {"error": str(exc)})
             self.product.audit(user["id"], user["username"], "admin.user.create",
-                               "user:" + username, {"role": role})
+                               "user:" + username,
+                               {"role": role, "tenant": tenant_id})
             return self._send(201, {"id": uid, "username": username, "role": role,
+                                    "tenant_id": tenant_id, "token": token})
+
+        # Compatibility path: a platform admin may provision an account and its
+        # first membership together.  Account creation is platform-level; tenant
+        # admins invite existing accounts through /api/tenants/{id}/members.
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/users$", self.path)
+        if match:
+            tenant_id = match.group(1)
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            body = self._body()
+            username = str(body.get("username") or "").strip()
+            member_role = str(body.get("role") or "user")
+            if not username or member_role not in ("user", "admin"):
+                return self._send(400, {"error": "username and role=user|admin required"})
+            import secrets as _secrets
+            token = _secrets.token_urlsafe(24)
+            try:
+                uid = self.store.create_user(
+                    username, token, "user", tenant_id=tenant_id,
+                    member_role=member_role)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "tenant.user.create", "tenant:" + tenant_id,
+                               {"user": username, "role": member_role})
+            return self._send(201, {"id": uid, "username": username,
+                                    "role": member_role, "tenant_id": tenant_id,
                                     "token": token})
 
         # ------------------------------------------------------ tenant admin
@@ -4112,26 +5068,76 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.store.create_tenant(name, user["id"])
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
-            self.product.audit(user["id"], user["username"], "admin.tenant.create",
-                               "tenant:" + result["id"], {"name": name})
+            with tenant_context(result["id"]):
+                self.product.audit(user["id"], user["username"],
+                                   "admin.tenant.create",
+                                   "tenant:" + result["id"], {"name": name})
             return self._send(201, result)
+
+        if self.path == "/api/policy/versions":
+            body = self._body()
+            scope = str(body.get("scope") or "tenant")
+            layer = str(body.get("layer") or "tool")
+            try:
+                tenant_id = self._policy_target(user, scope, body.get("tenant_id"))
+                result = self.policies.create_version(
+                    tenant_id, body.get("rules"), body.get("note"),
+                    user["username"], layer=layer)
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            except PermissionError as exc:
+                return self._send(403, {"error": str(exc)})
+            with tenant_context(user.get("tenant_id") if scope == "platform" else tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.version.create",
+                                   "policy:" + result["id"],
+                                   {"revision": result["revision"],
+                                    "layer": layer, "scope": scope})
+            return self._send(201, dict(result, scope=scope,
+                                        tenant_id=tenant_id if scope == "tenant" else None))
+
+        if self.path == "/api/policy/activate":
+            body = self._body()
+            scope = str(body.get("scope") or "tenant")
+            layer = str(body.get("layer") or "tool")
+            try:
+                tenant_id = self._policy_target(user, scope, body.get("tenant_id"))
+                result = self.policies.activate(
+                    tenant_id, body.get("revision"), layer=layer)
+            except (PolicyError, TypeError, ValueError) as exc:
+                return self._send(400, {"error": str(exc)})
+            except PermissionError as exc:
+                return self._send(403, {"error": str(exc)})
+            with tenant_context(user.get("tenant_id") if scope == "platform" else tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.version.activate",
+                                   "tenant:" + tenant_id,
+                                   {"revision": result["revision"],
+                                    "layer": layer, "scope": scope})
+            return self._send(200, dict(result, scope=scope,
+                                        tenant_id=tenant_id if scope == "tenant" else None))
 
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/members$", self.path)
         if match:
             try:
                 tenant_id = match.group(1)
-                if not self._tenant_admin(user["id"], tenant_id):
+                if not self._can_manage_tenant(user, tenant_id):
                     return self._send(403, {"error": "tenant admin required"})
                 body = self._body()
                 member_id = str(body.get("user_id") or "")
+                username = str(body.get("username") or "").strip()
                 role = str(body.get("role") or "user")
-                if not member_id or role not in ("admin", "user"):
-                    return self._send(400, {"error": "user_id and role=admin|user required"})
+                if (not member_id and not username) or role not in ("admin", "user"):
+                    return self._send(400, {"error": "username or user_id and role=admin|user required"})
                 result = self.store.add_tenant_member(
-                    tenant_id, member_id, role, actor_user_id=user["id"])
-                self.product.audit(user["id"], user["username"],
-                                   "tenant.member.add",
-                                   "tenant:" + tenant_id, {"user": member_id, "role": role})
+                    tenant_id, member_id or None, role,
+                    actor_user_id=user["id"], username=username or None)
+                with tenant_context(tenant_id):
+                    self.product.audit(user["id"], user["username"],
+                                       "tenant.member.add",
+                                       "tenant:" + tenant_id,
+                                       {"user": result["user_id"],
+                                        "role": role})
                 return self._send(200, result)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
@@ -4139,29 +5145,13 @@ class Handler(BaseHTTPRequestHandler):
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/members/([0-9a-f-]+)/role$",
                          self.path)
         if match:
-            try:
-                tenant_id, member_id = match.group(1), match.group(2)
-                if not self._tenant_admin(user["id"], tenant_id):
-                    return self._send(403, {"error": "tenant admin required"})
-                body = self._body()
-                role = str(body.get("role") or "")
-                try:
-                    result = self.store.set_tenant_member_role(
-                        tenant_id, member_id, role)
-                except ValueError as exc:
-                    return self._send(400, {"error": str(exc)})
-                self.product.audit(user["id"], user["username"],
-                                   "tenant.member.role",
-                                   "tenant:" + tenant_id,
-                                   {"user": member_id, "role": role})
-                return self._send(200, result)
-            except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
+            return self._tenant_member_role(
+                user, match.group(1), match.group(2), self._body())
 
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/quota$", self.path)
         if match:
             tenant_id = match.group(1)
-            if not self._tenant_admin(user["id"], tenant_id):
+            if not self._can_manage_tenant(user, tenant_id):
                 return self._send(403, {"error": "tenant admin required"})
             body = self._body()
             version_limit = body.get("version_limit")
@@ -4172,10 +5162,11 @@ class Handler(BaseHTTPRequestHandler):
                     tenant_id, version_limit, session_limit, usage_limit)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
-            self.product.audit(user["id"], user["username"],
-                               "tenant.quota.set", "tenant:" + tenant_id,
-                               {k: v for k, v in body.items()
-                                if v is not None})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.quota.set", "tenant:" + tenant_id,
+                                   {k: v for k, v in body.items()
+                                    if v is not None})
             return self._send(200, result)
 
         match = re.match(r"^/api/agents/([0-9a-f-]+)/draft$", self.path)
@@ -4893,6 +5884,17 @@ class Handler(BaseHTTPRequestHandler):
                                "approval:" + match.group(1), {"state": result["state"]})
             return self._send(200, result)
 
+        match = re.match(r"^/api/turns/([0-9a-f-]+)/pause$", self.path)
+        if match:
+            turn = self.product.get_turn(match.group(1))
+            if not turn or turn["owner_id"] != user["id"]:
+                return self._send(404, {"error": "turn not found"})
+            try:
+                self.product.request_turn_pause(user["id"], turn["id"])
+            except ProductError as exc:
+                return self._send(409, {"error": str(exc)})
+            return self._send(202, {"pause_requested": True})
+
         match = re.match(r"^/api/turns/([0-9a-f-]+)/resume$", self.path)
         if match:
             turn = self.product.get_turn(match.group(1))
@@ -4927,18 +5929,16 @@ class Handler(BaseHTTPRequestHandler):
             turn = self.product.get_turn(match.group(1))
             if not turn or turn["owner_id"] != user["id"]:
                 return self._send(404, {"error": "turn not found"})
-            if turn["state"] not in ("QUEUED", "RUNNING", "RECOVERING"):
+            if turn["state"] not in ("QUEUED", "RUNNING", "RECOVERING", "PAUSED"):
                 return self._send(409, {"error": "turn is already terminal"})
             if turn.get("job_id"):
-                try:
-                    self.ledger.cancel_job(turn["job_id"], tenant=user["id"])
-                except Exception:
-                    pass
-            if not self.product.finish_turn(turn["id"], "CANCELLED",
-                                            error="cancelled by user"):
+                changed = self.product.cancel_endpoint_turn(
+                    user["id"], turn["session_id"], turn["id"])
+            else:
+                changed = self.product.finish_turn(turn["id"], "CANCELLED",
+                                                   error="cancelled by user")
+            if not changed:
                 return self._send(409, {"error": "turn is already terminal"})
-            if turn.get("job_id"):
-                self.product.update_execution(turn["job_id"], state="CANCELLED")
             self.product.audit(user["id"], user["username"], "turn.cancel",
                                "turn:" + turn["id"])
             return self._send(200, {"state": "CANCELLED"})
@@ -5897,6 +6897,21 @@ class Handler(BaseHTTPRequestHandler):
                 if principal["kind"] == "user" else None)
         if user is None:
             return self._send(403, {"error": "workload credential cannot use this API"})
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/members/([0-9a-f-]+)$",
+                         self.path)
+        if match:
+            tenant_id, member_id = match.group(1), match.group(2)
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            try:
+                result = self.store.remove_tenant_member(tenant_id, member_id)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.member.remove", "tenant:" + tenant_id,
+                                   {"user": member_id})
+            return self._send(200, result)
         match = re.match(r"^/api/model-connections/([0-9a-f-]+)$", self.path)
         if match:
             try:
@@ -6058,6 +7073,8 @@ def main():
         Handler.vpcs.init()
         Handler.product = ProductStore(ledger)
         Handler.product.init()
+        Handler.policies = PolicyStore(ledger)
+        Handler.policies.init()
         Handler.capabilities = CapabilityStore(ledger)
         Handler.capabilities.init()
         Handler.images = ImageStore(ledger)

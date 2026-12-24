@@ -28,6 +28,8 @@ spec:
         app: agentone-container-pool
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 65534
       containers:
       - name: runner
         image: docker.io/agentone/phase1@sha256:REPLACE_WITH_RUNNER_DIGEST
@@ -49,6 +51,11 @@ spec:
           value: /tmp
         - name: TMPDIR
           value: /tmp
+        - name: AGENTONE_POOL_IDENTITY_FILE
+          value: /var/lib/agentone-pool/runner-identity.json
+        volumeMounts:
+        - name: runner-identity
+          mountPath: /var/lib/agentone-pool
         securityContext:
           runAsNonRoot: true
           runAsUser: 65534
@@ -56,3 +63,6 @@ spec:
         resources:
           requests: {cpu: 100m, memory: 256Mi}
           limits: {cpu: "1", memory: 1Gi}
+      volumes:
+      - name: runner-identity
+        emptyDir: {}

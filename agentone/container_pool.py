@@ -10,6 +10,7 @@ are never stored on the entry.
 import hashlib
 import hmac
 import logging
+import secrets
 import time
 import uuid
 
@@ -17,6 +18,15 @@ from . import config
 from .lifecycle import LifecycleError as PoolError
 
 log = logging.getLogger("agentone.container_pool")
+RECOVERY_TOKEN_FILE = "/tmp/agentone-pool-recovery/token"
+
+
+class PoolDenied(PoolError):
+    """Authentication or runner-identity binding failure."""
+
+
+def _token_hash(token):
+    return hashlib.sha256(str(token or "").encode()).hexdigest()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS container_pool_entries (
@@ -32,6 +42,12 @@ CREATE TABLE IF NOT EXISTS container_pool_entries (
   profile TEXT NOT NULL DEFAULT 'default'
 );
 ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS runner_id TEXT;
+ALTER TABLE container_pool_entries ADD COLUMN IF NOT EXISTS runner_token_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS container_pool_runner_id
+  ON container_pool_entries(runner_id) WHERE runner_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS container_pool_runner_token
+  ON container_pool_entries(runner_token_hash) WHERE runner_token_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS container_pool_ready
   ON container_pool_entries(state, profile, created_at);
 CREATE TABLE IF NOT EXISTS pool_targets (
@@ -71,10 +87,15 @@ def agent_command():
 def authorize(token):
     expected = config.CONTAINER_POOL_TOKEN
     if not expected or not token:
-        raise PoolError("pool token required")
+        raise PoolDenied("pool token required")
     if not hmac.compare_digest(str(token), str(expected)):
-        raise PoolError("invalid pool token")
+        raise PoolDenied("invalid pool token")
     return True
+
+
+def matches_shared_token(token):
+    expected = config.CONTAINER_POOL_TOKEN
+    return bool(expected and token and hmac.compare_digest(str(token), str(expected)))
 
 
 class ContainerPool:
@@ -88,25 +109,76 @@ class ContainerPool:
                 if statement.strip():
                     con.run(statement)
 
-    def register(self, pod_name, pod_ip="", profile="default"):
+    def register(self, pod_name, pod_ip="", profile="default", runner_token=None):
+        """Bootstrap a new Pod runner or refresh an existing runner identity.
+
+        The shared pool token is only accepted for the first registration of a
+        Pod name.  Once registered, refreshes require the per-runner token that
+        was issued to that Pod; a shared token or another runner's token can
+        never overwrite or take over the entry.
+        """
         pod_name = str(pod_name or "").strip()
-        if not pod_name:
+        if not pod_name or len(pod_name) > 128:
             raise PoolError("pod name required")
+        profile = str(profile or "default")
+        pod_ip = str(pod_ip or "")[:64]
+        if runner_token is not None:
+            with self.ledger._tx() as con:
+                rows = con.run(
+                    """SELECT id,state,runner_id,runner_token_hash,profile
+                         FROM container_pool_entries
+                        WHERE pod_name=:p FOR UPDATE""", p=pod_name)
+                if not rows:
+                    raise PoolDenied("runner identity is not registered")
+                entry_id, state, runner_id, stored_hash, stored_profile = rows[0]
+                if (not stored_hash
+                        or not hmac.compare_digest(_token_hash(runner_token), stored_hash)):
+                    raise PoolDenied("runner identity does not match pod")
+                if state == "CLAIMED":
+                    raise PoolError("pod is already claimed")
+                if state != "READY":
+                    raise PoolError("pod is not available")
+                con.run(
+                    """UPDATE container_pool_entries
+                          SET pod_ip=:ip, updated_at=now(),
+                              expires_at=now()+make_interval(secs => :ttl)
+                        WHERE id=:i""",
+                    i=entry_id, ip=pod_ip, ttl=int(config.CONTAINER_POOL_TTL))
+            return {"pod": pod_name, "state": "READY", "runner_id": runner_id}
+        runner_id = str(uuid.uuid4())
+        token = secrets.token_urlsafe(32)
         with self.ledger._tx() as con:
-            entry = con.run(
+            rows = con.run(
                 """INSERT INTO container_pool_entries(
-                       id,pod_name,pod_ip,state,expires_at,profile)
-                   VALUES(:i,:p,:ip,'READY',now()+make_interval(secs => :ttl),:prf)
-                   ON CONFLICT (pod_name) DO UPDATE
-                     SET pod_ip=excluded.pod_ip, expires_at=excluded.expires_at,
-                         updated_at=now()
-                     WHERE container_pool_entries.state='READY'
+                       id,pod_name,pod_ip,state,expires_at,profile,
+                       runner_id,runner_token_hash,updated_at)
+                   VALUES(:i,:p,:ip,'READY',now()+make_interval(secs => :ttl),:prf,
+                          :rid,:hash,now())
+                   ON CONFLICT (pod_name) DO NOTHING
                    RETURNING id""",
-                i=str(uuid.uuid4()), p=pod_name, ip=str(pod_ip or "")[:64],
-                ttl=int(config.CONTAINER_POOL_TTL), prf=str(profile or "default"))
-            if not entry:
-                raise PoolError("pod is already claimed")
-        return {"pod": pod_name, "state": "READY"}
+                i=str(uuid.uuid4()), p=pod_name, ip=pod_ip,
+                ttl=int(config.CONTAINER_POOL_TTL), prf=profile,
+                rid=runner_id, hash=_token_hash(token))
+            if not rows:
+                raise PoolDenied("pod is already registered to a runner")
+        return {"pod": pod_name, "state": "READY",
+                "runner_id": runner_id, "runner_token": token}
+
+    def authenticate_runner(self, token):
+        """Resolve a per-runner token to its own entry; never trusts pod/job."""
+        if not token:
+            raise PoolDenied("runner identity required")
+        digest = _token_hash(token)
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,pod_name,state,job_id,runner_id
+                     FROM container_pool_entries
+                    WHERE runner_token_hash=:h""", h=digest)
+        if not rows:
+            raise PoolDenied("invalid runner identity")
+        entry_id, pod_name, state, job_id, runner_id = rows[0]
+        return {"id": entry_id, "pod": pod_name, "state": state,
+                "job_id": job_id, "runner_id": runner_id}
 
     def ready_count(self, profile="default"):
         with self.ledger._tx() as con:
@@ -157,7 +229,7 @@ class ContainerPool:
             rows = con.run(
                 """SELECT id,pod_name,pod_ip FROM container_pool_entries
                     WHERE state='READY' AND profile=:prf AND expires_at>now()
-                    ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1""",
+                    ORDER BY created_at FOR UPDATE LIMIT 1""",
                 prf=str(profile or "default"))
             if not rows:
                 return None
@@ -171,35 +243,104 @@ class ContainerPool:
             self.ledger._event(con, job_id, "pool_assigned", {"pod": pod_name})
         return {"id": entry_id, "pod": pod_name, "pod_ip": pod_ip}
 
-    def assignment(self, pod_name):
-        """Runner side: return the claimed job once, or None."""
+    def assignment(self, pod_name, runner_token):
+        """Runner side: return its own claimed job once, or None.
+
+        The idle long poll deliberately reads without holding a row lock, so a
+        Worker assigning another runner cannot skip a READY entry under
+        SKIP LOCKED.  Delivery still updates only a still-CLAIMED own row.
+        """
+        if not runner_token:
+            raise PoolDenied("runner identity required")
         with self.ledger._tx() as con:
             rows = con.run(
-                """SELECT id,job_id,state FROM container_pool_entries
-                    WHERE pod_name=:p FOR UPDATE""", p=pod_name)
+                """SELECT id,job_id,state,runner_token_hash
+                     FROM container_pool_entries
+                    WHERE pod_name=:p""", p=pod_name)
             if not rows:
-                raise PoolError("pod is not registered")
-            entry_id, job_id, state = rows[0]
+                raise PoolDenied("runner identity does not match pod")
+            entry_id, job_id, state, stored_hash = rows[0]
+            if (not stored_hash
+                    or not hmac.compare_digest(_token_hash(runner_token), stored_hash)):
+                raise PoolDenied("runner identity does not match pod")
             if state == "RETIRING":
                 return {"retire": True, "job_id": None}
             if state != "CLAIMED" or not job_id:
                 return None
-            con.run("""UPDATE container_pool_entries SET delivered_at=now(),
-                          updated_at=now() WHERE id=:i""", i=entry_id)
+            delivered = con.run(
+                """UPDATE container_pool_entries
+                      SET delivered_at=now(), updated_at=now()
+                    WHERE id=:i AND state='CLAIMED' AND job_id=:j
+                    RETURNING id""", i=entry_id, j=job_id)
+            if not delivered:
+                return None
         return {"retire": False, "job_id": job_id}
 
-    def done(self, pod_name, job_id):
-        """Runner side: the turn finished; the entry may accept another task."""
+    def pod_state(self, pod_name):
+        """Runner heartbeat state for a pool Pod (used by recovery adapters)."""
         with self.ledger._tx() as con:
             rows = con.run(
+                """SELECT state,job_id,
+                          updated_at > now()-interval '30 seconds'
+                     FROM container_pool_entries WHERE pod_name=:p""",
+                p=pod_name)
+        if not rows:
+            return None
+        state, job_id, fresh = rows[0]
+        return {"state": state, "job_id": job_id, "fresh": bool(fresh)}
+
+    def touch(self, pod_name, job_id, runner_token=None):
+        """Record an active runner heartbeat for its own claimed assignment."""
+        with self.ledger._tx() as con:
+            if runner_token is not None:
+                rows = con.run(
+                    """UPDATE container_pool_entries SET updated_at=now()
+                        WHERE pod_name=:p AND state='CLAIMED' AND job_id=:j
+                          AND runner_token_hash=:h RETURNING id""",
+                    p=pod_name, j=job_id, h=_token_hash(runner_token))
+                if not rows:
+                    raise PoolDenied("runner identity does not match assignment")
+                return True
+            rows = con.run(
+                """UPDATE container_pool_entries SET updated_at=now()
+                    WHERE pod_name=:p AND state='CLAIMED' AND job_id=:j
+                    RETURNING id""",
+                p=pod_name, j=job_id)
+            if not rows:
+                raise PoolError("entry is not claimed by this job")
+        return True
+
+    def claimed(self, pod_name, job_id):
+        """Runner side: is this pod currently executing ``job_id``?"""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT 1 FROM container_pool_entries
+                    WHERE pod_name=:p AND state='CLAIMED' AND job_id=:j""",
+                p=pod_name, j=job_id)
+        return bool(rows)
+
+    def done(self, pod_name, job_id, runner_token):
+        """Runner side: only the owning runner can return its entry to READY."""
+        if not runner_token:
+            raise PoolDenied("runner identity required")
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT id,state,job_id,runner_token_hash
+                     FROM container_pool_entries
+                    WHERE pod_name=:p FOR UPDATE""", p=pod_name)
+            if not rows:
+                raise PoolDenied("runner identity does not match pod")
+            entry_id, state, current_job, stored_hash = rows[0]
+            if (not stored_hash
+                    or not hmac.compare_digest(_token_hash(runner_token), stored_hash)):
+                raise PoolDenied("runner identity does not match pod")
+            if state != "CLAIMED" or current_job != job_id:
+                raise PoolError("entry is not claimed by this job")
+            con.run(
                 """UPDATE container_pool_entries
                       SET state='READY', job_id=NULL, delivered_at=NULL,
                           updated_at=now(), expires_at=now()+make_interval(secs => :ttl)
-                    WHERE pod_name=:p AND state='CLAIMED' AND job_id=:j
-                    RETURNING id""",
-                p=pod_name, j=job_id, ttl=int(config.CONTAINER_POOL_TTL))
-            if not rows:
-                raise PoolError("entry is not claimed by this job")
+                    WHERE id=:i""", i=entry_id, ttl=int(config.CONTAINER_POOL_TTL))
         return {"pod": pod_name, "state": "READY"}
 
     def retire(self, pod_name):

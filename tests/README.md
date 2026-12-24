@@ -17,6 +17,43 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
 各用例在修改前查询实际库名并验证 `_test` 后缀；不要绕过该保护。
 控制节点另可运行 `bash tests/run_batch_a_pg_tests.sh`，它仅运行 Batch A 产品组，不能代替全部数据库组。
 
+## v71 运行时接管与凭据换发（2026-12-23）
+
+- `tests/test_loop_runtime.py`（local）：Guest 对 Cube 私有目录多 fence 凭据、
+  显式 409 fence 冲突有界等待、VM 证明通道、成功请求不重发、Cube 控制面
+  凭据绑定/单调写入与池 Pod 心跳不误删。
+- `tests/test_runtime_rekey_contract.py`（local）：换发 token 保留租户/Job/
+  应用/服务范围与 fence、运行证明绑定、`/api/runtime/rekey` 与
+  `/api/runtime/pool/credential` 只接受证明/池 token、BYO 挂载与示例客户端
+  换发/去重/旧客户端安全失败、VM cloud-init 证明。
+- 独立 PostgreSQL：`test_v42_concurrency.py` 新增 Cube 池 CLAIMED 释放后
+  RETIRED、非默认租户池命中、特权 Job 查询；`test_container_pool.py` 新增
+  池凭据归属与 `pod_state`/`touch` 心跳检查。DSN 未配置时的跳过不算通过。
+
+## v71 Container 池 Runner 身份隔离（2026-12-24）
+
+- `tests/test_container_pool.py`（local + 独立 PostgreSQL）：Runner 首次注册
+  签发独立 token、共享 token 不能覆盖已注册条目、双 Runner 的分配/凭据/完成
+  HTTP 隔离正反例、拒绝后 B 条目与账本不变、身份文件私有持久化。
+- `tests/container_pool_runner_isolation.py`：仅在独立 `*_test` 数据库运行；
+  启动真实 API Handler 与两个合成 Runner，输出仅含脱敏标签与状态结论。
+  运行：`LEDGER_DSN=... python tests/container_pool_runner_isolation.py`。
+
+## v68.2 Loop 运行预算
+
+`tests/test_loop_budget_pg.py` 随 postgres 分组运行，验证模型与工具调用并发重试、参数冲突、旧 fence、超额终态、运行时长到期后的资源释放，以及暂停、预算继承、并发恢复和取消后的续跑拒绝。用全新的独立 PostgreSQL 实例运行该组时，先创建 `agentone_app` 角色，让测试的数据库名检查可以切换角色。随后由 schema 初始化配置权限。测试连接指向独立 `*_test` 库。
+
+## v68.1 Loop 启动审批
+
+`tests/test_loop_policy_pg.py` 随 postgres 分组运行，覆盖拒绝、等待释放领取、策略版本变更、重复批准、取消及过期。使用独立 `*_test` 数据库。
+
+## v65 控制台租户（2026-12-14）
+
+- `tests/test_v65_tenant_console.py` 随 local 组运行：平台管理员可管理全部租户，租户管理员仅限自身租户，普通成员无管理权限。
+- `tests/test_tenant_session.py` 随 local 组运行：租户会话令牌的签名、过期、篡改与 workload 类型隔离。
+- `tests/test_tenant_members.py` 随 postgres 组运行：租户管理员角色不授予平台角色、按用户名邀请/移除成员、最后一名管理员保护、主租户回落 default。
+- 控制节点可运行 `bash tests/run_v65_console_pg_tests.sh [源包路径] [测试库名]`：在预览 worker Pod 内用独立 `agentone_v65_console_<日期>_test` 库执行上述 PG 组与 v65 PG 组；退出时删除测试库和 Pod 临时文件，不打印 DSN。
+
 ## v48–v54 评审整改回归
 
 - `test_review_security.py` 随 local 组运行：SSRF 端口/网段、重定向、镜像目录仓库绑定、子代理 invocation 与工具授权、ZIP/DOCX 解压边界、知识上传清理、默认知识库 ID、技能半成品与导出一致性。
