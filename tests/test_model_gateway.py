@@ -96,6 +96,34 @@ class ConnectionEncryptionTests(unittest.TestCase):
                 "http://169.254.169.254", "m", "sk-secret")
 
 
+class ModelOriginTests(unittest.TestCase):
+    def test_normalize_origin_strips_v1_and_default_port(self):
+        self.assertEqual(model_gateway.normalize_origin('https://api.deepseek.com'),
+                         'https://api.deepseek.com')
+        self.assertEqual(model_gateway.normalize_origin('https://api.deepseek.com/v1'),
+                         'https://api.deepseek.com')
+        self.assertEqual(model_gateway.normalize_origin('https://API.DeepSeek.com:443/'),
+                         'https://api.deepseek.com')
+        self.assertEqual(model_gateway.normalize_origin('https://api.example.com:8443/v1'),
+                         'https://api.example.com:8443')
+
+    def test_normalize_origin_rejects_unsafe_destinations(self):
+        for raw in ('', 'http://api.deepseek.com', 'https://127.0.0.1',
+                    'https://10.0.0.8', 'https://169.254.169.254',
+                    'https://localhost', 'https://metadata.google.internal',
+                    'https://user:pass@api.deepseek.com',
+                    'https://api.deepseek.com?x=1', 'https://api.deepseek.com/chat/completions'):
+            with self.subTest(raw=raw), self.assertRaises(model_gateway.ModelGatewayError):
+                model_gateway.normalize_origin(raw)
+
+    def test_unapproved_origin_has_actionable_message(self):
+        with mock.patch.object(config, 'MODEL_ALLOWED_ORIGINS', ()):
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, '模型来源未获平台批准'):
+                model_gateway.create(
+                    FakeLedger(), 'u1', 'external', 'openai',
+                    'https://api.openai.com', 'gpt-test', 'sk-test')
+
+
 class EmbeddingProbeTests(unittest.TestCase):
     def test_ollama_validates_dimension_and_uses_embed_route(self):
         connection = {"provider": "ollama", "base_url": model_gateway.OLLAMA_ORIGIN,
@@ -106,6 +134,18 @@ class EmbeddingProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(model_gateway.ModelGatewayError, "dimension"):
                 model_gateway._probe_embedding(dict(connection, embedding_dimensions=3))
         self.assertTrue(opener.requests[0].full_url.endswith("/api/embed"))
+
+    def test_embed_timeout_is_reported_as_timeout(self):
+        class TimeoutOpener:
+            def open(self, request, timeout=None):
+                raise TimeoutError("timed out")
+        connection = {"provider": "ollama", "base_url": model_gateway.OLLAMA_ORIGIN,
+                      "model": "bge-m3", "api_key": "", "embedding_dimensions": 2}
+        with mock.patch.object(model, "_opener", return_value=TimeoutOpener()), \
+             mock.patch.object(config, "MODEL_EMBED_TIMEOUT_SECONDS", 240):
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError,
+                                        "embedding provider timeout after 240s"):
+                model_gateway.embed(connection, ["chunk"])
 
     def test_openai_embedding_batch_is_aligned_by_index(self):
         connection = {"provider": "openai", "base_url": "https://embedding.example.test",
@@ -247,6 +287,21 @@ class ProviderStreamingTests(unittest.TestCase):
         self.assertEqual(chunks, ["你好"])
         self.assertEqual(result["content"][1]["input"], {"q": "政策"})
         self.assertEqual(result["usage"], {"input_tokens": 9, "output_tokens": 5})
+
+    def test_large_stream_within_default_limit_is_accepted(self):
+        # DeepSeek emits verbose SSE framing; a ~150KB report stream must pass.
+        events = [{"choices": [{"index": 0, "delta": {"content": "报" * 2000}}]}
+                  for _ in range(10)]
+        events += [{"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}, "[DONE]"]
+        result, chunks = self._invoke("openai", events)
+        self.assertGreater(len(result["content"][0]["text"]), 19000)
+
+    def test_stream_limit_is_configurable_and_enforced(self):
+        events = [{"choices": [{"index": 0, "delta": {"content": "x" * 200}}]}
+                  for _ in range(10)]
+        with mock.patch.object(config, "MODEL_STREAM_MAX_BYTES", 512):
+            with self.assertRaisesRegex(model.ModelError, "stream exceeds limit"):
+                self._invoke("openai", events)
 
     def test_truncated_or_provider_error_stream_is_rejected(self):
         for events in ([], [{"error": {"message": "private provider details"}}]):

@@ -28,7 +28,8 @@ KEY_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$')
 MAX_MEMORY_KEYS = 32
 MAX_MEMORY_VALUE = 32768
 MAX_SKILL_BINDINGS = 3
-MAX_KNOWLEDGE_BINDINGS = 4
+MAX_KNOWLEDGE_BINDINGS = 100
+MAX_KNOWLEDGE_BASES = 10
 _KEEP_EMBEDDING = object()
 MAX_KNOWLEDGE_DOCS_PER_BASE = 200
 MAX_KNOWLEDGE_BASE_BYTES = 200 * 1024 * 1024
@@ -257,6 +258,8 @@ CREATE TABLE IF NOT EXISTS knowledge_ingestions (
   attempts INT NOT NULL DEFAULT 0,
   error TEXT,
   chunk_count INT,
+  total_chunks INT,
+  progress_chunks INT,
   embedding_model TEXT,
   embedding_dim INT,
   collection TEXT,
@@ -387,6 +390,8 @@ ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS supersedes TEXT;
 ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS deletion_requested_at TIMESTAMPTZ;
 ALTER TABLE knowledge_ingestions ADD COLUMN IF NOT EXISTS truncated BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE knowledge_ingestions ADD COLUMN IF NOT EXISTS omitted_chunks INT;
+ALTER TABLE knowledge_ingestions ADD COLUMN IF NOT EXISTS total_chunks INT;
+ALTER TABLE knowledge_ingestions ADD COLUMN IF NOT EXISTS progress_chunks INT;
 CREATE INDEX IF NOT EXISTS memory_facts_sha
   ON memory_facts(owner_id, agent_id, COALESCE(session_id,''), content_sha256);
 CREATE TABLE IF NOT EXISTS memory_fact_changes (
@@ -1848,12 +1853,31 @@ class CapabilityStore:
         return self._row_base(rows[0])
 
     @staticmethod
-    def _row_base(r, documents=0, bytes_used=0):
+    def _row_base(r, documents=0, bytes_used=0, ready_documents=0, chunks=0):
         return {'id': r[0], 'owner_id': r[1], 'application_id': r[2],
                 'name': r[3], 'embedding_connection_id': r[4],
                 'chunk_size': int(r[5]), 'chunk_overlap': int(r[6]),
                 'state': r[7], 'created_at': r[8],
-                'documents': int(documents), 'bytes': int(bytes_used or 0)}
+                'documents': int(documents), 'bytes': int(bytes_used or 0),
+                'ready_documents': int(ready_documents or 0),
+                'chunk_count': int(chunks or 0)}
+
+    @staticmethod
+    def _base_stats(con, owner):
+        rows = con.run(
+            """SELECT d.base_id,
+                      COUNT(DISTINCT d.id) FILTER (WHERE d.state='ACTIVE'),
+                      COUNT(DISTINCT d.id) FILTER (WHERE d.state='ACTIVE' AND i.state='READY'),
+                      COALESCE(SUM(i.chunk_count) FILTER (WHERE d.state='ACTIVE'),0)
+                 FROM knowledge_documents d
+                 LEFT JOIN LATERAL (
+                     SELECT v.id FROM knowledge_versions v
+                      WHERE v.document_id=d.id AND v.state='ACTIVE'
+                      ORDER BY v.seq DESC LIMIT 1) lv ON TRUE
+                 LEFT JOIN knowledge_ingestions i ON i.version_id=lv.id
+                WHERE d.owner_id=:o AND d.state!='DELETED'
+                GROUP BY d.base_id""", o=owner)
+        return {r[0]: (int(r[1] or 0), int(r[2] or 0), int(r[3] or 0)) for r in rows}
 
     def list_bases(self, owner):
         with self.ledger._tx() as con:
@@ -1868,7 +1892,12 @@ class CapabilityStore:
                     WHERE b.owner_id=:o AND b.state!='DELETED'
                     GROUP BY b.id ORDER BY b.created_at DESC""",
                 o=owner)
-        return [self._row_base(r[:9], r[9], r[10]) for r in rows]
+            stats = self._base_stats(con, owner)
+        out = []
+        for r in rows:
+            _, ready, chunks = stats.get(r[0], (0, 0, 0))
+            out.append(self._row_base(r[:9], r[9], r[10], ready, chunks))
+        return out
 
     def get_base(self, owner, base_id):
         with self.ledger._tx() as con:
@@ -1884,7 +1913,9 @@ class CapabilityStore:
                     GROUP BY b.id""", i=base_id, o=owner)
         if not rows:
             raise CapabilityError('knowledge base not found')
-        return self._row_base(rows[0][:9], rows[0][9], rows[0][10])
+        with self.ledger._tx() as con:
+            _, ready, chunks = self._base_stats(con, owner).get(base_id, (0, 0, 0))
+        return self._row_base(rows[0][:9], rows[0][9], rows[0][10], ready, chunks)
 
     def update_base(self, owner, base_id, name=None,
                     embedding_connection_id=_KEEP_EMBEDDING,
@@ -2153,7 +2184,7 @@ class CapabilityStore:
                         d.revision,d.state,d.updated_at,d.base_id,b.name,
                         d.source_type,d.original_name,d.bytes,
                         ing.state,ing.chunk_count,ing.error,
-                        latest.id,latest.seq
+                        latest.id,latest.seq,ing.total_chunks,ing.progress_chunks
                    FROM knowledge_documents d
                    LEFT JOIN knowledge_bases b ON b.id=d.base_id
                    LEFT JOIN LATERAL (
@@ -2161,7 +2192,7 @@ class CapabilityStore:
                         WHERE v.document_id=d.id AND v.state='ACTIVE'
                         ORDER BY v.seq DESC LIMIT 1) latest ON TRUE
                    LEFT JOIN LATERAL (
-                       SELECT i.state,i.chunk_count,i.error
+                       SELECT i.state,i.chunk_count,i.error,i.total_chunks,i.progress_chunks
                          FROM knowledge_ingestions i
                         WHERE i.version_id=latest.id) ing ON TRUE
                   WHERE d.owner_id=:o AND d.state!='DELETED'"""
@@ -2176,7 +2207,8 @@ class CapabilityStore:
                  'source_type': r[9], 'original_name': r[10], 'bytes': r[11],
                  'ingestion_state': r[12], 'chunk_count': r[13],
                  'ingestion_error': r[14], 'version_id': r[15],
-                 'version_seq': r[16]}
+                 'version_seq': r[16], 'ingestion_total_chunks': r[17],
+                 'ingestion_progress_chunks': r[18]}
                 for r in rows]
 
     def document_source(self, owner, document_id, version_id=None):
@@ -3365,6 +3397,51 @@ class CapabilityStore:
         return {'tool': tool, 'result': value, 'call_id': call_id}
 
     # --------------------------------------------------------- bindings
+    def validate_knowledge_bases(self, owner, base_ids):
+        if base_ids is None:
+            return []
+        if not isinstance(base_ids, list):
+            raise CapabilityError('knowledge_base_ids must be a list')
+        out = []
+        for raw in base_ids:
+            base_id = str(raw or '').strip()
+            if not base_id:
+                raise CapabilityError('knowledge base id required')
+            if base_id in out:
+                continue
+            with self.ledger._tx() as con:
+                rows = con.run(
+                    """SELECT id FROM knowledge_bases
+                        WHERE id=:i AND owner_id=:o AND state='ACTIVE'""",
+                    i=base_id, o=owner)
+            if not rows:
+                raise CapabilityError('知识库不存在或已下线')
+            out.append(base_id)
+        if len(out) > MAX_KNOWLEDGE_BASES:
+            raise CapabilityError('知识库绑定最多 %d 个' % MAX_KNOWLEDGE_BASES)
+        return out
+
+    def expand_knowledge_bases(self, owner, base_ids):
+        versions = []
+        with self.ledger._tx() as con:
+            for base_id in base_ids:
+                rows = con.run(
+                    """SELECT v.id
+                         FROM knowledge_versions v
+                         JOIN knowledge_documents d ON d.id=v.document_id
+                        WHERE d.base_id=:b AND d.owner_id=:o
+                          AND d.state='ACTIVE' AND v.state='ACTIVE'
+                        ORDER BY d.created_at, v.seq""",
+                    b=base_id, o=owner)
+                if not rows:
+                    raise CapabilityError('知识库还没有可用文档')
+                for (vid,) in rows:
+                    if vid not in versions:
+                        versions.append(vid)
+        if len(versions) > MAX_KNOWLEDGE_BINDINGS:
+            raise CapabilityError('知识库文档版本超过上限（最多 %d 个）' % MAX_KNOWLEDGE_BINDINGS)
+        return versions
+
     def normalize(self, owner, raw):
         raw = raw if isinstance(raw, dict) else {}
         memory = raw.get('memory') or {}
@@ -3396,7 +3473,7 @@ class CapabilityStore:
             if version['id'] not in knowledge:
                 knowledge.append(version['id'])
         if len(knowledge) > MAX_KNOWLEDGE_BINDINGS:
-            raise CapabilityError('too many knowledge bindings')
+            raise CapabilityError('知识库文档版本超过上限（最多 %d 个）' % MAX_KNOWLEDGE_BINDINGS)
         mcp_raw = raw.get('mcp') or {}
         mcp = {}
         if mcp_raw:

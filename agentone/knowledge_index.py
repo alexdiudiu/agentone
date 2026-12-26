@@ -75,10 +75,10 @@ def _status(ledger, version_id, state, stage=None, error=None, connection=None, 
     with (nullcontext(connection) if connection is not None else ledger._tx()) as con:
         con.run(
             """INSERT INTO knowledge_ingestions(
-                   id,version_id,owner_id,state,stage,attempts,error,
+                   tenant_id,id,version_id,owner_id,state,stage,attempts,error,
                    chunk_count,embedding_model,embedding_dim,collection,
                    truncated,omitted_chunks)
-               VALUES(:i,:v,'',:s,:st,0,:e,:n,:m,:d,:c,:tr,:om)
+               VALUES(current_setting('app.tenant_id'),:i,:v,'',:s,:st,0,:e,:n,:m,:d,:c,:tr,:om)
                ON CONFLICT (version_id) DO UPDATE SET
                    state=EXCLUDED.state, stage=EXCLUDED.stage,
                    error=EXCLUDED.error,
@@ -98,6 +98,18 @@ def _status(ledger, version_id, state, stage=None, error=None, connection=None, 
             om=extra.get("omitted_chunks"))
 
 
+def _progress(ledger, version_id, stage, done, total):
+    try:
+        with ledger._tx() as con:
+            con.run(
+                """UPDATE knowledge_ingestions SET stage=:st,
+                          progress_chunks=:d,total_chunks=:t,updated_at=now()
+                    WHERE version_id=:v AND state='RUNNING'""",
+                st=stage, d=int(done), t=int(total), v=version_id)
+    except Exception:
+        log.debug("knowledge progress update skipped for %s", version_id, exc_info=True)
+
+
 def _bump_attempt(ledger, owner, version_id, guard):
     with ledger._tx() as con:
         check(guard, con)
@@ -110,11 +122,12 @@ def _bump_attempt(ledger, owner, version_id, guard):
             return None
         return con.run(
             """INSERT INTO knowledge_ingestions(
-                   id,version_id,owner_id,state,stage,attempts)
-               VALUES(:i,:v,:o,'RUNNING','parse',1)
+                   tenant_id,id,version_id,owner_id,state,stage,attempts)
+               VALUES(current_setting('app.tenant_id'),:i,:v,:o,'RUNNING','parse',1)
                ON CONFLICT (version_id) DO UPDATE SET
                    owner_id=EXCLUDED.owner_id, state='RUNNING', stage='parse',
                    attempts=knowledge_ingestions.attempts+1, error=NULL,
+                   total_chunks=NULL, progress_chunks=NULL,
                    updated_at=now() RETURNING attempts""",
             i="ing_" + version_id, v=version_id, o=owner)[0][0]
 
@@ -193,9 +206,15 @@ def ingest(ledger, owner, version_id, guard=None):
             raise ValueError("document has no indexable text")
         omitted = max(0, len(all_chunks) - MAX_CHUNKS)
         vectors = []
-        for start in range(0, len(chunks), 16):
+        batch_size = config.KNOWLEDGE_EMBED_BATCH_SIZE
+        _progress(ledger, version_id, "index", 0, len(chunks))
+        processed = 0
+        for start in range(0, len(chunks), batch_size):
             check(guard)
-            vectors.extend(embed(chunks[start:start + 16]))
+            batch = chunks[start:start + batch_size]
+            vectors.extend(embed(batch))
+            processed += len(batch)
+            _progress(ledger, version_id, "index", processed, len(chunks))
         ids = [str(uuid.uuid4()) for _ in chunks]
         points = [{"id": cid, "vector": vec, "payload": {
             "kind": "knowledge", "owner_id": owner,
@@ -218,8 +237,8 @@ def ingest(ledger, owner, version_id, guard=None):
                     end = offset + len(text)
                     con.run(
                         """INSERT INTO knowledge_chunks(
-                               id,version_id,seq,text,sha256,start_offset,end_offset)
-                           VALUES(:i,:v,:n,:t,:h,:s,:e)""",
+                               tenant_id,id,version_id,seq,text,sha256,start_offset,end_offset)
+                           VALUES(current_setting('app.tenant_id'),:i,:v,:n,:t,:h,:s,:e)""",
                         i=cid, v=version_id, n=seq, t=text, h=_sha(text), s=offset, e=end)
                     offset = end + 1
                 _status(ledger, version_id, "READY", "index", connection=con,
@@ -400,7 +419,7 @@ def status(ledger, owner, document_id=None, version_id=None):
         rows = con.run(
             """SELECT i.version_id,i.state,i.stage,i.attempts,i.error,
                       i.chunk_count,i.updated_at,v.document_id,
-                      i.truncated,i.omitted_chunks
+                      i.truncated,i.omitted_chunks,i.total_chunks,i.progress_chunks
                  FROM knowledge_ingestions i
                  JOIN knowledge_versions v ON v.id=i.version_id
                 WHERE """ + " AND ".join(clauses) + " ORDER BY i.updated_at DESC",
@@ -408,4 +427,5 @@ def status(ledger, owner, document_id=None, version_id=None):
         return [{"version_id": r[0], "state": r[1], "stage": r[2],
                  "attempts": r[3], "error": r[4], "chunk_count": r[5],
                  "updated_at": r[6], "document_id": r[7],
-                 "truncated": r[8], "omitted_chunks": r[9]} for r in rows]
+                 "truncated": r[8], "omitted_chunks": r[9],
+                 "total_chunks": r[10], "progress_chunks": r[11]} for r in rows]

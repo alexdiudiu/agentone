@@ -75,7 +75,7 @@ const id = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
     fs.mkdirSync(out,{recursive:true});
     await page.screenshot({path:path.join(out,'service-revisions-desktop.png'),fullPage:true});
     const theme=await page.locator('aside').evaluate(el=>({width:el.getBoundingClientRect().width,bg:getComputedStyle(el).backgroundColor}));
-    assert.equal(theme.width,208);assert.equal(theme.bg,'rgb(255, 255, 255)');
+    assert.equal(theme.width,184);assert.equal(theme.bg,'rgb(255, 255, 255)');
     await page.reload();
     await page.getByRole('tab',{name:'修订与入口',exact:true}).waitFor();
     assert.equal(await page.getByRole('tab',{name:'修订与入口',exact:true}).getAttribute('aria-selected'),'true');

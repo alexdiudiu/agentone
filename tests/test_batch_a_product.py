@@ -190,6 +190,63 @@ class BatchAProductTests(unittest.TestCase):
                     i=local["id"])
             self.assertIsNone(stored[0][0])
 
+    def test_model_origins_platform_managed_allowlist(self):
+        model_gateway.ensure_origins(self.db)
+        origins = model_gateway.list_origins(self.db)
+        builtin = {o["origin"]: o for o in origins if o["builtin"]}
+        self.assertEqual(set(builtin), {config.MODEL_LOCAL_ORIGIN, model_gateway.OLLAMA_ORIGIN})
+        suffix = uuid.uuid4().hex[:10]
+        origin = "https://api-%s.example.com" % suffix
+        created = None
+        conn = None
+        try:
+            created = model_gateway.create_origin(self.db, origin + "/v1", "测试外部来源", "admin")
+            self.assertEqual(created["origin"], origin)
+            self.assertFalse(created["builtin"])
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, "已存在"):
+                model_gateway.create_origin(self.db, origin, "重复来源", "admin")
+            for bad in ("http://api.example.com", "https://127.0.0.1",
+                        "https://169.254.169.254", "https://user:pass@api.example.com",
+                        "https://api.example.com/chat"):
+                with self.subTest(bad=bad), self.assertRaises(model_gateway.ModelGatewayError):
+                    model_gateway.create_origin(self.db, bad, "bad", "admin")
+            with mock.patch.multiple(config, MODEL_KEK="test-only-key-encryption",
+                                     MODEL_ALLOWED_ORIGINS=()):
+                conn = model_gateway.create(
+                    self.db, self.owner, "ds-test", "openai", origin + "/v1",
+                    "deepseek-chat", "test-placeholder-key")
+                with self.assertRaisesRegex(model_gateway.ModelGatewayError, "模型来源未获平台批准"):
+                    model_gateway.create(
+                        self.db, self.owner, "unapproved", "openai",
+                        "https://api.openai.com", "gpt-test", "test-placeholder-key")
+                with self.assertRaisesRegex(model_gateway.ModelGatewayError, "引用"):
+                    model_gateway.update_origin_state(self.db, created["id"], "DISABLED")
+                with self.assertRaisesRegex(model_gateway.ModelGatewayError, "引用"):
+                    model_gateway.delete_origin(self.db, created["id"])
+                model_gateway.delete(self.db, self.owner, conn["id"])
+                conn = None
+                disabled = model_gateway.update_origin_state(self.db, created["id"], "DISABLED")
+                self.assertEqual(disabled["state"], "DISABLED")
+                active = {o["origin"] for o in model_gateway.list_origins(self.db)}
+                self.assertNotIn(origin, active)
+                all_origins = {o["origin"]: o for o in model_gateway.list_origins(
+                    self.db, include_disabled=True, with_usage=True)}
+                self.assertEqual(all_origins[origin]["connections"], 0)
+                model_gateway.delete_origin(self.db, created["id"])
+                created = None
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, "内置"):
+                model_gateway.update_origin_state(self.db, builtin[config.MODEL_LOCAL_ORIGIN]["id"], "DISABLED")
+            with self.assertRaisesRegex(model_gateway.ModelGatewayError, "内置"):
+                model_gateway.delete_origin(self.db, builtin[config.MODEL_LOCAL_ORIGIN]["id"])
+        finally:
+            if conn:
+                model_gateway.delete(self.db, self.owner, conn["id"])
+            if created:
+                try:
+                    model_gateway.delete_origin(self.db, created["id"])
+                except Exception:
+                    pass
+
     def test_service_model_is_pinned_by_session_and_owner(self):
         _, publication = self._published()
         target = config.MODEL_LOCAL_ORIGIN

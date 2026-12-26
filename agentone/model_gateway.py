@@ -5,8 +5,10 @@ runtime resolves a connection by id and the gateway decrypts it in-process.
 """
 import base64
 import hashlib
+import ipaddress
 import json
 import math
+import socket
 import time
 import urllib.parse
 import urllib.error
@@ -18,6 +20,12 @@ from .lifecycle import lock_owner
 
 PROVIDERS = {"chat": ("anthropic", "openai"), "embedding": ("ollama", "openai")}
 OLLAMA_ORIGIN = "http://agentone-embedder.agentone-ai.svc.cluster.local:11434"
+BUILTIN_ORIGINS = (
+    {"id": "origin-builtin-vllm", "origin": config.MODEL_LOCAL_ORIGIN,
+     "name": "平台内置 vLLM（OpenAI 兼容）", "state": "ACTIVE", "builtin": True},
+    {"id": "origin-builtin-embedder", "origin": OLLAMA_ORIGIN,
+     "name": "平台内置 Embedder（Ollama）", "state": "ACTIVE", "builtin": True},
+)
 
 
 class ModelGatewayError(ValueError):
@@ -53,19 +61,107 @@ def _decrypt(ciphertext):
     return _fernet().decrypt(ciphertext.encode()).decode()
 
 
-def _validate_url(base_url):
+def _canonical_origin(parsed):
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return ""
+    default_port = 443 if parsed.scheme == "https" else 80 if parsed.scheme == "http" else None
+    port = parsed.port
+    host_part = "[%s]" % host if ":" in host else host
+    if port is not None and port != default_port:
+        host_part += ":%d" % port
+    return "%s://%s" % (parsed.scheme, host_part)
+
+
+def normalize_origin(value):
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 500:
+        raise ModelGatewayError("模型来源地址必填且不超过 500 字符")
     try:
-        parsed = urllib.parse.urlsplit(base_url)
-        origin = f"{parsed.scheme}://{parsed.netloc.lower()}"
-        allowed = origin in (config.MODEL_LOCAL_ORIGIN, OLLAMA_ORIGIN) or (
-            parsed.scheme == "https" and origin in config.MODEL_ALLOWED_ORIGINS)
-        if (not allowed or not parsed.hostname or parsed.username is not None
-                or parsed.query or parsed.fragment or parsed.path.rstrip("/") not in ("", "/v1")):
-            raise ModelGatewayError("model origin is not approved")
+        parsed = urllib.parse.urlsplit(raw)
+        origin = _canonical_origin(parsed)
     except ValueError as exc:
-        raise ModelGatewayError("model origin is not approved") from exc
+        raise ModelGatewayError("模型来源地址格式无效") from None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ModelGatewayError("模型来源地址必须为完整 http(s) 地址")
+    if parsed.username is not None or parsed.password is not None:
+        raise ModelGatewayError("模型来源地址不能包含账号或密码")
+    if parsed.query or parsed.fragment or parsed.path.rstrip("/") not in ("", "/v1"):
+        raise ModelGatewayError("模型来源地址只能填写 Origin 或 /v1 前缀")
+    if parsed.scheme != "https":
+        raise ModelGatewayError("外部模型来源必须使用 HTTPS")
+    host = parsed.hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".internal"):
+        raise ModelGatewayError("不允许将本地或内网地址加入模型来源")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        raise ModelGatewayError("不允许将内网、回环或元数据地址加入模型来源")
     return origin
 
+
+def _origin_tx(ledger):
+    try:
+        return ledger._tx(privileged=True)
+    except TypeError:
+        return ledger._tx()
+
+
+def _db_origins(ledger, include_disabled=False):
+    if ledger is None:
+        return []
+    try:
+        with _origin_tx(ledger) as con:
+            rows = con.run("SELECT origin,state FROM model_origins")
+    except Exception:
+        return []
+    return [r[0] for r in rows if r and (include_disabled or r[1] == "ACTIVE")]
+
+
+def ensure_origins(ledger):
+    """Seed protected builtin origins and import HTTPS env origins once."""
+    try:
+        with _origin_tx(ledger) as con:
+            for item in BUILTIN_ORIGINS:
+                con.run(
+                    """INSERT INTO model_origins(id,origin,name,state,builtin,created_by)
+                       VALUES(:i,:o,:n,'ACTIVE',true,'system')
+                       ON CONFLICT(origin) DO NOTHING""",
+                    i=item["id"], o=item["origin"], n=item["name"])
+            for raw in config.MODEL_ALLOWED_ORIGINS:
+                try:
+                    origin = normalize_origin(raw)
+                except ModelGatewayError:
+                    continue
+                if origin in {x["origin"] for x in BUILTIN_ORIGINS}:
+                    continue
+                oid = "origin-env-" + hashlib.sha256(origin.encode()).hexdigest()[:16]
+                con.run(
+                    """INSERT INTO model_origins(id,origin,name,state,builtin,created_by)
+                       VALUES(:i,:o,'环境配置来源','ACTIVE',false,'env-bootstrap')
+                       ON CONFLICT(origin) DO NOTHING""", i=oid, o=origin)
+    except Exception:
+        pass
+
+
+def _validate_url(base_url, ledger=None):
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+        origin = _canonical_origin(parsed)
+    except ValueError:
+        raise ModelGatewayError("模型来源未获平台批准；请检查模型地址")
+    allowed_builtin = {config.MODEL_LOCAL_ORIGIN, OLLAMA_ORIGIN}
+    allowed_external = set(config.MODEL_ALLOWED_ORIGINS) | set(_db_origins(ledger))
+    allowed = origin in allowed_builtin or (
+        parsed.scheme == "https" and origin in allowed_external)
+    if (not allowed or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or parsed.path.rstrip("/") not in ("", "/v1")):
+        raise ModelGatewayError(
+            "模型来源未获平台批准（%s）；请选择已批准的模型来源或联系平台管理员添加"
+            % (origin or base_url))
+    return origin
 
 def _validate_connection(kind, provider, base_url, has_key):
     if not isinstance(kind, str) or kind not in PROVIDERS or provider not in PROVIDERS[kind]:
@@ -86,6 +182,106 @@ def _clean(value, limit=200):
     return value
 
 
+def _origin_row(r):
+    return {"id": r[0], "origin": r[1], "name": r[2], "state": r[3],
+            "builtin": bool(r[4]), "created_by": r[5], "created_at": r[6],
+            "updated_at": r[7]}
+
+
+def list_origins(ledger, include_disabled=False, with_usage=False):
+    ensure_origins(ledger)
+    try:
+        with _origin_tx(ledger) as con:
+            rows = con.run(
+                """SELECT id,origin,name,state,builtin,created_by,created_at,updated_at
+                     FROM model_origins ORDER BY builtin DESC, name, origin""")
+            usage_rows = []
+            if with_usage:
+                usage_rows = con.run(
+                    """SELECT lower(base_url),count(*) FROM model_connections
+                        WHERE state!='DELETED' GROUP BY lower(base_url)""")
+    except Exception:
+        return [dict(x) for x in BUILTIN_ORIGINS]
+    usage = {r[0]: int(r[1]) for r in usage_rows}
+    out = []
+    for r in rows:
+        item = _origin_row(r)
+        if not include_disabled and item["state"] != "ACTIVE":
+            continue
+        if with_usage:
+            item["connections"] = usage.get(item["origin"].lower(), 0)
+        out.append(item)
+    return out
+
+
+def get_origin(ledger, origin_id):
+    with _origin_tx(ledger) as con:
+        rows = con.run(
+            """SELECT id,origin,name,state,builtin,created_by,created_at,updated_at
+                 FROM model_origins WHERE id=:i""", i=origin_id)
+    return _origin_row(rows[0]) if rows else None
+
+
+def create_origin(ledger, origin, name, created_by=None):
+    origin = normalize_origin(origin)
+    name = _clean(name, 120)
+    oid = "origin-" + uuid.uuid4().hex[:16]
+    with _origin_tx(ledger) as con:
+        existing = con.run("SELECT id FROM model_origins WHERE origin=:o", o=origin)
+        if existing:
+            raise ModelGatewayError("该模型来源已存在")
+        con.run(
+            """INSERT INTO model_origins(id,origin,name,state,builtin,created_by)
+               VALUES(:i,:o,:n,'ACTIVE',false,:c)""",
+            i=oid, o=origin, n=name, c=created_by)
+    return get_origin(ledger, oid)
+
+
+def update_origin_state(ledger, origin_id, state):
+    if state not in ("ACTIVE", "DISABLED"):
+        raise ModelGatewayError("来源状态必须为 ACTIVE 或 DISABLED")
+    with _origin_tx(ledger) as con:
+        rows = con.run(
+            """SELECT id,origin,state,builtin FROM model_origins
+                 WHERE id=:i FOR UPDATE""", i=origin_id)
+        if not rows:
+            raise ModelGatewayError("模型来源不存在")
+        oid, origin, current, builtin = rows[0]
+        if builtin and state != "ACTIVE":
+            raise ModelGatewayError("内置模型来源不可停用")
+        if state == "DISABLED":
+            refs = con.run(
+                """SELECT count(*) FROM model_connections
+                    WHERE state!='DELETED' AND lower(base_url)=lower(:o)""",
+                o=origin)[0][0]
+            if int(refs or 0) > 0:
+                raise ModelGatewayError("该模型来源仍被 %d 个模型连接引用，无法停用" % int(refs))
+        con.run(
+            """UPDATE model_origins SET state=:s,updated_at=now()
+                 WHERE id=:i""", s=state, i=origin_id)
+    return get_origin(ledger, origin_id)
+
+
+def delete_origin(ledger, origin_id):
+    with _origin_tx(ledger) as con:
+        rows = con.run(
+            """SELECT id,origin,builtin FROM model_origins
+                 WHERE id=:i FOR UPDATE""", i=origin_id)
+        if not rows:
+            raise ModelGatewayError("模型来源不存在")
+        oid, origin, builtin = rows[0]
+        if builtin:
+            raise ModelGatewayError("内置模型来源不可删除")
+        refs = con.run(
+            """SELECT count(*) FROM model_connections
+                WHERE state!='DELETED' AND lower(base_url)=lower(:o)""",
+            o=origin)[0][0]
+        if int(refs or 0) > 0:
+            raise ModelGatewayError("该模型来源仍被 %d 个模型连接引用，无法删除" % int(refs))
+        con.run("DELETE FROM model_origins WHERE id=:i", i=origin_id)
+    return {"id": origin_id, "deleted": True}
+
+
 def create(ledger, owner, name, provider, base_url, model, api_key, *,
            model_kind="chat", embedding_dimensions=None):
     provider = str(provider or "anthropic")
@@ -96,7 +292,7 @@ def create(ledger, owner, name, provider, base_url, model, api_key, *,
         raise ModelGatewayError("embedding_dimensions only applies to embedding models")
     name = _clean(name, 120)
     model = _clean(model, 160)
-    base_url = _validate_url(_clean(base_url, 500))
+    base_url = _validate_url(_clean(base_url, 500), ledger)
     _validate_connection(model_kind, provider, base_url, bool(api_key))
     ciphertext = _encrypt(_clean(api_key, 4000)) if api_key else None
     cid = str(uuid.uuid4())
@@ -148,7 +344,7 @@ def get(ledger, owner, connection_id, with_secret=False):
         if with_secret:
             if r[5] not in ('ACTIVE', 'OFFLINE'):
                 return None
-            result['base_url'] = _validate_url(r[3])
+            result['base_url'] = _validate_url(r[3], ledger)
             _validate_connection(r[10], r[2], result['base_url'], bool(r[6]))
             try:
                 result['api_key'] = _decrypt(r[6]) if r[6] else ''
@@ -173,7 +369,7 @@ def update(ledger, owner, connection_id, **fields):
         params['p'] = fields['provider']
     if 'base_url' in fields:
         sets.append("base_url=:b")
-        params['b'] = _validate_url(_clean(fields['base_url'], 500))
+        params['b'] = _validate_url(_clean(fields['base_url'], 500), ledger)
     if 'model' in fields:
         sets.append("model=:m")
         params['m'] = _clean(fields['model'], 160)
@@ -202,7 +398,7 @@ def update(ledger, owner, connection_id, **fields):
             if kind == 'embedding' and definition:
                 raise ModelGatewayError('create a new connection to change an embedding model definition')
             _validate_connection(kind, params.get('p', provider),
-                           _validate_url(params.get('b', base_url)),
+                           _validate_url(params.get('b', base_url), ledger),
                            bool(params.get('c', secret)))
         rows = con.run(
             "UPDATE model_connections SET %s, updated_at=now() "
@@ -264,9 +460,10 @@ def embed(connection, texts):
         headers["Authorization"] = "Bearer " + connection["api_key"]
     request = urllib.request.Request(connection["base_url"] + uri,
         data=json.dumps(payload).encode(), headers=headers)
+    timeout = config.MODEL_EMBED_TIMEOUT_SECONDS
     try:
         with model._opener(registered=True).open(
-            request, timeout=config.MODEL_CONNECT_TIMEOUT_SECONDS
+            request, timeout=timeout
         ) as response:
             data = json.loads(response.read(8388608))
         if ollama:
@@ -287,10 +484,20 @@ def embed(connection, texts):
         return vectors
     except urllib.error.HTTPError as exc:
         raise ModelGatewayError("embedding provider HTTP %s" % exc.code) from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise ModelGatewayError(
+                "embedding provider timeout after %ss" % timeout) from None
+        raise ModelGatewayError("embedding provider connection unavailable") from None
+    except (TimeoutError, socket.timeout):
+        raise ModelGatewayError("embedding provider timeout after %ss" % timeout) from None
+    except json.JSONDecodeError:
+        raise ModelGatewayError("embedding provider returned invalid JSON") from None
+    except ModelGatewayError:
+        raise
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
-        if isinstance(exc, ModelGatewayError):
-            raise
-        raise ModelGatewayError("embedding provider response unavailable") from None
+        raise ModelGatewayError(
+            "embedding provider response unavailable: %s" % type(exc).__name__) from None
 
 
 def _probe_embedding(connection):

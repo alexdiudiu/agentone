@@ -39,6 +39,57 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
   启动真实 API Handler 与两个合成 Runner，输出仅含脱敏标签与状态结论。
   运行：`LEDGER_DSN=... python tests/container_pool_runner_isolation.py`。
 
+## 控制台 v8 UI/UX 重构（2026-12-24）
+
+- `tests/console_v8_ui_accept.cjs`（本地真实浏览器 + 全拦截模拟 API）：校验 v8 外壳
+  与视觉变量（184px 侧栏、58px 顶栏、主题色/底色）、概览真实口径、Runtime 列表
+  运行载体筛选与分页、创建页分组、Runtime 详情 Tab/在线测试弹窗、Loop 审批策略
+  层/版本/原因展示以及 390px 窄屏表格局部滚动；需 Playwright Core 与 Chromium，
+  可通过 `PLAYWRIGHT_MODULE`、`PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定。
+- `tests/resource_lifecycle_ui_accept.cjs` 同步 v8 侧边栏宽度断言（184px），并继续
+  覆盖详情 Tab 持久化、回退/历史发布、读取失败状态、生命周期弹窗与取消边界。
+- 真实预览浏览器验收脚本与原始记录在 `output/v73-console-v8/`（不随本地组自动
+  执行：需要预览入口、隔离租户与 SSH 隧道，执行后按报告清理测试资源）。
+- v73.1 补充：`tests/test_account_password.py` 校验口令哈希，`tests/test_policy.py`
+  增加按智能体/Runtime/外部应用/协议作用域匹配，`tests/test_tenant_members.py`
+  增加口令登录、租户初始管理员与密码重置；`tests/console_v8_ui_accept.cjs`
+  增加创建页对齐、Harness 去模板/按钮间距、策略规则编辑器（含 Runtime 条件）、
+  租户成员创建与账密登录界面校验。
+- v73.2 策略中心第一阶段：`tests/test_policy.py` 增加绑定目标匹配与基线/资源策略
+  最严合并用例；`tests/test_policy_pg.py` 增加策略集、版本、绑定、固定版本、回切与
+  已绑定删除保护用例；`tests/console_v8_ui_accept.cjs` 增加策略集创建与 Runtime
+  绑定界面校验。
+- v73.3 策略中心第二阶段：`tests/test_policy.py` 增加 `include_trace` 命中轨迹断言；
+  `tests/test_policy_pg.py` 增加 `current_binding`、策略集信息编辑与 explain 轨迹；
+  `tests/console_v8_ui_accept.cjs` 增加策略集“编辑信息”与“生效策略查询”预览断言。
+- v73.5 真实链路验收：`output/v73-policy-chain/accept_policy_chain.py` 在预览上执行真实
+  外部 MCP、真实模型 Turn、Tool/App 资源策略与审批拒绝验收（需临时启用预览外部 MCP
+  与测试 MCP 服务，脚本不随本地组自动执行，验收后恢复配置并清理资源）。
+- v73.4 策略中心第三阶段：`tests/test_policy.py` 增加 MCP `target_detail` 匹配；
+  `tests/test_policy_pg.py` 增加 owner 过滤、MCP 工具级/服务级并存绑定与 owner 作用域决策；
+  `tests/console_v8_ui_accept.cjs` 增加 MCP 工具级绑定 UI/请求体校验；真实预览验收
+  覆盖构建者成员自助创建策略集并绑定个人工作空间。
+- v73.10 预览修复：知识库按 Base 绑定与文档版本快照（`knowledge_base_ids`）、
+  `MAX_KNOWLEDGE_BINDINGS=100`/`MAX_KNOWLEDGE_BASES=10`、ingestion 进度字段与批更新；
+  预览 API/UI 验收见 `output/v73.10/evidence-preview-01/`。
+- v73.8/v73.9 预览修复：`tests/test_model_gateway.py` 新增可配置流限制与长流测试；
+  `tests/test_cluster_resource_lifecycle.py` 增加 OFFLINE 关闭空闲会话/释放 Memory、
+  `active_runtime_instances` 活动实例查询测试；预览真实浏览器验收见
+  `output/v73.8/` 与 `output/v73.9/`（流上限、知识库页签、产物合并、运行实例/版本选择）。
+- v73.7 知识库向量化超时修复与 GPU Embedder：`tests/test_model_gateway.py` 新增超时错误文案测试；
+  `tests/test_knowledge_index.py` 更新 ingestion SQL 列/值计数校验以覆盖 `tenant_id`；
+  配置新增 `MODEL_EMBED_TIMEOUT_SECONDS`（默认 240）与 `KNOWLEDGE_EMBED_BATCH_SIZE`（默认 4）；
+  预览实测 14 块文档索引 READY（CPU ~103s），修复多租户 `knowledge_ingestions/knowledge_chunks`
+  的 `tenant_id` RLS 写入；生产候选 18 已发布；修复 ecm0001 旧 GPU 分配 ID 后，vllm/embedder
+  均在 ecm0001 GPU 运行，生产 5 篇文档 READY（53 块），GPU 热向量化 14 块约 1–2s。
+- v73.6 模型来源平台管理：`tests/test_model_gateway.py` 新增 `ModelOriginTests`
+  （Origin 归一、拒绝不安全外部地址、未批准来源可操作错误文案）；
+  `tests/test_batch_a_product.py` 新增 `test_model_origins_platform_managed_allowlist`
+  （内置受保护来源、批准来源建连、未批准拒绝、引用阻止停用/删除、停用隐藏/恢复/删除）；
+  预览真实浏览器验收脚本 `output/v73-console-v8/model_origins_browser_accept.cjs`
+  覆盖平台管理员来源管理、租户仅选已批准来源、内置/引用保护与 API 边界（27 项通过，
+  验收后清理测试资源与 fixture）。
+
 ## v72.4 最小版用量对账（2026-12-24）
 
 - `tests/test_usage_reconciliation.py`（local）：turn 入队用量事件键

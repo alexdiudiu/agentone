@@ -9,10 +9,11 @@ from agentone.policy import PolicyError, evaluate_rules, normalize_rules
 
 
 def eval_with(rules, kind="code", action="tool.invoke", roles=("workload",),
-              resource_extra=None, context=None):
+              resource_extra=None, context=None, extra_subject=None):
     resource = dict({"kind": kind}, **(resource_extra or {}))
+    subject = dict({"roles": list(roles)}, **(extra_subject or {}))
     return evaluate_rules(rules, action=action, resource=resource,
-                          subject={"roles": list(roles)}, context=context)
+                          subject=subject, context=context)
 
 
 class PolicyRuleTests(unittest.TestCase):
@@ -83,6 +84,40 @@ class PolicyRuleTests(unittest.TestCase):
         self.assertIsNone(eval_with(rules, kind="rag", action="rag.query",
                                     context={"result_count": 10}))
 
+    def test_resource_and_agent_scoped_rules(self):
+        rules = {"rules": [
+            {"effect": "deny", "tools": ["code"],
+             "when": {"subject.agent_id": {"in": ["agent-a"]},
+                      "resource.deployment_id": {"in": ["dep-1"]}}},
+            {"effect": "require_approval", "tools": ["browser"],
+             "when": {"subject.application_id": {"in": ["app-1"]}}},
+            {"effect": "deny", "actions": ["endpoint.call"],
+             "when": {"resource.protocol": {"in": ["mcp"]},
+                      "resource.deployment_id": {"in": ["dep-2"]}}},
+        ]}
+        self.assertEqual(eval_with(
+            rules, kind="code", resource_extra={"deployment_id": "dep-1"},
+            extra_subject={"agent_id": "agent-a"})["decision"], "DENY")
+        self.assertIsNone(eval_with(
+            rules, kind="code", resource_extra={"deployment_id": "dep-2"},
+            extra_subject={"agent_id": "agent-a"}))
+        self.assertIsNone(eval_with(
+            rules, kind="code", resource_extra={"deployment_id": "dep-1"},
+            extra_subject={"agent_id": "agent-b"}))
+        self.assertEqual(eval_with(
+            rules, kind="browser", extra_subject={"application_id": "app-1"})["decision"],
+            "REQUIRE_APPROVAL")
+        self.assertIsNone(eval_with(rules, kind="browser",
+                                    extra_subject={"application_id": "app-2"}))
+        self.assertEqual(eval_with(
+            rules, kind="endpoint", action="endpoint.call",
+            resource_extra={"deployment_id": "dep-2", "protocol": "mcp"},
+            roles=("application",))["decision"], "DENY")
+        self.assertIsNone(eval_with(
+            rules, kind="endpoint", action="endpoint.call",
+            resource_extra={"deployment_id": "dep-2", "protocol": "http"},
+            roles=("application",)))
+
     def test_when_condition_rejects_bad_operator(self):
         with self.assertRaises(PolicyError):
             normalize_rules([{"effect": "deny",
@@ -111,6 +146,75 @@ class PolicyStoreDecisionTests(unittest.TestCase):
                               legacy_approval=True)
         self.assertEqual(need["decision"], "REQUIRE_APPROVAL")
         self.assertEqual(need["source"], "legacy")
+
+    def test_binding_target_matching(self):
+        from agentone.policy import PolicyStore
+        m = PolicyStore._binding_matches
+        self.assertTrue(m("workspace", "user-1", {"owner_id": "user-1"}, {}))
+        self.assertFalse(m("workspace", "user-1", {"owner_id": "user-2"}, {}))
+        self.assertTrue(m("agent", "agent-1", {"agent_id": "agent-1"}, {}))
+        self.assertTrue(m("runtime", "dep-1", {}, {"deployment_id": "dep-1"}))
+        self.assertTrue(m("runtime", "dep-1", {"deployment_id": "dep-1"}, {}))
+        self.assertTrue(m("application", "app-1", {"application_id": "app-1"}, {}))
+        self.assertTrue(m("mcp", "srv-1", {}, {"kind": "mcp", "server_id": "srv-1"}))
+        self.assertTrue(m("mcp", "srv-1", {}, {"kind": "mcp", "server": "srv-1"}))
+        self.assertFalse(m("mcp", "srv-1", {}, {"kind": "code", "server_id": "srv-1"}))
+        self.assertFalse(m("mcp", "srv-1", {}, {"kind": "mcp", "server_id": "srv-2"}))
+        self.assertTrue(m("mcp", "srv-1", {}, {"kind": "mcp", "server_id": "srv-1", "tool": "get_ticket"}, "get_ticket"))
+        self.assertFalse(m("mcp", "srv-1", {}, {"kind": "mcp", "server_id": "srv-1", "tool": "other"}, "get_ticket"))
+        self.assertTrue(m("mcp", "srv-1", {}, {"kind": "mcp", "server_id": "srv-1", "tool": "other"}, None))
+
+    def test_bound_policy_stricter_than_baseline_and_pinned_metadata(self):
+        store = self.store()
+        store.active_pair = lambda tenant, layer: (
+            {}, {"revision": 3, "rules": [{"effect": "allow"}]})
+        bound_rules = [{"effect": "require_approval", "reason": "runtime policy"}]
+        store.bound_policies = lambda tenant, layer, subject, resource: [
+            {"binding_id": "pbind-1", "target_kind": "runtime", "target_id": "dep-1",
+             "set_id": "pset-1", "name": "生产 Runtime", "layer": "loop",
+             "revision": 2, "rules": bound_rules}]
+        result = store.evaluate(
+            "tenant-a", layer="loop", action="loop.execute",
+            resource={"kind": "loop", "deployment_id": "dep-1"},
+            subject={"roles": ["workload"]}, include_trace=True)
+        self.assertEqual(result["decision"], "REQUIRE_APPROVAL")
+        self.assertEqual(len(result["trace"]), 3)
+        self.assertEqual(result["trace"][0]["source"], "platform")
+        self.assertEqual(result["trace"][1]["source"], "tenant")
+        self.assertEqual(result["trace"][2]["source"], "binding")
+        self.assertEqual(result["trace"][2]["policy_set_name"], "生产 Runtime")
+        self.assertTrue(result["trace"][2]["match"])
+        self.assertEqual(result["reason"], "runtime policy")
+        self.assertEqual(result["policy_scope"], "binding:runtime")
+        self.assertEqual(result["policy_set_id"], "pset-1")
+        self.assertEqual(result["policy_set_version"], 2)
+        self.assertEqual(result["binding_target_kind"], "runtime")
+        # Baseline allow cannot loosen a stricter bound deny; platform deny wins.
+        store.bound_policies = lambda tenant, layer, subject, resource: [
+            {"binding_id": "pbind-2", "target_kind": "workspace", "target_id": "u1",
+             "set_id": "pset-2", "name": "空间拒绝", "layer": "loop",
+             "revision": 1, "rules": [{"effect": "deny", "reason": "workspace deny"}]}]
+        store.active_pair = lambda tenant, layer: (
+            {"revision": 1, "rules": [{"effect": "allow"}]},
+            {"revision": 4, "rules": [{"effect": "require_approval"}]})
+        result = store.evaluate("tenant-a", layer="loop", action="loop.execute",
+                                resource={"kind": "loop"}, subject={"roles": ["workload"]})
+        self.assertEqual(result["decision"], "DENY")
+        self.assertEqual(result["reason"], "workspace deny")
+        self.assertEqual(result["policy_set_name"], "空间拒绝")
+        # A looser bound allow does not override baseline require_approval.
+        store.bound_policies = lambda tenant, layer, subject, resource: [
+            {"binding_id": "pbind-3", "target_kind": "runtime", "target_id": "dep-1",
+             "set_id": "pset-3", "name": "允许", "layer": "loop",
+             "revision": 1, "rules": [{"effect": "allow"}]}]
+        store.active_pair = lambda tenant, layer: (
+            {}, {"revision": 4, "rules": [{"effect": "require_approval",
+                                            "reason": "baseline approval"}]})
+        result = store.evaluate("tenant-a", layer="loop", action="loop.execute",
+                                resource={"kind": "loop"}, subject={"roles": ["workload"]})
+        self.assertEqual(result["decision"], "REQUIRE_APPROVAL")
+        self.assertEqual(result["reason"], "baseline approval")
+        self.assertEqual(result["policy_scope"], "tenant")
 
     def test_most_restrictive_scope_and_both_revisions(self):
         store = self.store()

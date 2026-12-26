@@ -1,9 +1,41 @@
 """Platform identity/agent tables on the same PostgreSQL instance."""
 import hashlib
+import hmac
 import json
+import secrets
 import uuid
 
 from . import config
+
+PASSWORD_ITERATIONS = 200000
+
+
+def hash_password(password):
+    password = str(password or "")
+    if len(password) < 8 or len(password.encode("utf-8")) > 128:
+        raise ValueError("password must be 8-128 characters")
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt),
+        PASSWORD_ITERATIONS)
+    return "pbkdf2_sha256$%d$%s$%s" % (
+        PASSWORD_ITERATIONS, salt, digest.hex())
+
+
+def verify_password(password, encoded):
+    if not encoded:
+        return False
+    try:
+        scheme, iterations, salt, expected = str(encoded).split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", str(password or "").encode("utf-8"),
+            bytes.fromhex(salt), int(iterations))
+        return hmac.compare_digest(digest.hex(), expected)
+    except (ValueError, TypeError):
+        return False
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS platform_users (
@@ -11,8 +43,16 @@ CREATE TABLE IF NOT EXISTS platform_users (
   username TEXT UNIQUE NOT NULL,
   token_hash TEXT UNIQUE NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',
+  password_hash TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS platform_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES platform_users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS platform_sessions_user
+  ON platform_sessions(user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS platform_templates (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -47,6 +87,7 @@ class PlatformStore:
             for statement in SCHEMA.strip().split(";\n"):
                 if statement.strip():
                     con.run(statement)
+            con.run("ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS password_hash TEXT")
             from . import tenancy
             tenancy.ensure_columns(con, ("platform_users", "platform_agents",
                                          "platform_templates"))
@@ -66,19 +107,21 @@ class PlatformStore:
             return rows[0][0] if rows else None
 
     def create_user(self, username, token, role="user", tenant_id=None,
-                    member_role=None):
+                    member_role=None, password=None):
         """Create a user whose home tenant is ``tenant_id``.
 
         ``role`` is the platform role (platform admin vs ordinary user);
         ``member_role`` is the role inside the tenant (tenant admin vs member).
         They stay separate on purpose: promoting somebody to tenant admin must
-        not grant platform-wide administration.
+        not grant platform-wide administration.  ``password`` is optional for
+        API-only provisioning; interactive accounts use username/password login.
         """
         if role not in ("user", "admin"):
             raise ValueError("invalid role")
         member_role = member_role or ("admin" if role == "admin" else "user")
         if member_role not in ("admin", "user"):
             raise ValueError("invalid member role")
+        password_hash = hash_password(password) if password else None
         tenant_id = tenant_id or config.TENANT_ID
         with self.ledger._tx(privileged=True) as con:
             if tenant_id != config.TENANT_ID:
@@ -87,22 +130,67 @@ class PlatformStore:
                     t=tenant_id)
                 if not rows:
                     raise ValueError("tenant not found")
-            try:
-                inserted = con.run(
-                    """INSERT INTO platform_users(id,username,token_hash,role,tenant_id)
-                       VALUES(:i,:u,:h,:r,:t) RETURNING id""",
-                    i=str(uuid.uuid4()), u=username, h=token_hash(token),
-                    r=role, t=tenant_id)
-            except Exception as exc:
-                if getattr(exc, "args", None):
-                    raise ValueError("username already exists")
-                raise
+            if con.run("SELECT 1 FROM platform_users WHERE username=:u",
+                       u=username):
+                raise ValueError("username already exists")
+            inserted = con.run(
+                """INSERT INTO platform_users(id,username,token_hash,role,tenant_id,password_hash)
+                   VALUES(:i,:u,:h,:r,:t,:p) RETURNING id""",
+                i=str(uuid.uuid4()), u=username, h=token_hash(token),
+                r=role, t=tenant_id, p=password_hash)
             con.run("""INSERT INTO tenant_members(tenant_id,user_id,role)
                           VALUES(:t,:i,:r)
                        ON CONFLICT (tenant_id,user_id) DO UPDATE
                          SET role=EXCLUDED.role""",
                     t=tenant_id, i=inserted[0][0], r=member_role)
             return inserted[0][0]
+
+    def authenticate(self, username, password):
+        """Verify username/password and issue an account session token."""
+        username = str(username or "").strip()
+        if not username or not password:
+            return None
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """SELECT id,username,role,tenant_id,password_hash
+                     FROM platform_users WHERE username=:u""", u=username)
+            if not rows or not verify_password(password, rows[0][4]):
+                return None
+            user_id, name, role, tenant_id = rows[0][0], rows[0][1], rows[0][2], rows[0][3]
+            token = "aos_" + secrets.token_urlsafe(32)
+            con.run(
+                """INSERT INTO platform_sessions(token_hash,user_id)
+                   VALUES(:h,:u)""",
+                h=token_hash(token), u=user_id)
+            # Keep a bounded number of live password sessions per account.
+            con.run(
+                """DELETE FROM platform_sessions WHERE user_id=:u AND token_hash NOT IN (
+                     SELECT token_hash FROM platform_sessions WHERE user_id=:u
+                     ORDER BY created_at DESC LIMIT 20)""", u=user_id)
+            return {"id": user_id, "username": name, "role": role,
+                    "tenant_id": tenant_id, "token": token}
+
+    def logout_session(self, token):
+        if not token:
+            return False
+        with self.ledger._tx(privileged=True) as con:
+            con.run("DELETE FROM platform_sessions WHERE token_hash=:h",
+                    h=token_hash(token))
+        return True
+
+    def set_password(self, user_id, password):
+        encoded = hash_password(password)
+        with self.ledger._tx(privileged=True) as con:
+            rows = con.run(
+                """UPDATE platform_users SET password_hash=:p
+                    WHERE id=:u RETURNING id,username""",
+                p=encoded, u=user_id)
+            if not rows:
+                raise ValueError("user not found")
+            con.run("DELETE FROM platform_sessions WHERE user_id=:u", u=user_id)
+            return {"id": rows[0][0], "username": rows[0][1],
+                    "password_updated": True}
+
 
     def list_users(self):
         # privileged: platform administration spans all tenants; RLS would
@@ -205,6 +293,36 @@ class PlatformStore:
                    VALUES(:t,:u,'admin')""",
                 t=tid, u=owner_user_id)
             return {"id": tid, "name": name, "state": "ACTIVE"}
+
+    def create_tenant_with_admin(self, name, admin_username, admin_password):
+        """Create an isolated tenant and its initial password-based admin."""
+        name = str(name or "").strip()
+        username = str(admin_username or "").strip()
+        if not name or len(name.encode()) > 120:
+            raise ValueError("tenant name required (<=120 bytes)")
+        if not username:
+            raise ValueError("admin username required")
+        password_hash = hash_password(admin_password)
+        with self.ledger._tx(privileged=True) as con:
+            if con.run("SELECT 1 FROM platform_users WHERE username=:u",
+                       u=username):
+                raise ValueError("username already exists")
+            tid = "tenant-" + uuid.uuid4().hex[:20]
+            uid = str(uuid.uuid4())
+            con.run("INSERT INTO tenants(id,name,state) VALUES(:i,:n,'ACTIVE')",
+                    i=tid, n=name)
+            con.run(
+                """INSERT INTO platform_users(id,username,token_hash,role,tenant_id,password_hash)
+                   VALUES(:i,:u,:h,'user',:t,:p)""",
+                i=uid, u=username,
+                h=token_hash(secrets.token_urlsafe(32)), t=tid,
+                p=password_hash)
+            con.run(
+                """INSERT INTO tenant_members(tenant_id,user_id,role)
+                   VALUES(:t,:u,'admin')""", t=tid, u=uid)
+            return {"id": tid, "name": name, "state": "ACTIVE",
+                    "initial_admin": {"id": uid, "username": username,
+                                      "role": "admin"}}
 
     def list_tenants(self):
         with self.ledger._tx(privileged=True) as con:
@@ -373,6 +491,12 @@ class PlatformStore:
                 "SELECT id,username,role,tenant_id FROM platform_users WHERE token_hash=:h",
                 h=token_hash(token),
             )
+            if not rows:
+                rows = con.run(
+                    """SELECT u.id,u.username,u.role,u.tenant_id
+                         FROM platform_sessions s JOIN platform_users u ON u.id=s.user_id
+                        WHERE s.token_hash=:h""",
+                    h=token_hash(token))
             if not rows:
                 return None
             return {"id": rows[0][0], "username": rows[0][1], "role": rows[0][2],

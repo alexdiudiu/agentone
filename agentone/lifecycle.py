@@ -85,6 +85,33 @@ class LifecycleStore:
                     else:
                         if not publication or publication[0][0] != 'ONLINE':
                             raise LifecycleError('请先恢复服务引用的发布版本，再恢复服务')
+            if kind == 'deployments' and action == 'offline':
+                # Runtime lifecycle controls its sessions: stop idle active sessions and
+                # release the Memory instance so another Runtime can bind it.
+                active_sessions = con.run(
+                    """SELECT s.id FROM agent_sessions s
+                        WHERE s.deployment_id=:i AND s.owner_id=:o AND s.state='ACTIVE'
+                        FOR UPDATE""", i=resource_id, o=owner)
+                for (sid,) in active_sessions:
+                    busy = con.run(
+                        """SELECT 1 FROM agent_turns t
+                           LEFT JOIN ledger_jobs j ON j.id=t.job_id
+                            WHERE t.session_id=:s AND (
+                              t.state IN ('QUEUED','RUNNING','RECOVERING') OR
+                              (j.id IS NOT NULL AND (
+                                j.state NOT IN ('SUCCEEDED','FAILED','CANCELLED') OR
+                                j.release_state NOT IN ('NONE','RELEASED')))) LIMIT 1""",
+                        s=sid)
+                    if busy:
+                        continue
+                    con.run("""UPDATE agent_sessions SET state='CLOSED',closed_at=now()
+                                WHERE id=:s AND state='ACTIVE'""", s=sid)
+                    con.run("""UPDATE tool_sessions SET state='CLOSED'
+                                WHERE agent_session_id=:s AND state='ACTIVE'""", s=sid)
+                con.run(
+                    """UPDATE memory_instances SET deployment_id=NULL,updated_at=now()
+                        WHERE deployment_id=:i AND owner_id=:o""",
+                    i=resource_id, o=owner)
             if action == 'delete' and kind in ('agents', 'deployments', 'applications'):
                 scope = {'agents':'agent_id', 'deployments':'deployment_id', 'applications':'application_id'}[kind]
                 if con.run(f"SELECT 1 FROM agent_sessions WHERE {scope}=:i AND owner_id=:o AND state='ACTIVE' LIMIT 1", i=resource_id, o=owner):
@@ -119,6 +146,10 @@ class LifecycleStore:
                     fk = 'deployment_id' if kind == 'deployments' else 'application_id'
                     if con.run(f'SELECT 1 FROM application_deployments WHERE {fk}=:i LIMIT 1', i=resource_id):
                         raise LifecycleError('还有应用与服务绑定，请先解绑')
+            if kind == 'deployments' and action == 'delete':
+                con.run("""UPDATE memory_instances SET deployment_id=NULL,updated_at=now()
+                            WHERE deployment_id=:i AND owner_id=:o""",
+                        i=resource_id, o=owner)
             if action == 'delete' and kind in ('skills', 'knowledge'):
                 key, versions, fk = ('skill_version_ids','skill_versions','skill_id') if kind == 'skills' else ('knowledge_version_ids','knowledge_versions','document_id')
                 if con.run(f"""SELECT 1 FROM (

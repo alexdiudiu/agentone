@@ -62,7 +62,18 @@ class IngestionStatusSqlTests(unittest.TestCase):
                                 chunk_count=1, truncated=True,
                                 omitted_chunks=2)
         columns = ledger.sql.split("(", 1)[1].split(")", 1)[0]
-        values = ledger.sql.split("VALUES(", 1)[1].split(")", 1)[0]
+        raw_values = ledger.sql.split("VALUES(", 1)[1]
+        depth, end = 1, 0
+        for end, ch in enumerate(raw_values, start=1):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+        values = raw_values[:end - 1]
+        self.assertIn("tenant_id", columns)
+        self.assertIn("current_setting('app.tenant_id')", values)
         self.assertEqual(len([c for c in columns.split(",") if c.strip()]),
                          len([v for v in values.split(",") if v.strip()]))
 

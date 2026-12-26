@@ -55,6 +55,16 @@ def gate_claim(product, job, payload, worker):
                     "tenant": decision["policy_version"]}
         decision_id = "decision-" + uuid.uuid4().hex[:20]
 
+        policy_meta = {key: decision.get(key) for key in (
+            "policy_set_id", "policy_set_version", "policy_set_name",
+            "binding_id", "binding_target_kind", "binding_target_id",
+            "binding_target_detail")}
+        policy_stamp = None
+        if decision.get("binding_id"):
+            policy_stamp = [decision.get("binding_id"),
+                            decision.get("policy_set_id"),
+                            decision.get("policy_set_version")]
+
         def record(approval=None):
             policies.record_decision(
                 tenant_id=tenant, owner_id=owner, job_id=job_id, subject=subject,
@@ -62,7 +72,8 @@ def gate_claim(product, job, payload, worker):
                 decision=decision["decision"], reason=decision["reason"],
                 policy_version=versions["tenant"], platform_policy_version=versions["platform"],
                 policy_scope=decision["policy_scope"], rule_id=decision["rule_id"],
-                decision_id=decision_id, approval_id=approval, layer="loop", connection=con)
+                decision_id=decision_id, approval_id=approval, layer="loop",
+                connection=con, **policy_meta)
 
         if decision["decision"] == "DENY":
             record()
@@ -82,7 +93,8 @@ def gate_claim(product, job, payload, worker):
                 state, body, stale = approvals[0]
                 if state in ("REJECTED", "EXPIRED", "CANCELLED") or stale:
                     return stop("Loop approval is no longer valid")
-                if state == "APPROVED" and body.get("versions") == versions:
+                if (state == "APPROVED" and body.get("versions") == versions
+                        and body.get("policy_stamp") == policy_stamp):
                     record(prior)
                     loop_budget.start(con, job_id, payload, capabilities)
                     ledger.start(job_id, worker, fence, connection=con)
@@ -90,7 +102,10 @@ def gate_claim(product, job, payload, worker):
 
         approval_id = str(uuid.uuid4())
         binding = {"turn_id": turn, "layer": "loop", "versions": versions,
-                   "decision_id": decision_id, "reason": decision["reason"]}
+                   "decision_id": decision_id, "reason": decision["reason"],
+                   **{key: value for key, value in policy_meta.items()
+                      if value is not None},
+                   **({"policy_stamp": policy_stamp} if policy_stamp else {})}
         con.run(
             """INSERT INTO tool_approvals(tenant_id,id,owner_id,parent_job_id,kind,
                        payload,payload_sha,expires_at)
@@ -119,12 +134,21 @@ def decide(product, con, approval_id, owner, action, actor, job_id):
             or turn[0][1] != "QUEUED" or turn[0][2] != approval_id):
         raise ProductError("Loop is no longer waiting for this approval")
     rows = con.run(
-        """SELECT state,expires_at<=clock_timestamp() FROM tool_approvals
+        """SELECT state,expires_at<=clock_timestamp(),payload FROM tool_approvals
             WHERE id=:i AND owner_id=:o FOR UPDATE""", i=approval_id, o=owner)
     if not rows or rows[0][0] != "PENDING":
         raise ProductError("approval already decided")
     if action == "expire" and not rows[0][1]:
         raise ProductError("approval is not expired")
+    if action == "approve":
+        payload = rows[0][2]
+        if isinstance(payload, str):
+            payload = json.loads(payload or "{}")
+        stamp = (payload or {}).get("policy_stamp")
+        if stamp and len(stamp) == 3:
+            current = PolicyStore(product.ledger).current_binding(owner, stamp[0])
+            if current != (stamp[1], stamp[2]):
+                raise ProductError("policy changed; approval is no longer valid")
     state = "EXPIRED" if rows[0][1] else ("APPROVED" if action == "approve" else "REJECTED")
     con.run("""UPDATE tool_approvals SET state=:s,decided_by=:a,decided_at=now()
                 WHERE id=:i""", s=state, a=actor, i=approval_id)

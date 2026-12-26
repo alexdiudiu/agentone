@@ -483,6 +483,16 @@ CREATE OR REPLACE VIEW active_project_files WITH (security_invoker=true) AS
   SELECT p.* FROM project_files p WHERE p.source_artifact_id IS NULL OR EXISTS (
     SELECT 1 FROM workspace_artifacts a WHERE a.id=p.source_artifact_id AND a.expires_at>now()
   );
+CREATE TABLE IF NOT EXISTS model_origins (
+  id TEXT PRIMARY KEY,
+  origin TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ACTIVE',
+  builtin BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS model_connections (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -761,6 +771,27 @@ class ProductStore:
                    AND EXISTS (SELECT 1 FROM session_stores st
                                 WHERE st.deployment_id=s.deployment_id)
             """)
+            # v73.9 backfill: release stale Memory bindings and close idle sessions
+            # left on OFFLINE/DELETED services.
+            if con.run("SELECT to_regclass('public.memory_instances')")[0][0]:
+                con.run("""
+                    UPDATE memory_instances m SET deployment_id=NULL,updated_at=now()
+                     WHERE m.deployment_id IS NOT NULL AND NOT EXISTS (
+                       SELECT 1 FROM agent_deployments d
+                        WHERE d.id=m.deployment_id AND d.state IN ('ACTIVE','DEBUG'))
+                """)
+            for stale in con.run("""
+                SELECT s.id FROM agent_sessions s
+                 WHERE s.state='ACTIVE' AND NOT EXISTS (
+                   SELECT 1 FROM agent_deployments d
+                    WHERE d.id=s.deployment_id AND d.owner_id=s.owner_id
+                      AND d.state IN ('ACTIVE','DEBUG'))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM agent_turns t
+                      WHERE t.session_id=s.id AND t.state IN ('QUEUED','RUNNING','RECOVERING'))
+            """):
+                con.run("""UPDATE agent_sessions SET state='CLOSED',closed_at=now()
+                            WHERE id=:s AND state='ACTIVE'""", s=stale[0])
 
     # ------------------------------------------------------------- drafts
     def get_draft(self, owner, agent_id):
@@ -1049,7 +1080,8 @@ class ProductStore:
                 'extraction': extraction}
 
     SERVICE_BINDING_KEYS = ('mcp_external', 'tool_version_ids', 'tools',
-                            'knowledge_version_ids', 'skill_version_ids')
+                            'knowledge_base_ids', 'knowledge_version_ids',
+                            'skill_version_ids')
 
     @staticmethod
     def _runtime_config(value):
@@ -1170,7 +1202,17 @@ class ProductStore:
             if 'mcp_external' in overrides:
                 stored['mcp_external'] = caps.normalize(
                     owner, {'mcp_external': overrides['mcp_external']})['mcp_external']
-            if 'knowledge_version_ids' in overrides:
+            if 'knowledge_base_ids' in overrides:
+                if 'knowledge_version_ids' in overrides:
+                    raise CapabilityError('请选择知识库，不要同时提交文档版本')
+                bases = caps.validate_knowledge_bases(
+                    owner, overrides['knowledge_base_ids'])
+                versions = caps.expand_knowledge_bases(owner, bases)
+                normalized = caps.normalize(
+                    owner, {'knowledge_version_ids': versions})
+                stored['knowledge_base_ids'] = bases
+                stored['knowledge_version_ids'] = normalized['knowledge_version_ids']
+            elif 'knowledge_version_ids' in overrides:
                 stored['knowledge_version_ids'] = caps.normalize(
                     owner, {'knowledge_version_ids':
                             overrides['knowledge_version_ids']})['knowledge_version_ids']
@@ -1188,10 +1230,12 @@ class ProductStore:
             raise ProductError(str(exc)) from None
         limits = {'sandbox_max': ('tool_version_ids', 'sandbox_max', 4),
                   'mcp_max': ('mcp_external', 'mcp_max', 3),
-                  'knowledge_max': ('knowledge_version_ids', 'knowledge_max', 10),
+                  'knowledge_max': ('knowledge_base_ids', 'knowledge_max', 10),
                   'skill_max': ('skill_version_ids', 'skill_max', 20)}
         if slots:
             for slot_key, (binding_key, limit_key, default) in limits.items():
+                if slot_key == 'knowledge_max' and 'knowledge_base_ids' not in stored:
+                    binding_key = 'knowledge_version_ids'
                 if binding_key in stored:
                     maximum = int(slots.get(limit_key, default))
                     if len(stored[binding_key] or []) > maximum:
@@ -3234,7 +3278,10 @@ class ProductStore:
     def create_tool_approval(self, owner, parent_job, kind, payload,
                              decision_id=None, policy_version=None,
                              reason=None, layer=None,
-                             authorization_context=None):
+                             authorization_context=None,
+                             policy_set_id=None, policy_set_version=None,
+                             policy_set_name=None, binding_target_kind=None,
+                             binding_target_id=None, binding_target_detail=None):
         """Idempotent per (turn, kind, payload) so a retried tool call reuses it.
 
         Bind approval to the call and policy context, but not the random audit
@@ -3245,6 +3292,14 @@ class ProductStore:
             body["_policy"] = {"decision_id": decision_id,
                                "version": policy_version,
                                "reason": reason, "layer": layer}
+        if policy_set_id:
+            body.setdefault("_policy", {}).update({
+                "policy_set_id": policy_set_id,
+                "policy_set_version": policy_set_version,
+                "policy_set_name": policy_set_name,
+                "binding_target_kind": binding_target_kind,
+                "binding_target_id": binding_target_id,
+                "binding_target_detail": binding_target_detail})
         if authorization_context is not None:
             body.setdefault("_policy", {})["context_sha"] = hashlib.sha256(
                 json.dumps(authorization_context, sort_keys=True,
@@ -3477,6 +3532,38 @@ class ProductStore:
         return [{'id': r[0], 'seq': r[1], 'input': r[2], 'state': r[3],
                  'job_id': r[4], 'created_at': r[5], 'error': r[6]}
                 for r in rows]
+
+    def active_runtime_instances(self, owner, deployment_id, limit=50):
+        """Running/queued/releasing ledger jobs for one Agent Runtime."""
+        with self.ledger._tx() as con:
+            rows = con.run(
+                """SELECT j.id,j.kind,j.state,j.runtime_kind,j.runtime_ref,
+                          COALESCE(j.runtime_state,''),COALESCE(j.release_state,''),
+                          j.created_at,j.updated_at,
+                          j.payload->>'turn_id',j.payload->>'session_id',
+                          s.title
+                     FROM ledger_jobs j
+                     LEFT JOIN agent_sessions s
+                       ON s.id=j.payload->>'session_id' AND s.owner_id=:o
+                    WHERE j.tenant=:o AND (
+                          j.state IN ('QUEUED','CLAIMED','RUNNING','RECOVERING')
+                       OR (COALESCE(j.runtime_ref,'') <> ''
+                           AND COALESCE(j.runtime_state,'none') NOT IN ('none','released'))
+                       OR j.release_state IN ('PENDING','FAILED'))
+                      AND (j.payload->>'deployment_id'=:d
+                           OR j.payload->>'session_id' IN (
+                              SELECT id FROM agent_sessions
+                               WHERE deployment_id=:d AND owner_id=:o))
+                    ORDER BY j.created_at DESC LIMIT :l""",
+                o=owner, d=deployment_id, l=max(1, min(int(limit), 200)))
+        def iso(v):
+            return v.isoformat() if hasattr(v, 'isoformat') else v
+        return [{
+            'id': r[0], 'kind': r[1], 'state': r[2], 'runtime_kind': r[3],
+            'runtime_ref': r[4], 'runtime_state': r[5], 'release_state': r[6],
+            'created_at': iso(r[7]), 'updated_at': iso(r[8]),
+            'turn_id': r[9], 'session_id': r[10], 'session_title': r[11],
+        } for r in rows]
 
     def list_turns(self, owner, session_id):
         with self.ledger._tx() as con:

@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import urllib.parse
+from . import config
 
 
 class ModelError(RuntimeError):
@@ -234,13 +235,15 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
     except (ValueError, UnicodeError, KeyError, TypeError, AttributeError):
         raise ModelError('model response invalid') from None
     result = parser(data, name)
-    _bounded(result, 80000)
+    _bounded(result, config.MODEL_RESULT_MAX_BYTES)
     return result
 
 
 def _read_stream(response, provider, name, on_text, timeout):
     """Accumulate a bounded provider SSE response into the existing shape."""
     deadline = time.monotonic() + timeout
+    max_bytes = config.MODEL_STREAM_MAX_BYTES
+    max_line = config.MODEL_STREAM_MAX_LINE_BYTES
     total = 0
     text = ""
     tools = {}
@@ -255,11 +258,11 @@ def _read_stream(response, provider, name, on_text, timeout):
         while True:
             if time.monotonic() >= deadline:
                 raise ModelError("model stream deadline exceeded")
-            line = response.readline(65537)
+            line = response.readline(max_line + 1)
             if not line:
                 return
             total += len(line)
-            if len(line) > 65536 or total > 400000:
+            if len(line) > max_line or total > max_bytes:
                 raise ModelError("model stream exceeds limit")
             value = line.decode("utf-8").rstrip("\r\n")
             if not value:

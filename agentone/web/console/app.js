@@ -9,6 +9,8 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const view = $('#view');
 let sessionPoll = null;
+let runtimeInstancePoll = null;
+let knowledgePoll = null;
 
 function toast(msg) {
   const root = $('#toast-root');
@@ -22,8 +24,8 @@ function modal(title, body, actions = '') {
   closeModal();
   modalReturnFocus = document.activeElement;
   const root = $('#modal-root');
-  root.innerHTML = `<div class="modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-header"><h2 id="modal-title">${esc(title)}</h2><button class="btn ghost" data-modal-close aria-label="关闭对话框">关闭</button></header><div id="modal-body">${body}</div><div class="modal-actions">${actions}<button class="btn" data-modal-close>取消</button></div></section></div>`;
-  $$('[data-modal-close]', root).forEach(b => b.onclick = closeModal);
+  root.innerHTML = `<div class="modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-header"><h2 id="modal-title">${esc(title)}</h2><button class="btn ghost" data-modal-dismiss type="button" aria-label="关闭对话框">关闭</button></header><div id="modal-body">${body}</div><div class="modal-actions">${actions}<button class="btn" data-modal-close>取消</button></div></section></div>`;
+  $$('[data-modal-close],[data-modal-dismiss]', root).forEach(b => b.onclick = closeModal);
   root.querySelector('.modal').onclick = e => { if (e.target.classList.contains('modal')) closeModal(); };
   root.onkeydown = e => {
     if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
@@ -87,7 +89,7 @@ function resourceCreateForm(field, title, buttonLabel, required = []) {
   const open = document.createElement('button'); open.className = 'btn primary'; open.type = 'button';
   open.textContent = buttonLabel;
   open.onclick = () => {
-    const intro = field === '#tool-name' ? '创建工具定义后可新增不可变版本。自定义工具目前仅登记定义，不会启动沙箱或获得执行权限。' : field === '#mc-name' ? '配置连接协议与模型地址。凭据加密保存，创建后可测试连通性并绑定到服务。' : '填写配置后创建。创建成功后可在列表管理和绑定资源。';
+    const intro = field === '#tool-name' ? '创建工具定义后可新增不可变版本。自定义工具目前仅登记定义，不会启动沙箱或获得执行权限。' : field === '#mc-name' ? '选择平台已批准的模型来源并填写模型信息。凭据加密保存，创建后可测试连通性并绑定到服务。' : '填写配置后创建。创建成功后可在列表管理和绑定资源。';
     modal(title, `<p class="form-intro">${intro}</p><div id="create-form-slot"></div>`);
     $('#create-form-slot').append(grid);
     const actionField = createButton?.closest('.field');
@@ -220,10 +222,14 @@ async function renewSession() {
 }
 
 function logout() {
+  const account = ACCOUNT_TOKEN;
   TOKEN = ''; ACCOUNT_TOKEN = ''; ME = null;
   sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(ACCOUNT_KEY);
   $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
+  $('#login-password').value = '';
   $('#login-token').value = '';
+  $('#login-error').textContent = '';
+  if (account) fetch('/api/auth/logout', {method: 'POST', headers: {Authorization: 'Bearer ' + account}}).catch(() => {});
 }
 async function boot() {
   if (!TOKEN) return;
@@ -240,7 +246,7 @@ async function boot() {
     const tenant = ME.tenant || {};
     const tenantName = tenant.name || ME.tenant_id || '当前租户';
     $('#who').textContent = ME.username;
-    $('#role').textContent = platformAdmin ? '平台管理员' : tenantAdmin ? '租户管理员' : '成员';
+    $('#role').textContent = platformAdmin ? '平台管理员' : tenantAdmin ? '租户管理员' : '构建者 / 成员';
     $('#user-avatar').textContent = (ME.username || 'A').slice(0, 1).toUpperCase();
     $('#tenant-name').textContent = tenantName;
     $('#tenant-state').textContent = '活动租户 · ' + (tenant.state || 'ACTIVE');
@@ -357,6 +363,10 @@ function route(showLoading = true, soft = false) {
 
 async function routeNow(showLoading = true, soft = false) {
   clearTimeout(sessionPoll);
+  clearTimeout(knowledgePoll);
+  knowledgePoll = null;
+  clearInterval(runtimeInstancePoll);
+  runtimeInstancePoll = null;
   if (!soft) closeModal();
   const {route: r, param} = activeRoute();
   setNav(r === 'sessions' ? 'session-stores' : r);
@@ -500,7 +510,20 @@ function statusBadge(s) {
   const cls = failed ? 'danger' : ok ? 'ok' : warn ? 'warn' : 'gray';
   return `<span class="badge ${cls}">${esc(s || '-')}</span>`;
 }
-function runtimeLabel(k) { return ({container:'Container', cube:'microVM', vm:'VM'}[k] || k || '-'); }
+function runtimeLabel(k) { return ({container:'Container', cube:'Cube microVM', vm:'VM'}[k] || k || '-'); }
+function protocolLabel(p) { return ({http:'HTTP', mcp:'MCP', a2a:'A2A', agui:'AG-UI'}[p] || String(p || '').toUpperCase()); }
+function approvalPolicy(a) {
+  const payload = a.payload || {};
+  const meta = payload._policy || {};
+  const layer = meta.layer ?? payload.layer ?? '-';
+  const setVersion = meta.policy_set_version ?? payload.policy_set_version;
+  const setName = meta.policy_set_name ?? payload.policy_set_name;
+  const version = setVersion != null
+    ? `策略集「${setName || (meta.policy_set_id ?? payload.policy_set_id)}」r${setVersion}`
+    : (meta.version ?? payload.versions?.tenant ?? payload.versions?.platform ?? '-');
+  const reason = meta.reason || payload.reason || payload.code || payload.url || '策略要求人工确认';
+  return {layer, version, reason};
+}
 function modeLabel(m) { return ({configured:'Managed 标准 Loop', byo:'BYO 单文件', byo_image:'BYO 镜像'}[m] || m || '-'); }
 function serviceModeLabel(m) { return ({service:'Agent as a Service', session:'Agent as a Session', worker:'Agent as a Worker'}[m] || m || '-'); }
 
@@ -517,11 +540,12 @@ function bindLifecycle(refresh) {
     const impact = action === 'delete' ? '删除后不能恢复。历史会话、版本和审计记录保留；仍有引用、活动会话或未释放资源时会拒绝删除。' : action === 'restore' ? (kind === 'applications' ? '恢复应用后需要重新签发凭据，已撤销的凭据不会恢复。' : '恢复后允许新的使用和调用。') : kind === 'applications' ? '立即撤销该应用的全部有效凭据，并阻止新调用。已提交的任务继续完成；恢复后需重新签发凭据。' : ['skills','knowledge'].includes(kind) ? '下线后不能新增绑定。已有智能体版本仍可使用固定的能力版本；能力内容和历史记录保留。' : '下线后阻止新的使用和调用。已提交的任务继续完成，历史记录保留。';
     let usage = '';
     if (['skills','knowledge'].includes(kind)) {
-      try { const report = await get(`/api/components/${kind}/${id}/impact`);
-        usage = `<h3>使用方 · ${report.reference_count}</h3>${report.references.length ? `<div class="impact-list">${report.references.map(r=>`<div><b>${esc(r.kind)}</b><span>${esc(r.name)}</span><code>${esc(r.id)}</code></div>`).join('')}</div>` : '<p class="muted">当前没有引用。</p>'}`;
+      try { const report = (await get(`/api/components/${kind}/${id}/impact`)) || {};
+        const references = Array.isArray(report.references) ? report.references : [];
+        usage = `<h3>使用方 · ${report.reference_count ?? references.length}</h3>${references.length ? `<div class="impact-list">${references.map(r=>`<div><b>${esc(r.kind)}</b><span>${esc(r.name)}</span><code>${esc(r.id)}</code></div>`).join('')}</div>` : '<p class="muted">当前没有引用。</p>'}`;
       } catch (e) { return toast(e.message); }
     }
-    modal(title, `<p>${impact}</p>${usage}<div id="lifecycle-error class="notice warn hidden" role="alert"></div>`, `<button class="btn ${action === 'restore' ? 'primary' : 'danger'}" id="confirm-lifecycle">确认${title}</button>`);
+    modal(title, `<p>${impact}</p>${usage}<div id="lifecycle-error" class="notice warn hidden" role="alert"></div>`, `<button class="btn ${action === 'restore' ? 'primary' : 'danger'}" id="confirm-lifecycle">确认${title}</button>`);
     $('#confirm-lifecycle').onclick = async () => {
       const confirmButton = $('#confirm-lifecycle'); confirmButton.disabled = true;
       try {
@@ -542,74 +566,95 @@ async function loadAgentMaps() {
 
 async function renderOverview() {
   setCrumb('概览');
-  const [agents, deployments, sessions, usage, ops] = await Promise.all([
+  const [agents, deployments, sessions, usage, ops, approvals] = await Promise.all([
     get('/api/agents'), get('/api/deployments'), get('/api/sessions'), get('/api/usage'),
-    get('/api/ops/overview').catch(() => ({}))
+    get('/api/ops/overview').catch(() => ({})),
+    get('/api/approvals?state=PENDING').catch(() => ({items: []})),
   ]);
-  const as = agents.items || [], ds = deployments.items || [], ss = sessions.items || [];
-  const active = ds.filter(d => d.state === 'ACTIVE');
+  const as = agents.items || [], ds = (deployments.items || []).filter(d => d.state !== 'DELETED'), ss = sessions.items || [];
+  const activeDs = ds.filter(d => d.state === 'ACTIVE');
   const activeSessions = ss.filter(s => s.state === 'ACTIVE');
-  view.innerHTML = pageHead('概览', '智能体从构建、发布到客户接入的运行视图。当前为单区域受控版本，已提供租户隔离与租户配额。', '<button class="btn primary" data-nav="agents">创建智能体</button>') +
-    `<div class="card" style="margin-bottom:16px"><div class="row between"><h2 style="margin:0">平台范围</h2><span class="badge gray">单区域 · ${esc((ME && ME.tenant && ME.tenant.name) || '当前租户')}</span></div><p class="small muted" style="margin:8px 0 0">多区域、计费、SLA/工单、服务目录等公共云能力在后续批次接入；未实现前不进入主导航，也不提供可点击假入口。租户隔离、成员与配额在本版提供。</p></div>
-    <div class="stats">
-      <div class="stat"><span>智能体</span><b>${as.length}</b><small>当前账号可见</small></div>
-      <div class="stat"><span>智能体服务</span><b>${active.length}</b><small>ACTIVE 服务</small></div>
+  const pending = approvals.items || [];
+  const opsFailed = ops.failed || [];
+  const totals = usage.totals || {};
+  const turnCount = Number(totals.turn || 0);
+  const modelCount = Number(totals.model_call || 0);
+  const jobs = ops.jobs || {};
+  const queueText = Object.entries(jobs).map(([k, v]) => `${k} ${v}`).join(' · ') || '空闲';
+  const pendingRows = pending.slice(0, 5).map(a => {
+    const policy = approvalPolicy(a);
+    return `<div class="listrow"><div><b>${esc(a.kind || 'approval')} · 待审批</b><span>${esc(String(policy.reason).slice(0, 90))}</span></div><span class="badge warn">${esc(policy.layer)}</span></div>`;
+  }).join('');
+  const failedRows = opsFailed.slice(0, 5).map(j => `<div class="listrow"><div><b>${esc(j.kind)}</b><span>${esc((j.error || '失败原因未记录').slice(0, 90))}</span></div><span class="tiny muted">${new Date(j.updated_at).toLocaleString()}</span></div>`).join('');
+  view.innerHTML = pageHead('概览', '面向企业的智能体构建与运行平台。当前为单区域受控版本：资源入口、运行异常与待办均来自真实 API，未接入的计费、工单与多地域不提供假入口。',
+      '<button class="btn" id="overview-refresh">刷新数据</button><button class="btn primary" data-nav="services" data-id="new">创建 Runtime</button>') +
+    `<div class="stats">
+      <div class="stat"><span>智能体运行时</span><b>${activeDs.length}</b><small>ACTIVE · 共 ${ds.length} 个 Runtime</small></div>
       <div class="stat"><span>活动会话</span><b>${activeSessions.length}</b><small>共 ${ss.length} 个会话</small></div>
-      <div class="stat"><span>轮次用量</span><b>${(usage.totals || {}).turn || 0}</b><small>平台真实计数</small></div>
+      <div class="stat"><span>轮次用量</span><b>${turnCount}</b><small>模型调用 ${modelCount} 次</small></div>
+      <div class="stat"><span>待处理审批</span><b>${pending.length}</b><small>${opsFailed.length ? '近期失败任务 ' + opsFailed.length : '近期无失败任务'}</small></div>
     </div>
-    <div class="card" style="margin-bottom:18px"><div class="row between"><h2 style="margin:0">运行观测</h2><span class="link small" data-nav="usage">配额与通知</span></div>
-      <div class="stats" style="margin:14px 0 12px">
-        <div class="stat"><span>活动轮次</span><b>${ops.active_turns ?? 0}</b><small>QUEUED / RUNNING / RECOVERING</small></div>
-        <div class="stat"><span>队列</span><b>${Object.entries(ops.jobs || {}).map(([k,v])=>`${k}:${v}`).join(' · ') || '空闲'}</b><small>账本任务状态</small></div>
-        <div class="stat"><span>释放待处理</span><b>${ops.release_pending ?? 0}</b><small>运行资源回收</small></div>
-        <div class="stat"><span>运行实例条目</span><b>${ops.runtime_entries ?? 0}</b><small>含预热池</small></div>
+    <div class="overview-grid">
+      <div class="card"><div class="overview-card-title"><span>运行观测</span><button class="btn text" data-nav="usage">查看用量与审计</button></div>
+        <div class="stats" style="margin:0 0 12px">
+          <div class="stat"><span>活动轮次</span><b>${ops.active_turns ?? 0}</b><small>QUEUED / RUNNING / RECOVERING</small></div>
+          <div class="stat"><span>队列</span><b style="font-size:15px;line-height:1.4">${esc(queueText)}</b><small>账本任务状态</small></div>
+          <div class="stat"><span>释放待处理</span><b>${ops.release_pending ?? 0}</b><small>运行资源回收</small></div>
+          <div class="stat"><span>运行实例条目</span><b>${ops.runtime_entries ?? 0}</b><small>含预热池</small></div>
+        </div>
+        <h3>近期失败任务</h3>
+        ${failedRows ? `<div class="list">${failedRows}</div>` : '<div class="small muted">最近没有失败任务。</div>'}
       </div>
-      ${(ops.failed || []).length ? `<table class="table"><thead><tr><th>失败任务</th><th>尝试</th><th>错误</th><th>时间</th></tr></thead><tbody>${ops.failed.slice(0,5).map(j => `<tr><td>${esc(j.kind)}<div class="tiny muted mono">${esc(String(j.id).slice(0,8))}</div></td><td>${j.attempts}</td><td class="small muted">${esc((j.error||'').slice(0,80))}</td><td>${new Date(j.updated_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">最近没有失败任务。</div>'}
+      <div class="card"><div class="overview-card-title"><span>资源分布</span><button class="btn text" data-nav="services">查看运行时</button></div>
+        ${[['智能体运行时', activeDs.length, ds.length || 1], ['Agent Harness', as.length, Math.max(as.length, 1)], ['活动会话', activeSessions.length, Math.max(ss.length, 1)], ['待处理审批', pending.length, Math.max(pending.length, 1)]].map(([label, val, total]) =>
+          `<div class="resource-bar"><div><div class="meta"><b>${label}</b><span>${val} / ${total}</span></div><div class="metricline"><i style="width:${Math.max(4, Math.round(Number(val) / Number(total || 1) * 100))}%"></i></div></div><strong>${val}</strong></div>`).join('')}
+      </div>
     </div>
-    <div class="grid g2">
-      <div class="card"><div class="row between"><h2>最近服务</h2><span class="link small" data-nav="services">查看全部</span></div>
-        ${active.length ? `<table class="table"><thead><tr><th>服务</th><th>当前修订</th><th>状态</th><th>操作</th></tr></thead><tbody>${active.slice(0,6).map(d => `<tr><td><b>${esc(d.name)}</b><div class="tiny muted">${esc((agents.byId || {})[d.agent_id]?.name || '智能体')}</div></td><td>r${d.generation}</td><td>${statusBadge(d.state)}</td><td><span class="link" data-nav="services" data-id="${d.id}">查看</span></td></tr>`).join('')}</tbody></table>` : empty('还没有服务。先发布智能体版本，再创建智能体服务。')}
+    <div class="overview-grid">
+      <div class="card"><div class="overview-card-title"><span>最近 Runtime</span><button class="btn text" data-nav="services">查看全部</button></div>
+        ${ds.length ? `<table class="table no-tools"><thead><tr><th>Runtime</th><th>状态</th><th>当前修订</th><th>创建</th><th></th></tr></thead><tbody>${ds.slice(-6).reverse().map(d => `<tr><td><div class="name-cell"><b>${esc(d.name)}</b><span class="id">${esc(d.id)}</span></div></td><td>${statusBadge(d.state)}</td><td>r${d.generation}</td><td>${new Date(d.created_at).toLocaleString()}</td><td><button class="btn text" data-nav="services" data-id="${esc(d.id)}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有 Runtime。先创建智能体并发布版本，再创建 Runtime。')}
       </div>
-      <div class="card"><h2>快速开始</h2><div class="list">
-        <div class="listrow"><div><b>创建智能体</b><span>Managed 标准 Loop、BYO 单文件或 BYO 镜像</span></div><span class="link" data-nav="agents">开始</span></div>
-        <div class="listrow"><div><b>创建服务</b><span>从不可变版本获得稳定调用入口</span></div><span class="link" data-nav="services">查看</span></div>
-        <div class="listrow"><div><b>接入客户应用</b><span>服务端凭据 + 最终用户断言</span></div><span class="link" data-nav="apps">开始</span></div>
-      </div></div>
+      <div class="card"><div class="overview-card-title"><span>快速开始</span></div>
+        <div class="quick-list">
+          <button class="quick-item" data-nav="services" data-id="new"><span class="quick-icon">＋</span><div><strong>创建 Runtime</strong><small>从已发布 Harness 版本或容器镜像配置运行服务</small></div><em>›</em></button>
+          <button class="quick-item" data-nav="agents"><span class="quick-icon">H</span><div><strong>构建 Agent Harness</strong><small>创建智能体、编辑指令与能力并发布不可变版本</small></div><em>›</em></button>
+          <button class="quick-item" data-nav="apps"><span class="quick-icon">A</span><div><strong>接入外部应用</strong><small>绑定服务、签发凭据并提供 HTTP / MCP / A2A 入口</small></div><em>›</em></button>
+          <button class="quick-item" data-nav="usage"><span class="quick-icon">↗</span><div><strong>查看用量与审计</strong><small>核对租户、服务、模型与运行观测</small></div><em>›</em></button>
+        </div>
+      </div>
+    </div>
+    <div class="card"><div class="overview-card-title"><span>待办与审批</span><button class="btn text" data-nav="session-stores">前往会话管理</button></div>
+      ${pendingRows || '<div class="small muted">当前没有待处理审批。</div>'}
     </div>`;
+  $('#overview-refresh').onclick = () => route();
   bindNav();
 }
 
 async function renderAgents() {
-  setCrumb('智能体');
+  setCrumb('Agent Harness');
   const {agents} = await loadAgentMaps();
-  const templates = ((await get('/api/agent-templates').catch(() => ({items: []}))).items) || [];
-  view.innerHTML = pageHead('智能体', '智能体资产拥有多个版本；版本由智能体服务选择并提供稳定调用入口。', '<button class="btn primary" id="new-agent">创建智能体</button>') +
-    `<div class="card" style="margin-bottom:16px"><h2>从模板创建</h2><div class="row">${templates.map(t => `<button class="btn" data-template="${esc(t.id)}" title="${esc(t.description || '')}">${esc(t.name)}</button>`).join('') || '<span class="small muted">暂无模板</span>'}</div><div class="small muted" style="margin-top:8px">模板会创建智能体并写入初始草稿（指令与能力绑定）。</div></div>
-    <div class="card hidden" id="new-agent-box" style="margin-bottom:16px"><h2>新建智能体</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="new-name" placeholder="例如：销售分析助手"></div><div class="field"><label>运行实例类型</label><select class="select" id="new-kind"><option value="container">Container</option><option value="cube">microVM</option><option value="vm">VM</option></select></div></div><button class="btn primary" id="create-agent">创建并编辑</button></div>
+  view.innerHTML = pageHead('Agent Harness（智能体与版本）', 'Agent Harness 是智能体的构建与装配资产：保存指令、模型与能力并发布不可变版本；Runtime（智能体服务）固定引用已发布版本，提供稳定 Endpoint、会话与运行治理。', '<button class="btn primary" id="new-agent">创建智能体</button>') +
+    `<div class="card hidden" id="new-agent-box" style="margin-bottom:16px"><h2>新建智能体</h2><div class="formgrid"><div class="field"><label for="new-name">名称</label><input class="input" id="new-name" placeholder="例如：销售分析助手"></div><div class="field"><label for="new-kind">运行实例类型</label><select class="select" id="new-kind"><option value="container">Container</option><option value="cube">microVM</option><option value="vm">VM</option></select></div></div><div class="form-actions"><button class="btn primary" id="create-agent">创建并编辑</button><button class="btn" id="cancel-new-agent" type="button">取消</button></div></div>
     <div class="card">${agents.length ? `<table class="table"><thead><tr><th>名称</th><th>运行实例</th><th>状态</th><th>操作</th></tr></thead><tbody>${agents.map(a => `<tr><td><b>${esc(a.name)}</b></td><td>${runtimeLabel(a.runtime_kind)}</td><td>${statusBadge(a.state || 'ACTIVE')}</td><td><div class="actions"><button class="btn small" data-edit="${a.id}">编辑</button>${lifecycleActions('agents', a)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有智能体。从“创建智能体”开始。')}</div>`;
   $('#new-agent').onclick = () => $('#new-agent-box').classList.toggle('hidden');
+  $('#cancel-new-agent').onclick = () => { $('#new-agent-box').classList.add('hidden'); $('#new-name').value = ''; };
   $('#create-agent').onclick = async () => {
     const name = $('#new-name').value.trim();
     if (!name) return toast('请输入名称');
+    const button = $('#create-agent');
+    button.disabled = true;
     try {
       const d = await post('/api/agents', {name, runtime_kind: $('#new-kind').value, spec: {}});
       nav('agents', d.id);
-    } catch (e) { toast(e.message); }
+    } catch (e) { toast(e.message); } finally { button.disabled = false; }
   };
-  $$('[data-template]').forEach(b => b.onclick = async () => {
-    try {
-      const created = await post('/api/agents/from-template', {template_id: b.dataset.template});
-      toast('已从模板创建');
-      nav('agents', created.id);
-    } catch (e) { toast(e.message); }
-  });
   $$('[data-edit]').forEach(b => b.onclick = () => nav('agents', b.dataset.edit));
   bindLifecycle(() => renderAgents());
   bindNav();
 }
 
 async function capabilityOptions() {
-  const out = {skills: [], knowledge: [], mcp: {tools: []}};
+  const out = {skills: [], knowledge: [], knowledge_bases: [], knowledge_base_by_version: {}, mcp: {tools: []}};
   try {
     const skills = (await get('/api/skills')).items || [];
     for (const s of skills.filter(s => s.state === 'ACTIVE')) {
@@ -618,18 +663,32 @@ async function capabilityOptions() {
     }
   } catch (e) {}
   try {
+    const bases = (await get('/api/knowledge/bases')).items || [];
+    const activeBases = bases.filter(b => b.state === 'ACTIVE');
+    out.knowledge_bases = activeBases.map(b => ({
+      id: b.id,
+      name: b.name,
+      label: `${b.name} · ${b.documents} 篇文档` +
+        (b.ready_documents != null ? ` · ${b.ready_documents} 篇就绪` : '') +
+        (b.chunk_count != null ? ` · ${b.chunk_count} 块` : ''),
+      state: b.state, documents: b.documents,
+      ready_documents: b.ready_documents, chunk_count: b.chunk_count,
+    }));
+    const activeBaseIds = new Set(activeBases.map(b => b.id));
     const kn = (await get('/api/knowledge')).items || [];
     for (const k of kn.filter(k => k.state === 'ACTIVE')) {
       const vs = (await get(`/api/knowledge/${k.id}/versions`)).items || [];
-      for (const v of vs.filter(v => v.state === 'ACTIVE')) out.knowledge.push({id: v.id, label: `${k.base_name ? k.base_name + ' / ' : ''}${k.title} · v${v.seq || '?'}`, state: v.state});
+      for (const v of vs.filter(v => v.state === 'ACTIVE')) {
+        out.knowledge.push({id: v.id, label: `${k.base_name ? k.base_name + ' / ' : ''}${k.title} · v${v.seq || '?'}`, state: v.state});
+        if (k.base_id && activeBaseIds.has(k.base_id)) out.knowledge_base_by_version[v.id] = k.base_id;
+      }
     }
   } catch (e) {}
-  try { out.mcp = await get('/api/mcp/service'); } catch (e) {}
   return out;
 }
 
 async function renderAgent(id) {
-  setCrumb('智能体');
+  setCrumb('Agent Harness');
   const [agent, draftResp, versionsResp, publicationsResp, deploymentsResp, options, imagesResp, mcpCatalogResp, sandboxResp] = await Promise.all([
     get('/api/agents/' + id), get('/api/agents/' + id + '/draft'),
     get('/api/agents/' + id + '/versions'), get('/api/agents/' + id + '/publications'),
@@ -811,7 +870,7 @@ async function renderAgent(id) {
             <div class="formgrid">
               <div class="field"><label for="slot-sandbox-max">沙箱工具上限</label><input class="input" id="slot-sandbox-max" type="number" min="0" max="20" value="${esc(slots.sandbox_max ?? (supports.sandbox ? 4 : 0))}"></div>
               <div class="field"><label for="slot-mcp-max">MCP 服务上限</label><input class="input" id="slot-mcp-max" type="number" min="0" max="10" value="${esc(slots.mcp_max ?? (supports.mcp ? 3 : 0))}"></div>
-              <div class="field"><label for="slot-knowledge-max">知识库版本上限</label><input class="input" id="slot-knowledge-max" type="number" min="0" max="50" value="${esc(slots.knowledge_max ?? (supports.knowledge ? 10 : 0))}"></div>
+              <div class="field"><label for="slot-knowledge-max">知识库上限</label><input class="input" id="slot-knowledge-max" type="number" min="0" max="50" value="${esc(slots.knowledge_max ?? (supports.knowledge ? 10 : 0))}"></div>
               <div class="field"><label for="slot-skill-max">技能版本上限</label><input class="input" id="slot-skill-max" type="number" min="0" max="100" value="${esc(slots.skill_max ?? (supports.skills ? 20 : 0))}"></div>
             </div>
           </div>
@@ -1142,50 +1201,59 @@ async function renderProject(id) {
 }
 
 async function renderCreateService() {
-  setCrumb('智能体服务');
+  setCrumb('创建 Runtime');
   const [opts, maps] = await Promise.all([loadRuntimeBindOptions(), loadAgentMaps()]);
   const agents = (maps.agents || []).filter(a => (a.state || 'ACTIVE') === 'ACTIVE');
   const modelOptions = opts.models.filter(m => m.state === 'ACTIVE' && m.model_kind !== 'embedding');
   const images = opts.images || [];
-  view.innerHTML = pageHead('创建服务', '服务是部署单元：选择逻辑来源、运行载体、接入方式，再绑定模型、记忆与具体资源。',
-    '<button class="btn" id="svc-cancel">返回服务列表</button>') +
-    `<div class="card"><form id="service-create-form">
-      <div class="formgrid">
-        <div class="field"><label for="svc-source">逻辑来源</label><select class="select" id="svc-source"><option value="harness">已发布智能体（Harness）</option><option value="custom">自定义运行时镜像</option></select></div>
-        <div class="field"><label for="svc-name">服务名称</label><input class="input" id="svc-name" placeholder="例如：生产服务"></div>
-        <div class="field"><label for="svc-mode">服务模式</label><select class="select" id="svc-mode"><option value="service">Agent as a Service</option><option value="session">Agent as a Session</option><option value="worker">Agent as a Worker</option></select><div class="hint">模式创建后固定；切换需新建服务。</div></div>
-      </div>
-      <div id="svc-agent-fields"><div class="formgrid">
-        <div class="field"><label for="svc-agent">智能体</label><select class="select" id="svc-agent"><option value="">请选择智能体</option>${agents.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select></div>
-        <div class="field"><label for="svc-publication">已发布版本</label><select class="select" id="svc-publication" disabled><option value="">先选择智能体</option></select></div>
-      </div></div>
-      <div id="svc-custom-fields" class="hidden"><div class="formgrid">
-        <div class="field"><label for="svc-image">运行镜像</label><select class="select" id="svc-image"><option value="">请选择镜像版本</option>${images.map(v => `<option value="${esc(v.id)}">${esc(v.repository_name || v.namespace || '镜像')} · ${esc((v.digest || '').slice(0, 12))}</option>`).join('')}</select><div class="hint">只显示扫描通过、已批准且运行时可用的镜像。${opts.imageDeployEnabled ? '' : '目录镜像拉取通道尚未启用，当前仅 allowlist 镜像可用。'}</div></div>
-      </div></div>
-      <h3 style="margin-top:16px">运行载体</h3>
-      <div class="formgrid">
-        <div class="field"><label for="svc-runtime-kind">运行实例类型</label><select class="select" id="svc-runtime-kind"><option value="container">Container</option><option value="cube">microVM</option><option value="vm">VM</option></select></div>
-        <div class="field"><label>接入方式</label><div class="row"><label class="chip"><input type="checkbox" id="svc-proto-http" checked> HTTP</label><label class="chip"><input type="checkbox" id="svc-proto-mcp"> MCP</label><label class="chip"><input type="checkbox" id="svc-proto-a2a"> A2A</label><label class="chip"><input type="checkbox" id="svc-proto-agui"> AG-UI</label></div></div>
-        <div class="field"><label for="svc-network">网络</label><select class="select" id="svc-network"><option value="public">公网 / 平台入口</option><option value="vpc">VPC 内网</option><option value="both">公网 + VPC</option></select></div>
-        <div class="field hidden" id="svc-vpc-field"><label for="svc-vpc">VPC</label><select class="select" id="svc-vpc"><option value="">请选择 VPC</option>${(opts.vpcs || []).map(v => `<option value="${esc(v.id)}">${esc(v.name || v.id)} · ${esc(v.cidr || '')}</option>`).join('')}</select></div>
-        <div class="field"><label for="svc-idle">空闲超时（秒）</label><input class="input" id="svc-idle" type="number" min="60" max="604800" placeholder="平台默认"></div>
-        <div class="field"><label for="svc-max">最长运行（秒）</label><input class="input" id="svc-max" type="number" min="60" max="604800" placeholder="平台默认"></div>
-        <div class="field"><label for="svc-cpu">CPU</label><input class="input" id="svc-cpu" placeholder="例如 1"></div>
-        <div class="field"><label for="svc-mem">内存</label><input class="input" id="svc-mem" placeholder="例如 2Gi"></div>
-        <div class="field"><label>会话亲和</label><label class="checkline"><input type="checkbox" id="svc-affinity"> Session 模式下轮次复用预热池/工作区（best-effort）</label></div>
-      </div>
-      <div class="small muted" style="margin-top:6px">HTTP/MCP/A2A/AG-UI 为平台入口协议；生命周期与 CPU/内存对 Container 运行生效。</div>
-      <h3 style="margin-top:16px">资源绑定</h3>
-      <div class="formgrid">
-        ${serviceModelField(modelOptions, null, true)}
-        ${backupModelField(modelOptions)}
-        ${memoryInstanceField(opts.instances)}
-      </div>
-      <div id="svc-bindings">${capabilityOverrideFields(opts, {})}</div>
-      ${modelOptions.length ? '' : '<div class="notice warn">模型网关没有 ACTIVE 连接，无法创建服务；请先到“模型网关”创建并测试连接。</div>'}
-      <div class="row" style="margin-top:12px"><button type="button" class="btn primary" id="svc-create" ${modelOptions.length ? '' : 'disabled'}>创建服务</button><span class="small muted">接入方式与运行载体在服务创建时固定；变更生成新修订。</span></div>
-    </form></div>`;
-  $('#svc-cancel').onclick = () => nav('services');
+  view.innerHTML = `<div class="create-page">
+    <div class="create-head"><button class="back" id="svc-cancel" title="返回 Runtime 列表" aria-label="返回 Runtime 列表">‹</button><h1>创建智能体运行时（Runtime）</h1></div>
+    <div class="create-form"><form id="service-create-form">
+      <section class="create-section"><h2 class="create-section-title">基础信息</h2>
+        <div class="formgrid">
+          <div class="field"><label for="svc-name">Runtime 名称</label><input class="input" id="svc-name" placeholder="例如：生产订单助手 Runtime"><div class="hint">名称创建后用于列表、会话与客户应用绑定；保持与实际后端服务的对应关系。</div></div>
+          <div class="field"><label for="svc-mode">服务模式</label><select class="select" id="svc-mode"><option value="service">Agent as a Service</option><option value="session">Agent as a Session</option><option value="worker">Agent as a Worker</option></select><div class="hint">模式创建后固定；切换需新建 Runtime。</div></div>
+          <div class="field"><label for="svc-source">逻辑来源</label><select class="select" id="svc-source"><option value="harness">已发布 Agent Harness 版本</option><option value="custom">自定义运行时镜像</option></select><div class="hint">Harness 版本固定不可变；自定义镜像仅显示已批准且可部署的镜像。</div></div>
+        </div>
+      </section>
+      <section class="create-section"><h2 class="create-section-title">来源与发布版本</h2>
+        <div id="svc-agent-fields"><div class="formgrid">
+          <div class="field"><label for="svc-agent">智能体（Agent Harness）</label><select class="select" id="svc-agent"><option value="">请选择智能体</option>${agents.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select></div>
+          <div class="field"><label for="svc-publication">已发布版本</label><select class="select" id="svc-publication" disabled><option value="">先选择智能体</option></select><div class="hint">Runtime 创建的服务修订固定引用该不可变版本；已有会话继续保持原修订。</div></div>
+        </div></div>
+        <div id="svc-custom-fields" class="hidden"><div class="formgrid">
+          <div class="field"><label for="svc-image">运行镜像</label><select class="select" id="svc-image"><option value="">请选择镜像版本</option>${images.map(v => `<option value="${esc(v.id)}">${esc(v.repository_name || v.namespace || '镜像')} · ${esc((v.digest || '').slice(0, 12))}</option>`).join('')}</select><div class="hint">只显示扫描通过、已批准且运行时可用的镜像。${opts.imageDeployEnabled ? '' : '目录镜像拉取通道尚未启用，当前仅 allowlist 镜像可用。'}</div></div>
+        </div></div>
+      </section>
+      <section class="create-section"><h2 class="create-section-title">运行载体与接入</h2>
+        <div class="formgrid">
+          <div class="field"><label for="svc-runtime-kind">实际运行载体</label><select class="select" id="svc-runtime-kind"><option value="container">Container</option><option value="cube">Cube microVM</option><option value="vm">VM</option></select><div class="hint">运行载体在服务修订中固定；不同载体的网络与资源能力以当前平台支持为准。</div></div>
+          <div class="field"><label>支持的接入协议</label><div class="row"><label class="chip"><input type="checkbox" id="svc-proto-http" checked> HTTP</label><label class="chip"><input type="checkbox" id="svc-proto-mcp"> MCP</label><label class="chip"><input type="checkbox" id="svc-proto-a2a"> A2A</label><label class="chip"><input type="checkbox" id="svc-proto-agui"> AG-UI</label></div><div class="hint">HTTP 提供会话/轮次入口；MCP 与 A2A 走对应 Endpoint 路径；至少保留 HTTP 以便在线测试。</div></div>
+          <div class="field"><label for="svc-network">网络访问</label><select class="select" id="svc-network"><option value="public">公网 / 平台入口</option><option value="vpc">VPC 内网</option><option value="both">公网 + VPC</option></select></div>
+          <div class="field hidden" id="svc-vpc-field"><label for="svc-vpc">VPC</label><select class="select" id="svc-vpc"><option value="">请选择 VPC</option>${(opts.vpcs || []).map(v => `<option value="${esc(v.id)}">${esc(v.name || v.id)} · ${esc(v.cidr || '')}</option>`).join('')}</select></div>
+          <div class="field"><label for="svc-idle">空闲超时（秒）</label><input class="input" id="svc-idle" type="number" min="60" max="604800" placeholder="平台默认"></div>
+          <div class="field"><label for="svc-max">最长运行（秒）</label><input class="input" id="svc-max" type="number" min="60" max="604800" placeholder="平台默认"></div>
+          <div class="field"><label for="svc-cpu">CPU</label><input class="input" id="svc-cpu" placeholder="例如 1"></div>
+          <div class="field"><label for="svc-mem">内存</label><input class="input" id="svc-mem" placeholder="例如 2Gi"></div>
+          <div class="field"><label>会话亲和</label><label class="checkline"><input type="checkbox" id="svc-affinity"> Session 模式下轮次复用预热池/工作区（best-effort）</label></div>
+        </div>
+        <div class="create-note">HTTP / MCP / A2A / AG-UI 为平台入口协议；生命周期与 CPU/内存对 Container 运行生效，Cube microVM 与 VM 的限制以实际平台能力为准。</div>
+      </section>
+      <section class="create-section"><h2 class="create-section-title">模型与资源绑定</h2>
+        <div class="formgrid">
+          ${serviceModelField(modelOptions, null, true)}
+          ${backupModelField(modelOptions)}
+          ${memoryInstanceField(opts.instances)}
+        </div>
+        <div id="svc-bindings">${capabilityOverrideFields(opts, {})}</div>
+        ${modelOptions.length ? '' : '<div class="notice warn" role="alert">模型网关没有 ACTIVE 连接，无法创建 Runtime；请先到“模型网关”创建并测试连接。</div>'}
+      </section>
+    </form></div>
+    <div class="create-footer"><button type="button" class="btn" id="svc-cancel-footer">取消</button><button type="button" class="btn primary" id="svc-create" ${modelOptions.length ? '' : 'disabled'}>创建 Runtime</button></div>
+  </div>`;
+  const backToList = () => nav('services');
+  $('#svc-cancel').onclick = backToList;
+  $('#svc-cancel-footer').onclick = backToList;
   $('#service-create-form').onsubmit = event => event.preventDefault();
   bindOverrideToggle();
   bindServiceBindingSlots(opts, {});
@@ -1209,8 +1277,7 @@ async function renderCreateService() {
       ? items.map(p => `<option value="${esc(p.id)}">v${p.version_seq || '?'} · 已发布</option>`).join('')
       : '<option value="">该智能体还没有 ONLINE 发布版本</option>';
     select.onchange = () => {
-      renderServiceBindings($('#svc-bindings'), opts,
-        publicationCaps[select.value] || {});
+      renderServiceBindings($('#svc-bindings'), opts, publicationCaps[select.value] || {});
     };
     select.onchange();
   };
@@ -1241,7 +1308,10 @@ async function renderCreateService() {
     const source = $('#svc-source').value;
     const name = $('#svc-name').value.trim();
     const model = $('#service-model').value;
-    if (!name) return toast('请输入服务名称');
+    if (!name) return toast('请输入 Runtime 名称');
+    if (!source) return toast('请选择逻辑来源');
+    if (source === 'harness' && (!$('#svc-agent').value || !$('#svc-publication').value)) return toast('请选择智能体与 ONLINE 发布版本');
+    if (source === 'custom' && !$('#svc-image').value) return toast('请选择运行镜像');
     if (!model) return toast('请选择模型网关连接');
     if ($('#service-backup-model').value === model) return toast('备用模型不能与主模型相同');
     if (['vpc','both'].includes($('#svc-network').value) && !$('#svc-vpc').value) return toast('请选择 VPC');
@@ -1268,34 +1338,110 @@ async function renderCreateService() {
                   capability_bindings: capabilityBindingsFromForm(opts),
                   runtime_config};
     if (source === 'harness') {
-      const publication = $('#svc-publication').value;
-      if (!publication) return toast('请选择 ONLINE 发布版本');
       body.agent_id = $('#svc-agent').value;
-      body.publication_id = publication;
+      body.publication_id = $('#svc-publication').value;
     } else {
       const image = images.find(v => v.id === $('#svc-image').value);
       if (!image) return toast('请选择运行镜像');
       runtime_config.image_ref = registryHost() + '/' + image.namespace;
       runtime_config.image_digest = image.digest;
     }
-    const button = $('#svc-create'); button.disabled = true;
+    const button = $('#svc-create'); button.disabled = true; button.textContent = '创建中…';
     try {
       const created = await post('/api/services', body);
-      toast('服务已创建');
+      toast('Runtime 已创建');
       nav('services', created.id);
-    } catch (e) { toast(e.message); }
-    finally { button.disabled = false; }
+    } catch (e) { toast(e.message); button.disabled = false; button.textContent = '创建 Runtime'; }
   };
 }
 
 async function renderServices() {
-  setCrumb('智能体服务');
+  setCrumb('智能体运行时');
   const [{agents, byId}, deployments, sessions] = await Promise.all([loadAgentMaps(), get('/api/deployments'), get('/api/sessions')]);
   const ds = (deployments.items || []).filter(d => d.state !== 'DELETED');
-  view.innerHTML = pageHead('智能体服务', '服务通过修订引用智能体版本，并绑定模型、记忆与具体工具资源。', '<button class="btn primary" id="create-service">创建服务</button>') +
-    `<div class="card">${ds.length ? `<table class="table"><thead><tr><th>服务</th><th>智能体</th><th>模式</th><th>当前修订</th><th>状态</th><th>操作</th></tr></thead><tbody>${ds.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(byId[d.agent_id]?.name || '-')}</td><td>${esc(serviceModeLabel(d.service_mode))}</td><td>r${d.generation}</td><td>${statusBadge(d.state)}</td><td><div class="actions"><button class="btn small" data-service="${d.id}">详情</button>${lifecycleActions('deployments', d)}</div></td></tr>`).join('')}</tbody></table>` : empty('还没有服务。点击“创建服务”，可从已发布智能体创建，也可以独立创建。')}</div>`;
-  $$('[data-service]').forEach(b => b.onclick = () => nav('services', b.dataset.service));
+  const revsByDeployment = {};
+  await Promise.all(ds.map(async d => {
+    const revs = await get('/api/deployments/' + d.id + '/revisions').catch(() => ({items: []}));
+    revsByDeployment[d.id] = (revs.items || [])[0] || null;
+  }));
+  const rows = ds.map(d => {
+    const agent = byId[d.agent_id] || {};
+    const rev = revsByDeployment[d.id] || {};
+    const cfg = rev.runtime_config || {};
+    const carrier = cfg.runtime_kind || agent.runtime_kind || 'container';
+    const protocols = (cfg.protocols || [cfg.protocol || 'http']).map(protocolLabel);
+    const source = rev.source_type === 'custom' ? '自定义镜像' : `Harness · v${rev.version_seq ?? '?'}`;
+    return {d, agent, rev, carrier, protocols, source};
+  });
+  view.innerHTML = pageHead('智能体运行时（Runtime）', 'Runtime 对应产品侧智能体服务（Deployment）与不可变服务修订，为智能体提供隔离运行、稳定 Endpoint 和观测能力；实际运行载体明确为 Container、Cube microVM 或 VM。',
+      '<button class="btn" id="runtime-refresh">刷新</button><button class="btn primary" id="create-service">创建 Runtime</button>') +
+    `<div class="guide">
+      <div class="guide-card"><b><span class="guide-num">01</span>构建并发布 Agent Harness</b><p>在 Agent Harness 中配置指令、模型与能力，保存不可变版本并发布；Runtime 固定引用一个已发布版本。</p></div>
+      <div class="guide-card"><b><span class="guide-num">02</span>配置并发布 Runtime</b><p>选择运行载体、接入协议、模型与组件绑定，生成新的不可变服务修订并获得稳定调用入口。</p></div>
+      <div class="guide-card"><b><span class="guide-num">03</span>运行治理与观测</b><p>从 Runtime 详情发起在线测试，查看会话、Workspace、产物、失败原因、用量和待审批策略。</p></div>
+    </div>
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <input class="input" id="runtime-search" type="search" placeholder="搜索名称、ID、Harness 或来源" aria-label="搜索 Runtime">
+        <select class="select" id="runtime-carrier-filter" aria-label="按运行载体筛选"><option value="">全部运行载体</option><option value="Container">Container</option><option value="Cube microVM">Cube microVM</option><option value="VM">VM</option></select>
+        <select class="select" id="runtime-status-filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="ACTIVE">ACTIVE</option><option value="OFFLINE">OFFLINE</option></select>
+        <span class="small muted" id="runtime-count">共 ${rows.length} 个 Runtime</span>
+      </div>
+      <div class="toolbar-left">
+        <button class="btn small" id="runtime-prev" disabled>上一页</button><span class="small" id="runtime-page">1 / 1</span><button class="btn small" id="runtime-next" disabled>下一页</button>
+      </div>
+    </div>
+    <div class="table-wrap">${rows.length ? `<table class="table no-tools runtime-table"><thead><tr><th>名称 / ID</th><th>状态</th><th>运行载体</th><th>来源</th><th>服务模式</th><th>当前修订</th><th>调用入口 / 协议</th><th>活动会话</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="runtime-rows">${rows.map(({d, agent, rev, carrier, protocols, source}) => {
+      const activeSessions = (sessions.items || []).filter(s => s.deployment_id === d.id && s.state === 'ACTIVE').length;
+      const name = esc(d.name || '-');
+      const search = [d.name, d.id, agent.name, source, carrier, protocols.join(' ')].filter(Boolean).join(' ').toLowerCase();
+      return `<tr data-runtime-row data-id="${esc(d.id)}" data-carrier="${esc(runtimeLabel(carrier))}" data-state="${esc(d.state)}" data-search="${esc(search)}">
+        <td><div class="name-cell"><a class="link" data-service="${esc(d.id)}" href="#/services/${encodeURIComponent(d.id)}">${name}</a><span class="id">${esc(d.id)}</span></div></td>
+        <td>${statusBadge(d.state)}</td>
+        <td><span class="tag ${carrier === 'cube' ? 'orange' : carrier === 'vm' ? 'blue' : 'gray'}">${esc(runtimeLabel(carrier))}</span></td>
+        <td><div class="runtime-source"><span>${esc(source)}</span><span class="small muted">${esc(agent.name || '智能体')}</span></div></td>
+        <td>${esc(serviceModeLabel(d.service_mode))}</td>
+        <td><span class="version">r${d.generation}</span></td>
+        <td><div class="name-cell"><span class="mono">/v1/endpoints/${esc(d.id)}</span><span class="small muted">${esc(protocols.join(' / '))}</span></div></td>
+        <td>${activeSessions}</td>
+        <td>${new Date(d.updated_at || d.created_at).toLocaleString()}</td>
+        <td><div class="runtime-actions"><button class="btn small" data-service="${esc(d.id)}">详情</button><button class="btn small primary" data-runtime-test="${esc(d.id)}">在线测试</button>${lifecycleActions('deployments', d)}</div></td></tr>`;
+    }).join('')}</tbody></table><div class="filter-empty" id="runtime-filter-empty" style="display:none;margin:0;border:0;border-top:1px solid var(--line);border-radius:0">没有匹配的 Runtime，请调整搜索或筛选条件。</div>` : empty('还没有 Runtime。点击“创建 Runtime”，可从已发布 Harness 版本创建，也可以使用自定义运行时镜像。')}</div>`;
+  const rowsEl = $$('#runtime-rows [data-runtime-row]');
+  let page = 1;
+  const pageSize = 10;
+  const applyFilter = () => {
+    const q = ($('#runtime-search').value || '').trim().toLowerCase();
+    const carrier = $('#runtime-carrier-filter').value;
+    const state = $('#runtime-status-filter').value;
+    const filtered = rowsEl.filter(el => {
+      const okSearch = !q || (el.dataset.search || '').includes(q);
+      const okCarrier = !carrier || el.dataset.carrier === carrier;
+      const okState = !state || el.dataset.state === state;
+      return okSearch && okCarrier && okState;
+    });
+    const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    page = Math.min(page, pages);
+    rowsEl.forEach(el => { el.style.display = 'none'; });
+    filtered.slice((page - 1) * pageSize, page * pageSize).forEach(el => { el.style.display = ''; });
+    const count = $('#runtime-count'); if (count) count.textContent = `匹配 ${filtered.length} / 共 ${rows.length} 个 Runtime`;
+    const pageLabel = $('#runtime-page'); if (pageLabel) pageLabel.textContent = `${page} / ${pages}`;
+    const prev = $('#runtime-prev'), next = $('#runtime-next');
+    if (prev) prev.disabled = page <= 1;
+    if (next) next.disabled = page >= pages;
+    const emptyEl = $('#runtime-filter-empty');
+    if (emptyEl) emptyEl.style.display = (rows.length && !filtered.length) ? '' : 'none';
+  };
+  $('#runtime-search').oninput = () => { page = 1; applyFilter(); };
+  $('#runtime-carrier-filter').onchange = () => { page = 1; applyFilter(); };
+  $('#runtime-status-filter').onchange = () => { page = 1; applyFilter(); };
+  $('#runtime-prev').onclick = () => { if (page > 1) { page -= 1; applyFilter(); } };
+  $('#runtime-next').onclick = () => { page += 1; applyFilter(); };
+  applyFilter();
+  $('#runtime-refresh').onclick = () => route();
   $('#create-service').onclick = () => nav('services', 'new');
+  $$('[data-service]').forEach(b => b.onclick = (e) => { e.preventDefault(); nav('services', b.dataset.service); });
+  $$('[data-runtime-test]').forEach(b => b.onclick = () => openRuntimeTest(b.dataset.runtimeTest));
   bindLifecycle(() => renderServices());
   bindNav();
 }
@@ -1374,7 +1520,7 @@ function capabilityOverrideFields(opts, bindings = {}) {
     <div class="small muted" style="margin-bottom:8px">这些是本次部署实际使用的资源；创建服务时默认带入智能体版本的绑定，之后由本服务独立维护。</div>
     <div class="field"><label>沙箱工具</label><div id="svc-sandbox-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-sandbox-add">添加槽位</button></div><div class="hint">每个槽位选择一个沙箱服务版本或内置工具；同一工具不能重复。</div></div>
     <div class="field"><label>MCP 服务与工具</label><div id="svc-mcp-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-mcp-add">添加 MCP 槽位</button></div><div class="hint">每个槽位选择一个 MCP 服务并勾选工具；最多 3 个服务。</div></div>
-    <div class="field"><label>知识库版本</label><div id="svc-knowledge-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-knowledge-add">添加槽位</button></div><div class="hint">每个槽位选择一个知识库版本；同一版本不能重复。</div></div>
+    <div class="field"><label>知识库</label><div id="svc-knowledge-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-knowledge-add">添加槽位</button></div><div class="hint">每个槽位选择一个知识库，自动快照其当前 ACTIVE 文档版本；同一知识库不能重复。</div></div>
     <div class="field"><label>技能版本</label><div id="svc-skill-slots"></div><div class="row" style="margin-top:4px"><button type="button" class="btn small" id="svc-skill-add">添加槽位</button></div><div class="hint">每个槽位选择一个技能版本；同一版本不能重复。</div></div>
   </fieldset>`;
 }
@@ -1395,10 +1541,16 @@ function bindServiceBindingSlots(opts, bindings = {}) {
   let mcpSlots = seedMcp.length
     ? seedMcp.map(b => ({server_id: b.server_id, tools: [...(b.tools || [])]}))
     : [{server_id: '', tools: []}];
-  const knowledgeChoices = opts.options.knowledge || [];
+  const knowledgeChoices = opts.options.knowledge_bases || [];
   const skillChoices = opts.options.skills || [];
-  let knowledgeSlots = (bindings.knowledge_version_ids || [])
+  let knowledgeSlots = (bindings.knowledge_base_ids || [])
     .filter(id => knowledgeChoices.some(item => item.id === id));
+  if (!knowledgeSlots.length && !(bindings.knowledge_base_ids || []).length) {
+    const baseMap = opts.options.knowledge_base_by_version || {};
+    knowledgeSlots = [...new Set((bindings.knowledge_version_ids || [])
+      .map(vid => baseMap[vid]).filter(Boolean))]
+      .filter(id => knowledgeChoices.some(item => item.id === id));
+  }
   let skillSlots = (bindings.skill_version_ids || [])
     .filter(id => skillChoices.some(item => item.id === id));
   if (!knowledgeSlots.length) knowledgeSlots = [''];
@@ -1568,7 +1720,7 @@ function capabilityBindingsFromForm(opts) {
     mcp_external: mcp,
     tool_version_ids: toolIds,
     tools,
-    knowledge_version_ids: [...new Set($$('#svc-knowledge-slots .svc-knowledge-slot')
+    knowledge_base_ids: [...new Set($$('#svc-knowledge-slots .svc-knowledge-slot')
       .map(select => select.value).filter(Boolean))],
     skill_version_ids: [...new Set($$('#svc-skill-slots .svc-skill-slot')
       .map(select => select.value).filter(Boolean))]
@@ -1582,22 +1734,57 @@ function bindOverrideToggle() {
   };
 }
 
+async function openRuntimeTest(deploymentId, deployment) {
+  const d = deployment || await get('/api/deployments/' + deploymentId);
+  const sessions = (await get('/api/sessions').catch(() => ({items: []}))).items || [];
+  const active = sessions.filter(s => s.deployment_id === deploymentId && s.state === 'ACTIVE');
+  modal('在线测试 · ' + d.name,
+    `<p class="form-intro">从当前 Runtime 发起真实测试轮次。选择已有活动会话，或新建会话；会创建真实 Turn 并进入会话详情查看状态、失败原因、Workspace、产物和证据。</p>
+    <div class="field"><label for="runtime-test-session">目标会话</label><select class="select" id="runtime-test-session"><option value="">新建测试会话</option>${active.map(s => `<option value="${esc(s.id)}">${esc(s.title || '会话 ' + s.id.slice(0,8))} · ${esc(s.id.slice(0,8))}</option>`).join('')}</select></div>
+    <div class="field"><label for="runtime-test-input">测试输入</label><textarea class="textarea" id="runtime-test-input" placeholder="请输入要发送给 Runtime 的测试内容">请用一句话说明你可以处理什么。</textarea><div class="hint">测试通过当前生效修订和 Endpoint 所在服务运行；不会切换版本。</div></div>`,
+    '<button class="btn primary" id="submit-runtime-test">发送测试</button>');
+  $('#submit-runtime-test').onclick = async () => {
+    const button = $('#submit-runtime-test');
+    const input = ($('#runtime-test-input').value || '').trim();
+    if (!input) return toast('请输入测试内容');
+    const existing = $('#runtime-test-session').value;
+    button.disabled = true; button.textContent = '提交中…';
+    try {
+      let sessionId = existing;
+      if (!sessionId) {
+        const route = d.service_mode === 'worker' ? 'worker-workspaces' : 'sessions';
+        const created = await post(`/api/deployments/${deploymentId}/${route}`, {title: 'Runtime 在线测试'});
+        sessionId = created.id;
+      }
+      await post(`/api/sessions/${sessionId}/turns`, {input});
+      closeModal();
+      toast('测试已提交');
+      nav('sessions', sessionId);
+    } catch (e) {
+      toast(e.message);
+      button.disabled = false; button.textContent = '发送测试';
+    }
+  };
+}
+
 async function renderService(id) {
-  setCrumb('智能体服务');
+  setCrumb('智能体运行时');
   const d = await get('/api/deployments/' + id);
-  const [revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp, identityResp, projectsResp] = await Promise.all([
+  const [revisions, apps, sessions, publications, models, instances, admission, releasesResp, candidateResp, identityResp, projectsResp, usageResp] = await Promise.all([
     get('/api/deployments/' + id + '/revisions'),
     get('/api/applications'), get('/api/sessions'), get('/api/agents/' + d.agent_id + '/publications'), get('/api/model-connections'), get('/api/memory-instances'),
     get('/api/deployments/' + id + '/admission').catch(() => ({unavailable: true, policy: {}, metrics: null})),
     get('/api/deployments/' + id + '/releases').catch(() => ({items: [], unavailable: true})),
     get('/api/deployments/' + id + '/candidate').catch(() => ({candidate:null,unavailable:true})),
     get('/api/deployments/' + id + '/identity').catch(() => ({unavailable: true})),
-    get('/api/deployments/' + id + '/projects').catch(() => ({items: []}))
+    get('/api/deployments/' + id + '/projects').catch(() => ({items: []})),
+    get('/api/usage/services').catch(() => ({items: []})),
   ]);
   const identity = identityResp.unavailable ? null : identityResp;
   const projects = projectsResp.items || [];
   const candidate = candidateResp.candidate || null;
   const releases = releasesResp.items || [];
+  const usageRow = (usageResp.items || []).find(x => x.deployment_id === id) || {};
   const admissionUnavailable = admission.unavailable || !admission.policy;
   if (!admission.policy) admission.policy = {};
   const agent = await get('/api/agents/' + d.agent_id);
@@ -1612,52 +1799,99 @@ async function renderService(id) {
   }));
   const serviceSessions = (sessions.items || []).filter(s => s.deployment_id === id);
   const activeSessions = serviceSessions.filter(s => s.state === 'ACTIVE');
+  const pendingApprovals = [];
+  await Promise.all(activeSessions.map(async s => {
+    const resp = await get('/api/approvals?state=PENDING&session_id=' + encodeURIComponent(s.id)).catch(() => ({items: []}));
+    for (const a of (resp.items || [])) pendingApprovals.push({...a, session_id: s.id, session_title: s.title || s.id.slice(0, 8)});
+  }));
   const current = revs[0] || null;
   const serviceCaps = {...(activeVersion?.capabilities || {}), ...(current?.capability_bindings || {})};
   const runtimeCfg = current?.runtime_config || {};
   const currentModel = (models.items || []).find(m => m.id === current?.model_connection_id);
   const currentBackup = (models.items || []).find(m => m.id === current?.backup_model_connection_id);
   const currentMemory = (instances.items || []).find(m => m.id === current?.memory_instance_id);
-  view.innerHTML = pageHead(d.name, '服务拥有修订历史，引用智能体版本并提供稳定 Endpoint；不是版本的从属对象。',
-    `<button class="btn" id="back-services">返回列表</button><button class="btn" id="service-agent">智能体版本</button><button class="btn" id="service-access">客户接入</button>${lifecycleActions('deployments', d)}<button class="btn" id="new-session">新会话</button><button class="btn" id="switch">切换版本或模型</button>`) +
+  const carrierKind = runtimeCfg.runtime_kind || activeVersion?.runtime_kind || agent.runtime_kind || 'container';
+  const carrier = runtimeLabel(carrierKind);
+  const protocols = (runtimeCfg.protocols || [runtimeCfg.protocol || 'http']).map(protocolLabel);
+  const endpoint = `/v1/endpoints/${id}`;
+  const carrierClass = carrierKind === 'cube' ? 'orange' : carrierKind === 'vm' ? 'blue' : 'gray';
+
+  const overviewNodes = [
     `<div class="stats"><div class="stat"><span>当前修订</span><b>r${d.generation}</b><small>绑定 v${current?.version_seq || '?'}</small></div>
-      <div class="stat"><span>调用入口</span><b class="small" style="font-size:13px;word-break:break-all">/v1/endpoints/${id}</b><small>稳定路径</small></div>
-      <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用</small></div>
-      <div class="stat"><span>运行实例</span><b>—</b><small>实例状态尚未接入，不能据此判断空闲</small></div></div>
-     <div class="notice" style="margin-bottom:16px">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。</div>
-     <div class="card" style="margin-bottom:16px"><h2>版本信息</h2><dl class="kv"><dt>服务模式</dt><dd>${esc(serviceModeLabel(d.service_mode))}</dd><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>运行实例</dt><dd>${esc(runtimeLabel(runtimeCfg.runtime_kind || d.runtime_kind || activeVersion?.runtime_kind || ''))}</dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}</dl></div>
-     <div class="card" style="margin-bottom:16px"><h2>运行配置</h2>
-       <div class="stats">
-         <div class="stat"><span>推理模型</span><b class="small" style="font-size:13px">${esc(currentModel?.name || '平台默认（历史兼容）')}</b><small>${currentBackup ? '备用 ' + esc(currentBackup.name) : '无备用'}</small></div>
-         <div class="stat"><span>Memory 实例</span><b class="small" style="font-size:13px">${esc(currentMemory?.name || '未绑定')}</b><small>${esc(current?.memory_policy?.namespace === 'owner' ? '同 owner 共享' : '按服务隔离')}</small></div>
-         <div class="stat"><span>沙箱工具</span><b>${(serviceCaps.tool_version_ids || []).length}</b><small>具体版本</small></div>
-         <div class="stat"><span>MCP</span><b>${(serviceCaps.mcp_external || []).length}</b><small>服务</small></div>
-         <div class="stat"><span>知识库</span><b>${(serviceCaps.knowledge_version_ids || []).length}</b><small>版本</small></div>
-         <div class="stat"><span>技能</span><b>${(serviceCaps.skill_version_ids || []).length}</b><small>版本</small></div>
-         <div class="stat"><span>接入方式</span><b class="small" style="font-size:13px">${esc((runtimeCfg.protocols || [runtimeCfg.protocol || 'http']).map(p => p.toUpperCase()).join(' + '))}</b><small>${esc((runtimeCfg.runtime_kind || 'container'))} · ${esc(current?.source_type === 'custom' ? '自定义运行时' : 'Harness')}</small></div>
-         <div class="stat"><span>运行镜像</span><b class="small" style="font-size:12px;word-break:break-all">${esc(runtimeCfg.image_ref || '平台运行时')}</b><small>${esc(runtimeCfg.network_mode || 'public')}</small></div>
+      <div class="stat"><span>实际运行载体</span><b style="font-size:18px">${esc(carrier)}</b><small>${esc(serviceModeLabel(d.service_mode))}</small></div>
+      <div class="stat"><span>调用入口</span><b class="mono" style="font-size:13px;line-height:1.5;word-break:break-all">${esc(endpoint)}</b><small>${esc(protocols.join(' / '))}</small></div>
+      <div class="stat"><span>客户应用</span><b>${bound.length}</b><small>已绑定应用 · 活动会话 ${activeSessions.length}</small></div></div>`,
+    `<div class="quick-call"><div><h3>快速调用与测试</h3><div class="kv"><span>Endpoint</span><a class="link mono" href="#/services/${encodeURIComponent(id)}">${esc(endpoint)}</a><button class="copy" id="runtime-copy-endpoint" type="button">复制</button></div><div class="kv" style="margin-top:6px"><span>接入协议</span><span>${esc(protocols.join(' / '))}</span></div></div><div class="kv"><span>凭据边界</span><b>客户应用凭据仅服务端持有</b><span class="small muted">从「客户接入」绑定应用并签发凭据</span></div><div class="row"><button class="btn primary" id="runtime-test-quick" type="button">在线测试</button><button class="btn" id="runtime-call-example" type="button">调用示例</button></div></div>`,
+    `<div class="notice">调用入口由平台 Endpoint/网络策略提供；公网域名、私网接入、自定义域名、流量治理与 SLA 监控尚未启用。Runtime 底层记录为智能体服务（Deployment）与服务修订，创建后每次切换/回退都会写入新修订。</div>`,
+    `<div class="card"><h2>版本与运行信息</h2><dl class="kv"><dt>服务模式</dt><dd>${esc(serviceModeLabel(d.service_mode))}</dd><dt>当前版本</dt><dd>${activeVersion ? 'v' + activeVersion.seq : '未知'} · 修订 r${d.generation}</dd><dt>接入方式</dt><dd>${esc(modeLabel(activeVersion?.mode || 'configured'))}</dd><dt>实际运行载体</dt><dd><span class="tag ${carrierClass}">${esc(carrier)}</span></dd>${activeVersion?.image_ref ? `<dt>镜像</dt><dd class="mono">${esc(activeVersion.image_ref)}</dd><dt>镜像 digest</dt><dd class="mono">${esc(activeVersion.image_digest || '-')}</dd>` : ''}<dt>服务修订</dt><dd>r${d.generation} · ${esc(current?.action || 'CREATE')}</dd><dt>创建 / 更新</dt><dd>${new Date(d.created_at).toLocaleString()} / ${new Date(d.updated_at).toLocaleString()}</dd></dl></div>`,
+    `<div class="card"><div class="overview-card-title"><span>服务用量</span><button class="btn text" id="runtime-usage-link" type="button">查看全部用量与审计</button></div><div class="stats" style="margin:0"><div class="stat"><span>轮次</span><b>${usageRow.turns ?? 0}</b><small>本 Runtime 统计</small></div><div class="stat"><span>模型调用</span><b>${usageRow.model_calls ?? 0}</b><small>成功调用</small></div><div class="stat"><span>输入 Tokens</span><b>${usageRow.input_tokens ?? 0}</b><small>本 Runtime</small></div><div class="stat"><span>输出 Tokens</span><b>${usageRow.output_tokens ?? 0}</b><small>本 Runtime</small></div></div></div>`,
+  ];
+
+  const runtimeConfigNode = `<div class="card"><div class="overview-card-title"><span>运行配置</span><span class="small muted">实际生效修订 r${d.generation}</span></div>
+       <div class="info-grid">
+         <div class="field-block"><div class="field-label">实际运行载体</div><div class="field-value"><span class="tag ${carrierClass}">${esc(carrier)}</span></div></div>
+         <div class="field-block"><div class="field-label">接入协议</div><div class="field-value">${esc(protocols.join(' + '))}</div></div>
+         <div class="field-block"><div class="field-label">网络模式</div><div class="field-value">${esc(runtimeCfg.network_mode || 'public')}${(runtimeCfg.network_config || {}).vpc_id ? ' · ' + esc(runtimeCfg.network_config.vpc_id) : ''}</div></div>
+         <div class="field-block"><div class="field-label">推理模型</div><div class="field-value">${esc(currentModel?.name || '平台默认（历史兼容）')}</div></div>
+         <div class="field-block"><div class="field-label">备用模型</div><div class="field-value">${currentBackup ? esc(currentBackup.name) : '无备用'}</div></div>
+         <div class="field-block"><div class="field-label">Memory 实例</div><div class="field-value">${esc(currentMemory?.name || '未绑定')} · ${esc(current?.memory_policy?.namespace === 'owner' ? '同 owner 共享' : '按服务隔离')}</div></div>
+         <div class="field-block"><div class="field-label">沙箱工具</div><div class="field-value">${(serviceCaps.tool_version_ids || []).length} 个绑定版本</div></div>
+         <div class="field-block"><div class="field-label">MCP / 知识 / 技能</div><div class="field-value">${(serviceCaps.mcp_external || []).length} 个 MCP 服务 · ${(serviceCaps.knowledge_base_ids || []).length ? `${(serviceCaps.knowledge_base_ids || []).length} 个知识库` : `${(serviceCaps.knowledge_version_ids || []).length} 个知识文档版本`} · ${(serviceCaps.skill_version_ids || []).length} 个技能版本</div></div>
+         <div class="field-block"><div class="field-label">运行镜像</div><div class="field-value mono">${esc(runtimeCfg.image_ref || '平台运行时')}</div></div>
+         <div class="field-block"><div class="field-label">生命周期 / 资源</div><div class="field-value">空闲 ${esc((runtimeCfg.lifecycle || {}).idle_seconds ?? '默认')}s · 最长 ${esc((runtimeCfg.lifecycle || {}).max_seconds ?? '默认')}s · CPU ${esc((runtimeCfg.resources || {}).cpu || '默认')} / 内存 ${esc((runtimeCfg.resources || {}).memory || '默认')}</div></div>
        </div>
-       <div class="row" style="margin-top:10px"><button class="btn primary" id="edit-runtime">修改运行配置</button><span class="small muted">模型、记忆与具体资源绑定都写入新修订；已有会话保持原修订。</span></div>
-     </div>
-     <div class="card" style="margin-bottom:16px"><h2>Agent 身份</h2>
+       <div class="row" style="margin-top:14px"><button class="btn primary" data-edit-runtime type="button">修改运行配置</button><span class="small muted">模型、记忆与具体资源绑定都写入新修订；已有会话保持原修订。</span></div>
+     </div>`;
+
+  const sessionsNode = `<div class="card"><div class="row between"><h2>会话与运行</h2><div class="row"><button class="btn small primary" id="runtime-test-sessions" type="button">在线测试</button><button class="btn small" id="new-session-inline" type="button">新会话</button></div></div>
+      <p class="small muted">从同一 Runtime 发起真实测试；进入会话可查看状态、失败原因、Workspace、产物与执行证据。</p>
+      ${serviceSessions.length ? `<table class="table"><thead><tr><th>会话</th><th>范围</th><th>状态</th><th>创建</th><th>操作</th></tr></thead><tbody>${serviceSessions.slice().reverse().map(s => `<tr><td><b>${esc(s.title || '会话 ' + s.id.slice(0,6))}</b><div class="tiny muted mono">${esc(s.id)}</div></td><td>${s.application_id ? '客户应用 · ' + esc(s.end_user_id || '最终用户') : (s.debug ? '调试' : '开发者会话')}</td><td>${statusBadge(s.state)}</td><td>${new Date(s.created_at).toLocaleString()}</td><td><button class="btn small" data-session-open="${esc(s.id)}">打开会话 / 证据</button></td></tr>`).join('')}</tbody></table>` : empty('还没有会话。点击“在线测试”或“新会话”发起一次真实运行。')}
+    </div>`;
+
+  const approvalsNode = `<div class="card"><div class="row between"><h2>审批与策略</h2><span class="badge ${pendingApprovals.length ? 'warn' : 'gray'}">${pendingApprovals.length} 待处理</span></div>
+      ${pendingApprovals.length ? pendingApprovals.map(a => {
+        const policy = approvalPolicy(a);
+        return `<div class="approval-card" data-approval-card="${esc(a.id)}">
+          <div class="approval-head"><div><b>${esc(a.kind === 'loop' ? 'Loop 启动审批' : a.kind === 'tool' ? '工具调用审批' : a.kind || '审批')}</b><div class="small muted">会话 ${esc(a.session_title)} · Job ${esc(String(a.parent_job_id || '').slice(0, 8))}</div></div><span class="badge warn">待审批</span></div>
+          <div class="policy-meta"><span class="tag gray">策略层：${esc(policy.layer)}</span><span class="tag gray">策略版本：${esc(policy.version)}</span></div>
+          <div class="reason"><b>触发原因：</b>${esc(String(policy.reason).slice(0, 300))}</div>
+          <div class="actions"><button class="btn small primary" data-resource-approve="${esc(a.id)}" type="button">批准</button><button class="btn small danger" data-resource-reject="${esc(a.id)}" type="button">拒绝</button><button class="btn small" data-open-approval-session="${esc(a.session_id)}" type="button">打开会话</button></div>
+        </div>`;
+      }).join('') : '<div class="small muted">当前 Runtime 的会话没有待处理审批。已生效策略与最近决策可在「策略与审批」查看。</div>'}
+      <div class="small muted" style="margin-top:8px">批准或拒绝后会绑定回对应轮次；可在会话详情中查看最终状态、失败原因和历史证据。</div>
+    </div>`;
+
+  const identityNodes = [
+    `<div class="card"><h2>Agent 身份</h2>
        ${identity ? `<div class="stats">
          <div class="stat"><span>身份 ID</span><b class="small mono" style="font-size:12px">${esc(identity.id)}</b><small>稳定身份</small></div>
          <div class="stat"><span>状态</span><b class="small" style="font-size:13px">${esc(identity.state)}</b><small>短时凭证绑定</small></div>
          <div class="stat"><span>模型</span><b>${identity.scopes?.model ? '✓' : '—'}</b><small>出口能力</small></div>
          <div class="stat"><span>工具</span><b>${identity.scopes?.mcp || 0} / ${identity.scopes?.sandbox || 0}</b><small>MCP / 沙箱</small></div>
          <div class="stat"><span>内容</span><b>${identity.scopes?.knowledge || 0} / ${identity.scopes?.skills || 0}</b><small>知识库 / 技能</small></div>
-       </div><div class="row" style="margin-top:10px">${identity.state === 'ACTIVE' ? '<button class="btn danger" id="identity-disable">禁用身份</button>' : '<button class="btn primary" id="identity-restore">恢复身份</button>'}<span class="small muted">禁用后新签发的短时凭证立即失效；已有运行中任务按租约继续。</span></div>` : '<div class="notice warn">该服务创建于身份功能之前，尚无稳定 Agent 身份。<button class="btn small" id="identity-create" style="margin-left:8px">补建身份</button></div>'}
-     </div>
-     ${d.service_mode === 'session' ? `<div class="card" style="margin-bottom:16px"><h2>项目</h2><div class="small muted" style="margin-bottom:8px">Session 模式服务以项目分组会话；同一项目、同一最终用户的长期记忆共享。</div>${projects.length ? `<table class="table"><thead><tr><th>项目</th><th>外部引用</th><th>状态</th><th>创建</th></tr></thead><tbody>${projects.map(p => `<tr><td><b>${esc(p.name)}</b><div class="tiny muted mono">${esc(p.id)}</div></td><td>${esc(p.external_ref || '-')}</td><td>${statusBadge(p.state)}</td><td>${new Date(p.created_at).toLocaleString()}</td><td><button class="btn small" data-project-open="${esc(p.id)}">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有项目。')}<div class="row" style="margin-top:10px"><input class="input" id="project-name" placeholder="项目名称" style="max-width:240px"><button class="btn primary" id="project-create">创建项目</button></div></div>` : ''}
-     <div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td>r${r.generation}${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">${r.id === previousRevision?.id ? '回退上一版' : '发布此版本'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
-      <div class="card"><h2>调用入口</h2><pre class="codebox">POST /v1/endpoints/${id}/sessions
-Authorization: Bearer &lt;应用凭据&gt;
-X-AgentOne-End-User: &lt;最终用户&gt;
-X-AgentOne-Timestamp: &lt;Unix 秒&gt;
-X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="margin-top:8px">应用凭据只放客户后端；浏览器不保存。</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'}</dd><dt>客户应用</dt><dd>${bound.map(a => `<button class="btn small" data-bound-app="${esc(a.id)}">${esc(a.name)}</button>`).join(' ') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>
-     <div class="card" style="margin-top:16px"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}${t.state==='RUNNING'?` <button class="btn small" data-cancel-release="${esc(t.id)}">取消发布</button>`:''}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>
-     <div class="card" style="margin-top:16px"><h2>运行实例</h2><div class="notice">运行实例按执行创建、完成后回收。当前没有独立实例清单；零实例不表示故障，也不承诺常驻副本或弹性能力。</div><div id="worker-jobs-box" class="hidden" style="margin-top:12px"></div></div>
-     <div class="card" style="margin-top:16px"><h2>伸缩与准入</h2>
+       </div><div class="row" style="margin-top:10px">${identity.state === 'ACTIVE' ? '<button class="btn danger" id="identity-disable" type="button">禁用身份</button>' : '<button class="btn primary" id="identity-restore" type="button">恢复身份</button>'}<span class="small muted">禁用后新签发的短时凭证立即失效；已有运行中任务按租约继续。</span></div>` : '<div class="notice warn">该服务创建于身份功能之前，尚无稳定 Agent 身份。<button class="btn small" id="identity-create" style="margin-left:8px" type="button">补建身份</button></div>'}
+     </div>`,
+  ];
+  if (d.service_mode === 'session') {
+    identityNodes.push(`<div class="card"><h2>项目</h2><div class="small muted" style="margin-bottom:8px">Session 模式服务以项目分组会话；同一项目、同一最终用户的长期记忆共享。</div>${projects.length ? `<table class="table"><thead><tr><th>项目</th><th>外部引用</th><th>状态</th><th>创建</th><th></th></tr></thead><tbody>${projects.map(p => `<tr><td><b>${esc(p.name)}</b><div class="tiny muted mono">${esc(p.id)}</div></td><td>${esc(p.external_ref || '-')}</td><td>${statusBadge(p.state)}</td><td>${new Date(p.created_at).toLocaleString()}</td><td><button class="btn small" data-project-open="${esc(p.id)}" type="button">打开</button></td></tr>`).join('')}</tbody></table>` : empty('还没有项目。')}<div class="row" style="margin-top:10px"><input class="input" id="project-name" placeholder="项目名称" style="max-width:240px"><button class="btn primary" id="project-create" type="button">创建项目</button></div></div>`);
+  }
+
+  const releaseNodes = [
+    `<div class="grid g2"><div class="card"><h2>修订与回滚</h2>${revs.length ? `<table class="table"><thead><tr><th>修订</th><th>版本</th><th>动作</th><th>时间</th><th></th></tr></thead><tbody>${revs.map(r => `<tr><td><span class="version">r${r.generation}</span>${r.generation===d.generation?' <span class="badge ok">当前</span>':''}</td><td>v${r.version_seq || '?'}</td><td>${esc(r.action)}</td><td>${new Date(r.created_at).toLocaleString()}</td><td>${r.generation!==d.generation?`<button class="btn small" data-rollback="${r.publication_id}" data-gen="${r.generation}">${r.id === previousRevision?.id ? '回退上一版' : '发布此版本'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : empty('暂无修订历史。')}</div>
+      <div class="card"><h2>调用入口</h2><div class="call-grid"><div class="call-card"><b>HTTP 会话与轮次</b><code>POST /v1/endpoints/${esc(id)}/sessions</code><div class="small muted" style="margin-top:6px">Authorization + 签名头；凭据仅放客户后端</div></div><div class="call-card"><b>MCP / A2A</b><code>/v1/endpoints/${esc(id)}/mcp · /v1/endpoints/${esc(id)}/a2a</code><div class="small muted" style="margin-top:6px">按当前修订启用的接入协议提供</div></div></div><div class="row" style="margin-top:10px"><span class="small muted">当前支持协议：</span>${protocols.map(p => `<span class="tag gray">${esc(p)}</span>`).join('')}</div><div class="divider"></div><dl class="kv"><dt>当前版本</dt><dd>v${current?.version_seq || '?'} · r${d.generation}</dd><dt>客户应用</dt><dd>${bound.map(a => `<button class="btn small" data-bound-app="${esc(a.id)}">${esc(a.name)}</button>`).join(' ') || '未绑定'}</dd><dt>活动会话</dt><dd>${activeSessions.length}</dd></dl></div></div>`,
+    `<div class="card"><h2>发布记录</h2><div class="small muted">每次切换或回退先生成发布工单，再写入不可变修订；失败的工单保留原因。</div>${releasesResp.unavailable ? '<div class="notice warn" role="alert">发布记录读取失败，请刷新重试。</div>' : releases.length ? `<table class="table" style="margin-top:12px"><thead><tr><th>状态</th><th>动作</th><th>目标版本</th><th>修订</th><th>说明</th><th>时间</th></tr></thead><tbody>${releases.map(t => `<tr><td>${statusBadge(t.state)}</td><td>${esc(t.action)}</td><td>v${t.target_version_seq ?? '?'}</td><td>${t.revision_generation ? 'r' + t.revision_generation : '-'}</td><td>${esc(t.error || t.reason || '-')}${t.state==='RUNNING'?` <button class="btn small" data-cancel-release="${esc(t.id)}">取消发布</button>`:''}</td><td>${new Date(t.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:8px">还没有发布工单。</div>'}</div>`,
+  ];
+
+  const candidateNode = `<div class="card"><h2>候选版本与线上版本</h2><div class="notice">候选在独立环境调试，不复用线上会话、文件、长期记忆、MCP 或客户应用授权。测试模型不会随发布进入线上；生产模型与 Memory 沿用当前绑定。</div>
+       <dl class="kv" style="margin-top:14px"><dt>线上版本</dt><dd>v${current?.version_seq || '?'} · r${d.generation}（只读）</dd><dt>候选</dt><dd>${candidate ? esc('来源 '+candidate.source_version_id+' · c'+candidate.revision) : '尚未设置'}</dd></dl>
+       ${candidateResp.unavailable ? '<div class="notice warn">候选服务读取失败，请刷新重试。</div>' : `<fieldset class="formgrid" ${d.state!=='ACTIVE'?'disabled':''}><div class="field"><label>候选来源版本</label><select class="select" id="candidate-version">${(allVersions.items || []).filter(v=>!v.debug).map(v=>`<option value="${esc(v.id)}" ${v.id===candidate?.source_version_id?'selected':''}>v${v.seq} · ${esc(v.mode)}</option>`).join('')}</select></div><div class="field"><label>独立测试模型连接</label><select class="select" id="candidate-model"><option value="">请选择独立测试连接</option>${(models.items || []).filter(m=>m.state==='ACTIVE' && m.id!==current?.model_connection_id).map(m=>`<option value="${esc(m.id)}" ${m.id===candidate?.model_connection_id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="row"><button class="btn" id="candidate-save">保存候选</button><button class="btn" id="candidate-debug" ${!candidate?'disabled':''}>隔离调试</button><button class="btn primary" id="candidate-promote" ${!candidate?'disabled':''}>校验并发布候选</button></div></fieldset>`}
+     </div>`;
+
+  const runtimeNodes = [
+    `<div class="card"><h2>运行实例</h2><div class="small muted">运行实例按执行创建、完成后回收；展示当前 Runtime 的排队、运行中及待释放实例，运行期间自动刷新。</div><div id="runtime-instances-box" style="margin-top:12px"><div class="small muted">加载中…</div></div><div id="worker-jobs-box" class="hidden" style="margin-top:12px"></div></div>`,
+  ];
+
+  const admissionNode = `<div class="card"><h2>伸缩与准入</h2>
        ${admissionUnavailable ? '<div class="notice warn" role="alert">准入策略读取失败，当前状态未知，暂不可编辑。请刷新重试。</div>' : ''}
        <p class="small muted">只限制在途轮次和等待队列；不启用自动扩缩。策略默认关闭，关闭时保持原有行为。</p>
        <fieldset class="formgrid" ${admissionUnavailable ? 'disabled' : ''}>
@@ -1675,11 +1909,29 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
          <div class="stat"><span>执行中</span><b>${admission.metrics.counts.executing}</b><small>运行任务</small></div>
          <div class="stat"><span>释放中</span><b>${admission.metrics.counts.release_pending}</b><small>资源待回收</small></div>
        </div><div class="small muted">等待 p50/p95：${admission.metrics.admission_wait.p50_ms == null ? '无样本' : admission.metrics.admission_wait.p50_ms + ' / ' + admission.metrics.admission_wait.p95_ms + ' ms'}（样本 ${admission.metrics.admission_wait.samples}，窗口 ${admission.metrics.admission_wait.window_seconds}s）；启动 p50/p95：${admission.metrics.runtime_startup.p50_ms == null ? '无样本' : admission.metrics.runtime_startup.p50_ms + ' / ' + admission.metrics.runtime_startup.p95_ms + ' ms'}（样本 ${admission.metrics.runtime_startup.samples}）；池命中：${admission.metrics.pool_hit.rate == null ? '无样本' : Math.round(admission.metrics.pool_hit.rate*100) + '%'}（样本 ${admission.metrics.pool_hit.samples}）；活跃会话 15 分钟：${admission.metrics.sessions.active} / 打开 ${admission.metrics.sessions.open}</div>` : ''}
-     </div>
-     <div class="card"><h2>候选版本与线上版本</h2><div class="notice">候选在独立环境调试，不复用线上会话、文件、长期记忆、MCP 或客户应用授权。测试模型不会随发布进入线上；生产模型与 Memory 沿用当前绑定。</div>
-       <dl class="kv" style="margin-top:14px"><dt>线上版本</dt><dd>v${current?.version_seq || '?'} · r${d.generation}（只读）</dd><dt>候选</dt><dd>${candidate ? esc('来源 '+candidate.source_version_id+' · c'+candidate.revision) : '尚未设置'}</dd></dl>
-       ${candidateResp.unavailable ? '<div class="notice warn">候选服务读取失败，请刷新重试。</div>' : `<fieldset class="formgrid" ${d.state!=='ACTIVE'?'disabled':''}><div class="field"><label>候选来源版本</label><select class="select" id="candidate-version">${(allVersions.items || []).filter(v=>!v.debug).map(v=>`<option value="${esc(v.id)}" ${v.id===candidate?.source_version_id?'selected':''}>v${v.seq} · ${esc(v.mode)}</option>`).join('')}</select></div><div class="field"><label>独立测试模型连接</label><select class="select" id="candidate-model"><option value="">请选择独立测试连接</option>${(models.items || []).filter(m=>m.state==='ACTIVE' && m.id!==current?.model_connection_id).map(m=>`<option value="${esc(m.id)}" ${m.id===candidate?.model_connection_id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="row"><button class="btn" id="candidate-save">保存候选</button><button class="btn" id="candidate-debug" ${!candidate?'disabled':''}>隔离调试</button><button class="btn primary" id="candidate-promote" ${!candidate?'disabled':''}>校验并发布候选</button></div></fieldset>`}
      </div>`;
+
+  const nodeOrder = [...overviewNodes, runtimeConfigNode, sessionsNode, approvalsNode, ...identityNodes, ...releaseNodes, candidateNode, ...runtimeNodes, admissionNode];
+  const idx = (arr, start) => arr.map((_, i) => start + i);
+  let cursor = 0;
+  const overviewIdx = idx(overviewNodes, cursor); cursor += overviewNodes.length;
+  const runtimeCfgIdx = [cursor++];
+  const sessionsIdx = [cursor++];
+  const approvalsIdx = [cursor++];
+  const identityIdx = idx(identityNodes, cursor); cursor += identityNodes.length;
+  const releaseIdx = idx(releaseNodes, cursor); cursor += releaseNodes.length;
+  const candidateIdx = [cursor++];
+  const runtimeIdx = idx(runtimeNodes, cursor); cursor += runtimeNodes.length;
+  const admissionIdx = [cursor++];
+  view.innerHTML = `<div class="pagehead detail-head">
+    <div class="detail-title"><button class="back" id="back-services" title="返回 Runtime 列表" aria-label="返回 Runtime 列表">‹</button>
+      <div class="detail-title-wrap"><h1>${esc(d.name)}</h1>
+        <div class="detail-sub">${statusBadge(d.state)}<span class="version">r${d.generation}</span><span class="tag ${carrierClass}">${esc(carrier)}</span><span>${esc(serviceModeLabel(d.service_mode))}</span><span class="mono">${esc(endpoint)}</span></div>
+      </div>
+    </div>
+    <div class="actions"><button class="btn primary" id="runtime-test" type="button">在线测试</button><button class="btn" id="new-session" type="button">新会话</button><button class="btn" id="edit-runtime" type="button">修改运行配置</button><button class="btn" id="switch" type="button">切换版本或模型</button><button class="btn" id="service-access" type="button">客户接入</button><button class="btn" id="service-agent" type="button">智能体版本</button>${lifecycleActions('deployments', d)}</div>
+  </div>${nodeOrder.join('')}`;
+
   $('#service-agent').onclick = () => nav('agents', d.agent_id);
   $('#service-access').onclick = () => nav('apps', '', {service: id});
   $$('[data-bound-app]').forEach(b => b.onclick = () => nav('apps', b.dataset.boundApp, {service: id}));
@@ -1687,6 +1939,32 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
   $('#switch').disabled = d.state !== 'ACTIVE';
   bindLifecycle((kind, resource, action) => action === 'delete' ? nav('services') : renderService(id));
   $('#back-services').onclick = () => nav('services');
+  $('#runtime-test').onclick = () => openRuntimeTest(id, d);
+  if ($('#runtime-test-quick')) $('#runtime-test-quick').onclick = () => openRuntimeTest(id, d);
+  if ($('#runtime-test-sessions')) $('#runtime-test-sessions').onclick = () => openRuntimeTest(id, d);
+  if ($('#runtime-copy-endpoint')) $('#runtime-copy-endpoint').onclick = async () => {
+    try { await navigator.clipboard.writeText(endpoint); toast('Endpoint 已复制'); }
+    catch (e) { toast('复制失败，请手动选择 Endpoint'); }
+  };
+  if ($('#runtime-call-example')) $('#runtime-call-example').onclick = () => modal('调用示例',
+    `<p class="form-intro">使用客户应用凭据调用当前 Runtime 的 HTTP 入口。凭据只放客户后端，浏览器不保存。</p><pre class="codebox">POST ${location.origin}/v1/endpoints/${esc(id)}/sessions
+Authorization: Bearer &lt;应用凭据&gt;
+X-AgentOne-End-User: &lt;最终用户&gt;
+X-AgentOne-Timestamp: &lt;Unix 秒&gt;
+X-AgentOne-Signature: &lt;请求签名&gt;</pre>`);
+  if ($('#runtime-usage-link')) $('#runtime-usage-link').onclick = () => nav('usage');
+  $$('[data-open-approval-session]').forEach(b => b.onclick = () => nav('sessions', b.dataset.openApprovalSession));
+  $$('[data-session-open]').forEach(b => b.onclick = () => nav('sessions', b.dataset.sessionOpen));
+  $$('[data-resource-approve],[data-resource-reject]').forEach(b => b.onclick = async () => {
+    const action = b.dataset.resourceApprove ? 'approve' : 'reject';
+    const approvalId = b.dataset.resourceApprove || b.dataset.resourceReject;
+    b.disabled = true;
+    try {
+      await post(`/api/approvals/${approvalId}/decide`, {action});
+      toast(action === 'approve' ? '审批已通过' : '审批已拒绝');
+      await renderService(id);
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
   $$('[data-project-open]').forEach(b => b.onclick = () => nav('projects', b.dataset.projectOpen));
   if ($('#project-create')) $('#project-create').onclick = async () => {
     const name = $('#project-name').value.trim();
@@ -1694,7 +1972,8 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
     try { await post(`/api/deployments/${id}/projects`, {name}); toast('项目已创建'); await renderService(id); }
     catch (e) { toast(e.message); }
   };
-  $('#new-session').onclick = async () => {
+  const createSession = async () => {
+    if (d.state !== 'ACTIVE') return toast('Runtime 当前不可用');
     try {
       if (d.service_mode === 'session') {
         modal('新建会话', `<div class="field"><label for="new-session-title">标题</label><input class="input" id="new-session-title" value="服务会话"></div><div class="field"><label for="new-session-project">项目</label><select class="select" id="new-session-project"><option value="">不指定项目</option>${projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>`, '<button class="btn primary" id="do-new-session">创建</button>');
@@ -1708,9 +1987,11 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
       const s = await post(`/api/deployments/${id}/${workspaceRoute}`, {title: d.service_mode === 'worker' ? 'Worker 任务' : '服务会话'}); nav('sessions', s.id);
     } catch (e) { toast(e.message); }
   };
+  $('#new-session').onclick = createSession;
+  if ($('#new-session-inline')) $('#new-session-inline').onclick = createSession;
   $('#adm-save').onclick = async () => {
     try {
-      const result = await post(`/api/deployments/${id}/admission`, {
+      await post(`/api/deployments/${id}/admission`, {
         expected_revision: admission.policy.revision ?? 0,
         enabled: $('#adm-enabled').value === 'true',
         max_inflight: Number($('#adm-max').value),
@@ -1721,6 +2002,21 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
       await renderService(id);
     } catch (e) { toast(e.message); }
   };
+  const loadRuntimeInstances = async () => {
+    const box = $('#runtime-instances-box');
+    if (!box) return;
+    try {
+      const resp = await get(`/api/deployments/${id}/runtime-instances`);
+      const items = resp.items || [];
+      box.innerHTML = items.length ? `<table class="table no-tools"><thead><tr><th>状态</th><th>类型</th><th>Job</th><th>会话</th><th>运行实例 / Ref</th><th>运行/释放</th><th>开始 / 更新</th></tr></thead><tbody>${items.map(j => `<tr><td>${statusBadge(j.state)}</td><td>${esc(j.kind || '-')}</td><td class="mono small">${esc(String(j.id || '').slice(0, 8))}</td><td>${j.session_id ? `<button class="btn small text" data-runtime-session="${esc(j.session_id)}">${esc(j.session_title || String(j.session_id).slice(0, 8))}</button>` : '-'}</td><td class="mono small">${esc(j.runtime_ref || '-')}</td><td class="small">${esc(j.runtime_state || '-')} / ${esc(j.release_state || '-')}</td><td class="small">${esc(new Date(j.created_at).toLocaleString())}<br><span class="muted">${j.updated_at ? esc(new Date(j.updated_at).toLocaleString()) : ''}</span></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">当前没有排队中、运行中或待释放的运行实例。</div>';
+      $$('[data-runtime-session]', box).forEach(b => b.onclick = () => nav('sessions', b.dataset.runtimeSession));
+    } catch (e) {
+      box.innerHTML = `<div class="notice warn">运行实例读取失败：${esc(e.message)}</div>`;
+    }
+  };
+  loadRuntimeInstances();
+  if (runtimeInstancePoll) clearInterval(runtimeInstancePoll);
+  runtimeInstancePoll = setInterval(loadRuntimeInstances, 3000);
   if (d.service_mode === 'worker') {
     const box = $('#worker-jobs-box');
     if (box) {
@@ -1731,14 +2027,18 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
       }).catch(() => {});
     }
   }
-  detailTabs([{label: '概览', indexes: [0, 1, 2]},
-              {label: '运行配置', indexes: [3]},
-              {label: 'Agent 身份', indexes: [4]},
-              {label: '修订与入口', indexes: [5]},
-              {label: '发布记录', indexes: [6]},
-              {label: '运行实例', indexes: [7]},
-              {label: '伸缩与准入', indexes: [8]},
-              {label: '候选版本', indexes: [9]}]);
+  detailTabs([
+    {label: '概览', indexes: overviewIdx},
+    {label: '运行配置', indexes: runtimeCfgIdx},
+    {label: '会话与运行', indexes: sessionsIdx},
+    {label: '审批与策略', indexes: approvalsIdx},
+    {label: 'Agent 身份', indexes: identityIdx},
+    {label: '修订与入口', indexes: releaseIdx.slice(0, 1)},
+    {label: '发布记录', indexes: releaseIdx.slice(1, 2)},
+    {label: '候选版本', indexes: candidateIdx},
+    {label: '运行实例', indexes: runtimeIdx},
+    {label: '伸缩与准入', indexes: admissionIdx},
+  ]);
   const reviewRelease = async (body, commit) => {
     try {
       const report = await post(`/api/deployments/${id}/validate`, body);
@@ -1790,10 +2090,22 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
     try { await post(`/api/deployments/${id}/identity/lifecycle`, {action: 'restore'}); toast('身份已恢复'); await renderService(id); }
     catch (e) { toast(e.message); }
   };
-  $('#edit-runtime').onclick = async () => {
+  const openEditRuntime = async () => {
     const opts = await loadRuntimeBindOptions();
-    const runtimeFields = `<div class="formgrid">
-      <div class="field"><label for="rt-runtime-kind">运行实例类型</label><select class="select" id="rt-runtime-kind" ${current?.source_type==='custom'?'disabled':''}><option value="container" ${(runtimeCfg.runtime_kind||'container')==='container'?'selected':''}>Container</option><option value="cube" ${runtimeCfg.runtime_kind==='cube'?'selected':''}>microVM</option><option value="vm" ${runtimeCfg.runtime_kind==='vm'?'selected':''}>VM</option></select></div>
+    const currentPubId = current?.publication_id || d.publication_id;
+    const onlinePubs = (publications.items || []).filter(p => p.state === 'ONLINE');
+    const pubGroups = new Map();
+    for (const p of onlinePubs) {
+      const list = pubGroups.get(p.version_seq) || [];
+      list.push(p); pubGroups.set(p.version_seq, list);
+    }
+    const pubOptions = [...pubGroups.entries()].sort((a, b) => a[0] - b[0]).map(([seq, list]) => {
+      const selected = list.find(p => p.id === currentPubId) || list[list.length - 1];
+      return `<option value="${esc(selected.id)}" ${selected.id === currentPubId ? 'selected' : ''}>v${seq} · 已发布${list.length > 1 ? ` (${list.length} 条发布记录)` : ''}</option>`;
+    }).join('');
+    const versionField = `<div class="formgrid" style="margin-top:14px"><div class="field"><label for="rt-publication">Agent Harness 版本</label><select class="select" id="rt-publication">${pubOptions || `<option value="${esc(currentPubId || '')}">当前版本</option>`}</select><div class="hint">切换版本会写入新的不可变修订；已有会话保持原版本、模型与绑定。</div></div></div>`;
+    const runtimeFields = `<p class="form-intro">修改会写入新的不可变服务修订；已有会话保持原修订。</p><div class="formgrid">
+      <div class="field"><label for="rt-runtime-kind">实际运行载体</label><select class="select" id="rt-runtime-kind" ${current?.source_type==='custom'?'disabled':''}><option value="container" ${(runtimeCfg.runtime_kind||'container')==='container'?'selected':''}>Container</option><option value="cube" ${runtimeCfg.runtime_kind==='cube'?'selected':''}>Cube microVM</option><option value="vm" ${runtimeCfg.runtime_kind==='vm'?'selected':''}>VM</option></select></div>
       <div class="field"><label>接入方式</label><div class="row">${['http','mcp','a2a','agui'].map(p => `<label class="chip"><input type="checkbox" id="rt-proto-${p}" ${((runtimeCfg.protocols||[runtimeCfg.protocol||'http']).includes(p))?'checked':''}> ${p.toUpperCase()}</label>`).join('')}</div></div>
       <div class="field"><label for="rt-network">网络</label><select class="select" id="rt-network"><option value="public" ${(runtimeCfg.network_mode||'public')==='public'?'selected':''}>公网 / 平台入口</option><option value="vpc" ${runtimeCfg.network_mode==='vpc'?'selected':''}>VPC 内网</option><option value="both" ${runtimeCfg.network_mode==='both'?'selected':''}>公网 + VPC</option></select></div>
       <div class="field"><label for="rt-vpc">VPC</label><select class="select" id="rt-vpc"><option value="">请选择 VPC</option>${(opts.vpcs || []).map(v => `<option value="${esc(v.id)}" ${(runtimeCfg.network_config||{}).vpc_id === v.id ? 'selected' : ''}>${esc(v.name || v.id)} · ${esc(v.cidr || '')}</option>`).join('')}</select></div>
@@ -1802,12 +2114,11 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
       <div class="field"><label for="rt-cpu">CPU</label><input class="input" id="rt-cpu" value="${esc((runtimeCfg.resources||{}).cpu || '')}"></div>
       <div class="field"><label for="rt-mem">内存</label><input class="input" id="rt-mem" value="${esc((runtimeCfg.resources||{}).memory || '')}"></div>
       <div class="field"><label>会话亲和</label><label class="checkline"><input type="checkbox" id="rt-affinity" ${runtimeCfg.session_affinity?'checked':''}> Session 模式下轮次复用预热池/工作区（best-effort）</label></div>
-    </div><div class="small muted">生命周期与 CPU/内存当前对 Container 运行生效；microVM/VM 与网络策略在后续版本。</div>`;
-    modal('修改运行配置',
+    </div><div class="small muted">生命周期与 CPU/内存当前对 Container 运行生效；Cube microVM/VM 与网络策略在后续版本。</div>`;
+    modal('修改运行配置 · ' + d.name,
+      versionField +
       runtimeFields +
-      serviceModelField(opts.models, current?.model_connection_id, true) +
-      backupModelField(opts.models, current?.backup_model_connection_id) +
-      memoryInstanceField(opts.instances, current?.memory_instance_id, current?.memory_policy || {}, false) +
+      `<div class="formgrid" style="margin-top:14px">${serviceModelField(opts.models, current?.model_connection_id, true)}${backupModelField(opts.models, current?.backup_model_connection_id)}${memoryInstanceField(opts.instances, current?.memory_instance_id, current?.memory_policy || {}, false)}</div>` +
       capabilityOverrideFields(opts, serviceCaps),
       '<button class="btn primary" id="save-runtime">保存并生成新修订</button>');
     bindOverrideToggle();
@@ -1824,9 +2135,9 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
       if ($('#service-backup-model').value === model) return toast('备用模型不能与主模型相同');
       if (!['http','mcp','a2a','agui'].some(p => $('#rt-proto-' + p)?.checked)) return toast('至少选择一种接入方式');
       if (['vpc','both'].includes($('#rt-network').value) && !$('#rt-vpc').value) return toast('请选择 VPC');
-      const button = $('#save-runtime'); button.disabled = true;
+      const button = $('#save-runtime'); button.disabled = true; button.textContent = '保存中…';
       try {
-        await post(`/api/deployments/${id}/runtime-binding`, {
+        const binding = {
           model_connection_id: model,
           backup_model_connection_id: $('#service-backup-model').value || null,
           memory_instance_id: $('#service-memory').value || null,
@@ -1839,8 +2150,7 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
             protocols: ['http','mcp','a2a','agui'].filter(p => $('#rt-proto-' + p)?.checked),
             primary_protocol: $('#rt-proto-http')?.checked ? 'http' : (['mcp','a2a','agui'].find(p => $('#rt-proto-' + p)?.checked) || 'http'),
             network_mode: $('#rt-network').value,
-            network_config: ['vpc','both'].includes($('#rt-network').value)
-              ? {vpc_id: $('#rt-vpc').value} : {},
+            network_config: ['vpc','both'].includes($('#rt-network').value) ? {vpc_id: $('#rt-vpc').value} : {},
             session_affinity: $('#rt-affinity').checked,
             lifecycle: {
               idle_seconds: $('#rt-idle').value ? Number($('#rt-idle').value) : null,
@@ -1849,12 +2159,21 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
               ...(($('#rt-cpu').value) ? {cpu: $('#rt-cpu').value} : {}),
               ...(($('#rt-mem').value) ? {memory: $('#rt-mem').value} : {})}
           }
-        });
+        };
+        const selectedPub = $('#rt-publication')?.value || currentPubId;
+        if (selectedPub !== currentPubId) {
+          await reviewRelease({...binding, publication_id: selectedPub},
+            generation => post(`/api/deployments/${id}`, {...binding, publication_id: selectedPub, action: 'switch', reason: '切换 Agent Harness 版本与运行配置', expected_generation: generation}));
+          return;
+        }
+        await post(`/api/deployments/${id}/runtime-binding`, binding);
         closeModal(); toast('运行配置已写入新修订');
         await renderService(id);
-      } catch (e) { toast(e.message); button.disabled = false; }
+      } catch (e) { toast(e.message); button.disabled = false; button.textContent = '保存并生成新修订'; }
     };
   };
+  $('#edit-runtime').onclick = openEditRuntime;
+  $$('[data-edit-runtime]').forEach(b => b.onclick = openEditRuntime);
   $('#switch').onclick = () => {
     const pubs = (publications.items || []).filter(p => p.state === 'ONLINE');
     if (!pubs.length) return toast('没有可切换的 ONLINE 发布');
@@ -1868,7 +2187,7 @@ X-AgentOne-Signature: &lt;请求签名&gt;</pre><div class="small muted" style="
       const selected = list.find(pub => pub.id === d.publication_id) || latest;
       return `<option value="${selected.id}" ${selected.id === d.publication_id ? 'selected' : ''}>v${seq}${list.length > 1 ? ` · ${list.length} 条发布记录` : ''}</option>`;
     }).join('');
-    modal('切换服务版本', `<div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select><div class="hint">切换会写入新的不可变服务修订；已有会话保持原版本和模型。</div></div>${serviceModelField(models.items || [], current?.model_connection_id)}${memoryInstanceField(instances.items || [], current?.memory_instance_id, current?.memory_policy || {}, false)}`, '<button class="btn primary" id="do-switch">确认切换</button>');
+    modal('切换服务版本', `<p class="form-intro">切换会写入新的不可变服务修订；已有会话保持原版本和模型。</p><div class="field"><label>选择发布版本</label><select class="select" id="switch-pub">${opts}</select></div><div class="formgrid">${serviceModelField(models.items || [], current?.model_connection_id)}${memoryInstanceField(instances.items || [], current?.memory_instance_id, current?.memory_policy || {}, false)}</div>`, '<button class="btn primary" id="do-switch">确认切换</button>');
     $('#do-switch').onclick = () => { const pub = $('#switch-pub').value; const connection = $('#service-model').value || null; const memory = $('#service-memory').value || null; const policy = memoryPolicyFromForm(); closeModal(); switchTo(pub, null, connection, memory, policy); };
   };
 }
@@ -1912,30 +2231,43 @@ async function renderSessions() {
 }
 
 async function renderSession(id) {
-  setCrumb('会话');
+  setCrumb('会话与运行');
   const session = await get('/api/sessions/' + id);
-  const [turns, files, versions, approvals, toolSessions, artifacts] = await Promise.all([
+  const [turns, files, versions, approvals, toolSessions, artifacts, serviceUsage] = await Promise.all([
     get('/api/sessions/' + id + '/turns'), get('/api/sessions/' + id + '/files'),
     get('/api/agents/' + session.agent_id + '/versions'),
     get('/api/approvals?state=PENDING&session_id=' + encodeURIComponent(id)).catch(e => ({error: e.message})),
     get('/api/tool-sessions?agent_session_id=' + encodeURIComponent(id)).catch(() => ({items: []})),
-    get('/api/sessions/' + id + '/workspace/artifacts').catch(e => ({error: e.message}))
+    get('/api/sessions/' + id + '/workspace/artifacts').catch(e => ({error: e.message})),
+    get('/api/usage/services').catch(() => ({items: []}))
   ]);
   const ts = turns.items || [];
+  const svcUsage = (serviceUsage.items || []).find(x => x.deployment_id === session.deployment_id) || {};
   const sessionVersion = (versions.items || []).find(v => v.id === session.version_id);
   const versionSeq = sessionVersion?.seq;
   const resumedTurns = new Set(ts.map(turn => turn.resume_of));
   const fs = files.items || [];
-  const artifactRows = (artifacts.items || []).map(a => `<tr><td>${esc(a.name)}</td><td>v${a.file_version}</td><td>${esc(new Date(a.expires_at).toLocaleString())}</td><td class="mono">${esc(a.execution_id)}</td><td><button class="btn small" data-artifact-download="${esc(a.id)}" data-artifact-name="${esc(a.name)}">下载</button>${session.project_id ? ` <button class="btn small" data-artifact-share="${esc(a.id)}">共享到本项目</button>` : ''}</td></tr>`).join('');
+  const artifactList = artifacts.items || [];
+  const artifactByName = new Map(artifactList.map(a => [a.name, a]));
+  const fileNames = new Set(fs.map(f => f.name));
+  const artifactOnly = artifactList.filter(a => !fileNames.has(a.name));
+  const mergedFileRows = fs.map(f => {
+    const artifact = artifactByName.get(f.name);
+    const isArtifact = !!(f.artifact || artifact);
+    return `<tr><td><b>${esc(f.name)}</b>${isArtifact ? ' <span class="tag">产物</span>' : ''}</td><td>v${esc(f.version)}</td><td>${esc(isArtifact ? '执行产物' : '工作文件')}</td><td>${artifact ? esc(new Date(artifact.expires_at).toLocaleString()) : '-'}</td><td class="mono small">${artifact ? esc(String(artifact.execution_id || '').slice(0, 12)) : '-'}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button>${artifact && session.project_id ? `<button class="btn small" data-artifact-share="${esc(artifact.id)}">共享到本项目</button>` : ''}</div></td></tr>`;
+  }).join('') + artifactOnly.map(a => `<tr><td><b>${esc(a.name)}</b> <span class="tag">产物</span></td><td>v${esc(a.file_version)}</td><td>执行产物</td><td>${esc(new Date(a.expires_at).toLocaleString())}</td><td class="mono small">${esc(String(a.execution_id || '').slice(0, 12))}</td><td><div class="actions"><button class="btn small" data-artifact-download="${esc(a.id)}" data-artifact-name="${esc(a.name)}">下载</button>${session.project_id ? `<button class="btn small" data-artifact-share="${esc(a.id)}">共享到本项目</button>` : ''}</div></td></tr>`).join('');
+  const hasFileOrArtifact = fs.length || artifactOnly.length;
   view.innerHTML = pageHead((session.debug ? '调试会话 ' : '会话 ') + id.slice(0, 8), `服务版本 ${versionSeq ? 'v' + versionSeq : session.version_id.slice(0,6)} · ${session.state} · ${session.application_id ? '客户应用 / ' + (session.end_user_id || '最终用户') : (session.debug ? '调试 Harness' : '开发者会话')}`,
     `${session.deployment_id && !session.debug ? '<button class="btn" id="session-service">打开服务</button>' : ''}<button class="btn" id="back-sessions">${session.debug ? '返回智能体' : '返回会话存储'}</button>${session.state === 'ACTIVE' ? '<button class="btn danger" id="close-session">关闭会话</button>' : ''}`) +
     (!session.debug ? `<div class="notice" style="margin-bottom:12px">固定版本 v${esc(versionSeq || '—')} · 修订 ${esc(session.service_revision_id?.slice(0, 8) || '—')} · ${esc(runtimeLabel(session.runtime_config?.runtime_kind || sessionVersion?.runtime_kind || ''))}</div>` : '') +
     (session.debug ? `<div class="notice" style="margin-bottom:12px"><b>调试会话</b>由智能体调试临时创建，不占用智能体服务的会话存储；关闭后可随时从智能体重新发起。</div>` : '') +
-    `<div class="grid g2"><div class="card"><h2>轮次</h2>${approvals.error ? `<div class="notice warn" role="alert">审批读取失败：${esc(approvals.error)}</div>` : ''}${(approvals.items || []).length ? `<div class="notice warn" style="margin-bottom:10px"><b>本会话待审批</b>${(approvals.items || []).map(a => `<div class="listrow"><div><b>${esc(a.kind)}</b><span>${esc(String((a.payload || {})._policy?.reason || (a.payload || {}).reason || (a.payload || {}).code || (a.payload || {}).url || '').slice(0, 90))}</span></div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}">批准</button><button class="btn small danger" data-reject="${esc(a.id)}">拒绝</button></div></div>`).join('')}</div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${sessionVersion?.mode === 'configured' && ['RUNNING','RECOVERING'].includes(t.state) ? (t.pause_requested ? '<span class="small muted">等待安全点</span>' : `<button class="btn small" data-pause="${esc(t.id)}">暂停</button>`) : ''}${['QUEUED','RUNNING','RECOVERING','PAUSED'].includes(t.state) && !resumedTurns.has(t.id)?`<button class="btn small danger" data-cancel="${esc(t.id)}">取消</button>`:''}${['FAILED','PAUSED'].includes(t.state) && !resumedTurns.has(t.id) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
+    (!session.debug ? `<div class="stats"><div class="stat"><span>会话状态</span><b style="font-size:18px">${esc(session.state)}</b><small>${esc(runtimeLabel(session.runtime_config?.runtime_kind || sessionVersion?.runtime_kind || ''))}</small></div><div class="stat"><span>轮次</span><b>${ts.length}</b><small>成功 ${ts.filter(t => t.state === 'SUCCEEDED').length}</small></div><div class="stat"><span>Workspace 文件</span><b>${fs.length}</b><small>产物 ${(artifacts.items || []).length}</small></div><div class="stat"><span>服务用量</span><b>${svcUsage.turns ?? ts.length}</b><small>模型 ${svcUsage.model_calls ?? 0} 次 · ${svcUsage.input_tokens ?? 0}/${svcUsage.output_tokens ?? 0} tokens</small></div></div>` : '') +
+    `<div class="grid g2"><div class="card"><h2>轮次</h2>${approvals.error ? `<div class="notice warn" role="alert">审批读取失败：${esc(approvals.error)}</div>` : ''}${(approvals.items || []).length ? `<div class="card" style="border-color:var(--warn-line);background:var(--warn-soft);margin-bottom:12px"><h2 style="margin-bottom:10px">本会话待审批</h2>${(approvals.items || []).map(a => { const policy = approvalPolicy(a); return `<div class="approval-card" style="background:#fff"><div class="approval-head"><div><b>${esc(a.kind === 'loop' ? 'Loop 启动审批' : a.kind === 'tool' ? '工具调用审批' : a.kind || '审批')}</b><div class="small muted">策略层 ${esc(policy.layer)} · 版本 ${esc(policy.version)} · Job ${esc(String(a.parent_job_id || '').slice(0, 8))}</div></div><span class="badge warn">待审批</span></div><div class="reason"><b>触发原因：</b>${esc(String(policy.reason).slice(0, 300))}</div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}" type="button">批准</button><button class="btn small danger" data-reject="${esc(a.id)}" type="button">拒绝</button></div></div>`; }).join('')}<div class="small muted">批准后轮次继续执行；拒绝后轮次进入失败终态并记录策略原因。</div></div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${sessionVersion?.mode === 'configured' && ['RUNNING','RECOVERING'].includes(t.state) ? (t.pause_requested ? '<span class="small muted">等待安全点</span>' : `<button class="btn small" data-pause="${esc(t.id)}">暂停</button>`) : ''}${['QUEUED','RUNNING','RECOVERING','PAUSED'].includes(t.state) && !resumedTurns.has(t.id)?`<button class="btn small danger" data-cancel="${esc(t.id)}">取消</button>`:''}${['FAILED','PAUSED'].includes(t.state) && !resumedTurns.has(t.id) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
       <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
-      <div class="card"><h2>工作文件 / 产物</h2>${fs.length ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th></th></tr></thead><tbody>${fs.map(f => `<tr><td><b>${esc(f.name)}</b>${f.artifact?' <span class="tag">产物</span>':''}</td><td>v${f.version}</td><td><div class="actions"><button class="btn small" data-preview="${esc(f.name)}">预览</button><button class="btn small" data-download="${esc(f.name)}">下载</button><button class="btn small" data-history="${esc(f.name)}">历史</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无文件。')}
+      <div class="card"><h2>工作文件与产物</h2>
+        ${artifacts.error ? `<div class="notice warn">执行产物读取失败：${esc(artifacts.error)}</div>` : ''}
+        ${hasFileOrArtifact ? `<table class="table no-tools session-files-table"><thead><tr><th>文件</th><th>版本</th><th>来源</th><th>有效期至</th><th>执行</th><th>操作</th></tr></thead><tbody>${mergedFileRows}</tbody></table>` : empty('暂无文件或产物。')}
         <div class="row" style="margin-top:12px"><input class="input" id="file-name" placeholder="文件名" style="max-width:160px"><input type="file" id="file-input"><button class="btn" id="upload">上传</button></div><pre id="file-preview" class="hidden" style="max-height:260px;overflow:auto;background:#f8fafc;padding:10px;border-radius:8px"></pre></div></div>
-      <div class="card" style="margin-top:16px"><h2>执行产物</h2>${artifacts.error ? `<div class="notice warn">${esc(artifacts.error)}</div>` : artifactRows ? `<table class="table"><thead><tr><th>文件</th><th>版本</th><th>有效期至</th><th>执行</th><th></th></tr></thead><tbody>${artifactRows}</tbody></table>` : empty('暂无执行产物。')}</div>
       <div class="card" style="margin-top:16px"><h2>工具会话</h2><div class="small muted" style="margin-bottom:8px">Code/Browser 工具版本与调用记录；按工具版本复用独立运行环境；关闭工具会话后释放运行环境，已回写文件保留。</div>${(toolSessions.items || []).length ? `<table class="table"><thead><tr><th>工具版本</th><th>类型</th><th>状态</th><th>调用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${toolSessions.items.map(t => `<tr><td class="mono">${esc(t.tool_version_id)}</td><td>${esc(t.tool_kind || '-')}</td><td>${statusBadge(t.state)}</td><td>${t.invocation_count}</td><td>${new Date(t.last_used_at).toLocaleString()}</td><td><div class="actions"><button class="btn small" data-ts-invocations="${t.id}">调用记录</button>${t.state === 'ACTIVE' ? `<button class="btn small danger" data-ts-close="${t.id}">关闭</button>` : ''}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted">还没有工具会话。</div>'}</div>`;
   if ($('#session-service')) $('#session-service').onclick = () => nav('services', session.deployment_id);
   $('#back-sessions').onclick = () => session.debug
@@ -1961,7 +2293,7 @@ async function renderSession(id) {
     modal('关闭会话', '<p>关闭后不能继续发送消息，历史记录和文件保留。有活动轮次时请先取消或等待完成。</p><div id="close-error" class="notice warn hidden" role="alert"></div>', '<button class="btn danger" id="confirm-close">确认关闭会话</button>');
     $('#confirm-close').onclick = async () => {
       const b = $('#confirm-close'); b.disabled = true;
-      try { await post(`/api/sessions/${id}/close`, {}); closeModal(); await renderSession(id); }
+      try { await post(`/api/sessions/${id}/close`, {}); const send = $('#send-turn'); if (send) send.disabled = true; closeModal(); await renderSession(id); }
       catch(e) { if ($('#close-error')) { $('#close-error').textContent = e.message; $('#close-error').classList.remove('hidden'); } }
       finally { b.disabled = false; }
     };
@@ -2089,13 +2421,29 @@ async function renderApp(id) {
   const endUsers = [...new Set(ss.map(s => s.end_user_id).filter(Boolean))];
   const selectedService = activeRoute().service;
   const primaryBinding = bs.find(d => d.id === selectedService) || bs[0];
+  const bindingRevs = {};
+  await Promise.all(bs.map(async d => {
+    const revs = await get('/api/deployments/' + d.id + '/revisions').catch(() => ({items: []}));
+    bindingRevs[d.id] = (revs.items || [])[0] || null;
+  }));
+  const endpointCards = bs.map(d => {
+    const rev = bindingRevs[d.id] || {};
+    const cfg = rev.runtime_config || {};
+    const protocols = (cfg.protocols || [cfg.protocol || 'http']).map(protocolLabel);
+    return `<div class="call-card"><b>${esc(d.name)}</b><div class="small muted">${esc(runtimeLabel(cfg.runtime_kind || ''))} · 当前修订 r${esc(d.generation ?? '-')} · 协议 ${esc(protocols.join(' / ') || 'HTTP')}</div><div style="margin-top:8px"><div class="mono">POST /v1/endpoints/${esc(d.id)}/sessions</div>${protocols.includes('MCP') ? `<div class="mono">POST /v1/endpoints/${esc(d.id)}/mcp</div>` : ''}${protocols.includes('A2A') ? `<div class="mono">GET /v1/endpoints/${esc(d.id)}/a2a</div>` : ''}</div></div>`;
+  }).join('');
   view.innerHTML = pageHead(app.name, '客户应用通过服务端凭据绑定智能体服务；凭据只显示一次，浏览器不保存。',
     `<button class="btn" id="back-apps">返回列表</button><button class="btn" id="app-experience">体验配置</button>${lifecycleActions('applications', app)}<button class="btn primary" id="issue">签发凭据</button>`) +
     `<div class="grid g2"><div class="grid" style="gap:16px"><div class="card"><h2>接入概览</h2><div class="notice warn">应用凭据只显示一次。复制后放入客户后端环境变量；不要写入浏览器、前端代码包、localStorage/sessionStorage 或持久缓存。</div><pre class="codebox" style="margin-top:12px">AGENTONE_BASE_URL=${location.origin}
 AGENTONE_APP_ID=${esc(app.id)}
 AGENTONE_DEPLOYMENT_ID=${esc(primaryBinding ? primaryBinding.id : '<先绑定服务>')}
 AGENTONE_APP_TOKEN=••••••••••  # 仅服务端，签发时显示一次</pre><div class="small muted" style="margin-top:6px">应用 ID 与绑定服务 ID 已自动填充；令牌只在签发弹窗显示一次。</div></div>
-      <div class="card"><h2>服务绑定</h2>${bs.length ? `<table class="table"><thead><tr><th>服务</th><th>版本</th><th></th></tr></thead><tbody>${bs.map(d => `<tr><td><b>${esc(d.name)}</b></td><td>v${esc((d.active_version_id||'').slice(0,6))}</td><td><button class="btn small danger" data-unbind="${d.id}">解绑</button></td></tr>`).join('')}</tbody></table>` : empty('尚未绑定服务。')}
+      ${bs.length ? `<div class="card"><h2>外部调用入口</h2><p class="small muted">凭据只用于客户后端签名调用；HTTP、MCP、A2A 路径按绑定 Runtime 当前修订启用的协议提供。</p><div class="call-grid">${endpointCards}</div><pre class="codebox" style="margin-top:12px">POST ${location.origin}/v1/endpoints/${esc(primaryBinding ? primaryBinding.id : '<Runtime ID>')}/sessions
+Authorization: Bearer &lt;应用凭据&gt;
+X-AgentOne-End-User: &lt;最终用户&gt;
+X-AgentOne-Timestamp: &lt;Unix 秒&gt;
+X-AgentOne-Signature: &lt;HMAC-SHA256(application_id:end_user_id:timestamp)&gt;</pre></div>` : ''}
+      <div class="card"><h2>服务绑定与入口</h2>${bs.length ? `<table class="table"><thead><tr><th>Runtime</th><th>当前修订</th><th>支持的入口</th><th></th></tr></thead><tbody>${bs.map(d => { const rev = bindingRevs[d.id] || {}; const cfg = rev.runtime_config || {}; const protocols = (cfg.protocols || [cfg.protocol || 'http']).map(protocolLabel); return `<tr><td><b>${esc(d.name)}</b><div class="tiny muted mono">${esc(d.id)}</div></td><td>r${esc(d.generation ?? '-')}</td><td>${protocols.map(p => `<span class="tag gray">${esc(p)}</span>`).join(' ')}</td><td><button class="btn small danger" data-unbind="${d.id}">解绑</button></td></tr>`; }).join('')}</tbody></table>` : empty('尚未绑定 Runtime。')}
         <div class="row" style="margin-top:12px"><select class="select" id="bind-service" style="max-width:320px">${ds.map(d => `<option value="${esc(d.id)}" ${d.id === selectedService ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select><button class="btn" id="bind">绑定服务</button></div></div></div>
       <div class="grid" style="gap:16px"><div class="card"><h2>凭据</h2>${cs.length ? `<table class="table"><thead><tr><th>标签</th><th>状态</th><th></th></tr></thead><tbody>${cs.map(c => `<tr><td>${esc(c.label || '-')}</td><td>${statusBadge(c.state)}</td><td><button class="btn small danger" data-revoke="${c.id}">撤销</button></td></tr>`).join('')}</tbody></table>` : empty('还没有凭据。')}</div>
         <div class="card"><h2>最终用户</h2>${endUsers.length ? `<div class="list">${endUsers.map(u => `<div class="listrow"><div><b>${esc(u)}</b><span>${ss.filter(s=>s.end_user_id===u).length} 个会话</span></div><span class="badge ok">隔离范围</span></div>`).join('')}</div>` : '<div class="small muted">还没有最终用户会话。最终用户必须由客户后端断言。</div>'}</div>
@@ -2402,9 +2750,10 @@ async function renderKnowledgeBase(id) {
     </div><div class="small muted" style="margin-top:8px">配置只影响之后上传的新版本；已有版本按各自的分块参数保留。文档 ${base.documents} 个，${fmtBytes(base.bytes)}。</div></div>
     <div class="card"><h2>上传文档</h2><div class="row"><input type="file" id="kn-file" accept=".pdf,.docx,.md,.markdown,.html,.htm,.txt"><button class="btn primary" id="kn-upload">上传并解析</button></div>
       <div class="small muted" style="margin-top:8px">支持 PDF（文本层，扫描件暂不支持）、DOCX、Markdown、HTML、TXT，单文件 ≤10 MiB。上传后异步分块与建立索引。</div></div>
-    <div class="card"><h2>文档</h2>${docs.length ? `<table class="table"><thead><tr><th>文档</th><th>类型</th><th>大小</th><th>版本</th><th>处理</th><th>分块</th><th></th></tr></thead><tbody>${docs.map(d => `<tr><td><b>${esc(d.original_name || d.title)}</b></td><td>${esc(d.source_type || 'text')}</td><td>${fmtBytes(d.bytes)}</td><td>v${d.version_seq || d.revision || '?'}</td><td>${d.ingestion_state ? statusBadge(d.ingestion_state) : '<span class="small muted">-</span>'}${d.ingestion_error ? `<div class="small muted">${esc(String(d.ingestion_error).slice(0, 60))}</div>` : ''}</td><td>${d.chunk_count ?? '-'}</td><td><div class="actions"><button class="btn small" data-kn-chunks="${d.id}">分块</button><button class="btn small" data-kn-source="${d.id}">原文</button><button class="btn small" data-kn-replace="${d.id}">新版本</button>${d.ingestion_state === 'FAILED' ? `<button class="btn small" data-kn-retry="${d.id}">重试</button>` : ''}<button class="btn small danger" data-kn-lifecycle="${d.id}">删除</button></div></td></tr>`).join('')}</tbody></table>` : empty('还没有文档。上传后在这里查看解析和分块状态。')}</div>
+    <div class="card"><h2>文档</h2>${docs.length ? `<table class="table"><thead><tr><th>文档</th><th>类型</th><th>大小</th><th>版本</th><th>处理</th><th>分块</th><th></th></tr></thead><tbody>${docs.map(d => { const total = Number(d.ingestion_total_chunks || 0); const done = Number(d.ingestion_progress_chunks || 0); const pct = total ? Math.min(100, Math.round(done * 100 / total)) : 0; const progress = d.ingestion_state === 'RUNNING' && total ? `<div class="small muted" style="margin-top:4px">${done}/${total} 块</div><div style="width:110px;height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:3px" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}"><div style="width:${pct}%;height:100%;background:var(--brand,#e60012);transition:width .3s"></div></div>` : ''; return `<tr><td><b>${esc(d.original_name || d.title)}</b></td><td>${esc(d.source_type || 'text')}</td><td>${fmtBytes(d.bytes)}</td><td>v${d.version_seq || d.revision || '?'}</td><td>${d.ingestion_state ? statusBadge(d.ingestion_state) : '<span class="small muted">-</span>'}${progress}${d.ingestion_error ? `<div class="small muted">${esc(String(d.ingestion_error).slice(0, 60))}</div>` : ''}</td><td>${d.chunk_count ?? '-'}</td><td><div class="actions"><button class="btn small" data-kn-chunks="${d.id}">分块</button><button class="btn small" data-kn-source="${d.id}">原文</button><button class="btn small" data-kn-replace="${d.id}">新版本</button>${d.ingestion_state === 'FAILED' ? `<button class="btn small" data-kn-retry="${d.id}">重试</button>` : ''}<button class="btn small danger" data-kn-lifecycle="${d.id}">删除</button></div></td></tr>`; }).join('')}</tbody></table>` : empty('还没有文档。上传后在这里查看解析和分块状态。')}</div>
     <div class="card"><h2>检索调试</h2><div class="row"><input class="input" id="kn-query" placeholder="输入问题，查看命中分块与分数" style="max-width:420px"><button class="btn primary" id="kn-search">检索</button></div><div id="kn-results" class="small muted" style="margin-top:10px"></div></div>
     <input type="file" id="kn-replace-file" accept=".pdf,.docx,.md,.markdown,.html,.htm,.txt" hidden>`;
+  const goKnowledgeTab = tab => nav('knowledge', id, tab ? {tab} : {});
   $('#kb-back').onclick = () => nav('knowledge');
   if ($('#kb-delete')) $('#kb-delete').onclick = async () => {
     try { await post(`/api/knowledge/bases/${id}/delete`, {}); toast('知识库已删除'); nav('knowledge'); }
@@ -2417,7 +2766,7 @@ async function renderKnowledgeBase(id) {
         chunk_size: Number($('#kbc-size').value), chunk_overlap: Number($('#kbc-overlap').value),
         embedding_connection_id: embedding === '__none' ? null : (embedding || null),
       });
-      toast('配置已保存'); nav('knowledge', id);
+      toast('配置已保存'); goKnowledgeTab('配置');
     } catch (e) { toast(e.message); }
   };
   $('#kn-upload').onclick = async () => {
@@ -2428,7 +2777,7 @@ async function renderKnowledgeBase(id) {
       const result = await post(`/api/knowledge/bases/${id}/documents`, {
         name: file.name, mime: file.type, content_b64}, 120000);
       toast(`已上传，提取 ${result.chars} 字`);
-      nav('knowledge', id);
+      goKnowledgeTab('文档');
     } catch (e) { toast(e.message); }
   };
   $$('[data-kn-chunks]').forEach(b => b.onclick = async () => {
@@ -2469,18 +2818,18 @@ async function renderKnowledgeBase(id) {
       const content_b64 = await knReadFile(file);
       await post(`/api/knowledge/${docId}/upload`, {
         name: file.name, mime: file.type, content_b64}, 120000);
-      toast('已上传新版本'); nav('knowledge', id);
+      toast('已上传新版本'); goKnowledgeTab('文档');
     } catch (e) { toast(e.message); }
   };
   $$('[data-kn-retry]').forEach(b => b.onclick = async () => {
-    try { await post(`/api/knowledge/${b.dataset.knRetry}/reingest`, {}); toast('已重新排队'); nav('knowledge', id); }
+    try { await post(`/api/knowledge/${b.dataset.knRetry}/reingest`, {}); toast('已重新排队'); goKnowledgeTab('文档'); }
     catch (e) { toast(e.message); }
   });
   $$('[data-kn-lifecycle]').forEach(b => b.onclick = async () => {
     try {
       await post(`/api/knowledge/${b.dataset.knLifecycle}/lifecycle`, {action: 'offline'});
       await post(`/api/knowledge/${b.dataset.knLifecycle}/lifecycle`, {action: 'delete'});
-      toast('已删除'); nav('knowledge', id);
+      toast('已删除'); goKnowledgeTab('文档');
     } catch (e) { toast(e.message); }
   });
   $('#kn-search').onclick = async () => {
@@ -2497,6 +2846,13 @@ async function renderKnowledgeBase(id) {
   detailTabs([{label: '配置', indexes: [0]},
               {label: '文档', indexes: [1, 2, 4]},
               {label: '检索调试', indexes: [3]}]);
+  if (docs.some(d => d.ingestion_state === 'RUNNING')) {
+    if (knowledgePoll) clearTimeout(knowledgePoll);
+    knowledgePoll = setTimeout(() => {
+      const cur = activeRoute();
+      if (cur.route === 'knowledge' && cur.param === id) renderKnowledgeBase(id);
+    }, 2000);
+  }
 }
 
 async function skillFilesFromInput(input) {
@@ -2907,11 +3263,27 @@ async function renderApiDocs() {
 
 async function renderModels() {
   setCrumb('模型网关');
-  const models = await get('/api/model-connections');
-  view.innerHTML = pageHead('模型网关', '注册、测试和管理对话与 Embedding 连接。', '') +
-    `<div class="card" style="grid-column:1/-1"><h2>模型连接</h2><div class="formgrid"><div class="field"><label>名称</label><input class="input" id="mc-name" placeholder="我的模型"></div><div class="field"><label for="mc-kind">类型</label><select class="select" id="mc-kind"><option value="chat">对话</option><option value="embedding">Embedding</option></select></div><div class="field hidden" id="mc-dimensions-field"><label for="mc-dimensions">向量维度</label><input id="mc-dimensions" class="input" type="number" min="1" max="8192" value="1024"></div><div class="field"><label>协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option><option value="ollama" disabled>Ollama</option></select></div><div class="field"><label>Base URL</label><input class="input" id="mc-base" placeholder="https://api.example.com"></div><div class="field"><label>模型名</label><input class="input" id="mc-model" placeholder="claude-sonnet-4-6"></div><div class="field"><label>API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空"></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create">创建连接</button></div></div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>Base URL</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}</td><td class="mono">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button>${componentActions('models', m)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>`;
+  const [models, originsResp] = await Promise.all([
+    get('/api/model-connections'),
+    get('/api/model-origins').catch(() => ({items: []}))
+  ]);
+  const origins = (originsResp.items || []).filter(o => o.state === 'ACTIVE');
+  const originOptions = origins.map(o => `<option value="${esc(o.origin)}" data-id="${esc(o.id)}" data-builtin="${o.builtin ? '1' : '0'}">${esc(o.name)} · ${esc(o.origin)}</option>`).join('');
+  view.innerHTML = pageHead('模型网关', '注册、测试和管理对话与 Embedding 连接；模型来源由平台统一批准，租户只需从已批准来源中选择。', '') +
+    `<div class="card" style="grid-column:1/-1"><h2>模型连接</h2>
+      ${origins.length ? '' : '<div class="notice warn" style="margin-bottom:12px">平台尚未配置可用模型来源，请联系平台管理员在「管理控制台 → 模型来源」中添加。</div>'}
+      <div class="formgrid">
+        <div class="field"><label for="mc-name">名称</label><input class="input" id="mc-name" placeholder="我的模型"></div>
+        <div class="field"><label for="mc-kind">类型</label><select class="select" id="mc-kind"><option value="chat">对话</option><option value="embedding">Embedding</option></select></div>
+        <div class="field hidden" id="mc-dimensions-field"><label for="mc-dimensions">向量维度</label><input id="mc-dimensions" class="input" type="number" min="1" max="8192" value="1024"></div>
+        <div class="field"><label for="mc-provider">协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option><option value="ollama" disabled>Ollama</option></select></div>
+        <div class="field"><label for="mc-origin">模型来源</label><select class="select" id="mc-origin" ${origins.length ? '' : 'disabled'}><option value="">${origins.length ? '请选择已批准的模型来源' : '暂无已批准模型来源'}</option>${originOptions}</select><div class="hint">来源由平台管理员统一批准；如需接入新的模型域名，请联系平台管理员在「管理控制台 → 模型来源」添加。</div></div>
+        <div class="field"><label for="mc-model">模型名</label><input class="input" id="mc-model" placeholder="例如：qwen2.5-7b"></div>
+        <div class="field"><label for="mc-key">API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空；外部来源通常必填"></div>
+        <div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create" ${origins.length ? '' : 'disabled'}>创建连接</button></div>
+      </div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>来源</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}</td><td class="mono small">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button>${componentActions('models', m)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>`;
   bindComponentActions(async () => { await renderModels(); attachTableTools(); enhanceResourceForms(); });
-  $('#mc-kind').onchange = () => {
+  const syncEmbeddingFields = () => {
     const embedding = $('#mc-kind').value === 'embedding';
     const provider = $('#mc-provider');
     provider.querySelector('[value="ollama"]').disabled = !embedding;
@@ -2919,18 +3291,35 @@ async function renderModels() {
     if (provider.selectedOptions[0]?.disabled) provider.value = embedding ? 'ollama' : 'openai';
     $('#mc-dimensions-field').classList.toggle('hidden', !embedding);
   };
+  $('#mc-kind').onchange = syncEmbeddingFields;
+  $('#mc-origin').onchange = () => {
+    const origin = $('#mc-origin').value || '';
+    if (origin.includes('agentone-embedder')) {
+      $('#mc-kind').value = 'embedding';
+      syncEmbeddingFields();
+    } else if (origin.includes('agentone-vllm')) {
+      if ($('#mc-kind').value !== 'embedding') {
+        $('#mc-kind').value = 'chat';
+        syncEmbeddingFields();
+        $('#mc-provider').value = 'openai';
+      }
+    }
+  };
   $('#mc-create').onclick = async () => {
+    const baseUrl = $('#mc-origin').value;
+    if (!baseUrl) return toast('请选择已批准的模型来源');
     const button = $('#mc-create');
     button.disabled = true;
     try {
       await post('/api/model-connections', {
         name: $('#mc-name').value, provider: $('#mc-provider').value,
-        base_url: $('#mc-base').value, model: $('#mc-model').value,
+        base_url: baseUrl, model: $('#mc-model').value,
         api_key: $('#mc-key').value, model_kind: $('#mc-kind').value,
         embedding_dimensions: $('#mc-kind').value === 'embedding' ? Number($('#mc-dimensions').value) : null
       });
       $('#mc-key').value = '';
-      closeModal(); toast('已创建');
+      closeModal();
+      toast('模型连接已创建');
       await renderModels(); attachTableTools(); enhanceResourceForms();
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
@@ -3087,9 +3476,30 @@ async function renderMemoryInstance(id) {
       } catch (e) { toast(e.message); button.disabled = false; }
     };
   });
+  const decideMemoryChange = action => async event => {
+    const button = event.currentTarget;
+    const changeId = action === 'accept' ? button.dataset.changeAccept : button.dataset.changeReject;
+    if (!changeId) return;
+    button.disabled = true;
+    try {
+      await post(`/api/memory/changes/${changeId}/${action}`, {});
+      toast(action === 'accept' ? '已接受删除提案' : '已拒绝删除提案');
+      await renderMemoryInstance(id);
+    } catch (e) { toast(e.message); button.disabled = false; }
+  };
+  $$('[data-change-accept]').forEach(b => b.onclick = decideMemoryChange('accept'));
+  $$('[data-change-reject]').forEach(b => b.onclick = decideMemoryChange('reject'));
   bindComponentActions(async () => { await renderMemoryInstance(id); });
 }
 
+function usageKindLabel(kind) {
+  return ({
+    turn: '对话轮次', model_call: '模型调用', tool_call: '工具调用',
+    model_input_tokens: '输入 Token', model_output_tokens: '输出 Token',
+    input_tokens: '输入 Token', output_tokens: '输出 Token',
+    session: '新建会话', file: '文件操作', workspace_bytes: 'Workspace 存储'
+  }[kind] || kind);
+}
 async function renderUsage() {
   setCrumb('用量与审计');
   const [u, modelUsage, quotas, notes, ops, serviceUsage] = await Promise.all([
@@ -3120,8 +3530,8 @@ async function renderUsage() {
     : '（未配置单价，仅统计 Token）';
   const poolTargetRows = (ops.pool_targets || []).map(t =>
       `<dt>池目标 ${t.profile !== 'default' ? esc(t.profile.slice(0,12)) : ''}</dt><dd class="mono">desired=${t.desired} · ready=${t.ready} · pending=${t.pending} · weight=${t.weight}</dd>`).join('');
-  view.innerHTML = pageHead('用量与审计', '真实用量、配额、运行观测与通知' + (priced ? '；启用单价估算（非账单）。' : '；未配置单价，未接入计费/账单。'), '') +
-    `<div class="stats">${Object.entries(totals).map(([k,v])=>`<div class="stat"><span>${esc(k)}</span><b>${v}</b><small>平台计数</small></div>`).join('') || `<div class="stat"><span>暂无用量</span><b>0</b><small>还没有执行记录</small></div>`}</div>
+  view.innerHTML = pageHead('用量与审计', '查看当前账号的服务与模型用量、配额、运行观测和事件通知' + (priced ? '；按配置单价估算费用（非账单）。' : '；未配置单价，仅统计 Token，不生成账单。'), '') +
+    `<div class="stats">${Object.entries(totals).map(([k,v])=>`<div class="stat"><span>${esc(usageKindLabel(k))}</span><b>${v}</b><small>累计用量</small></div>`).join('') || `<div class="stat"><span>暂无用量</span><b>0</b><small>还没有执行记录</small></div>`}</div>
      <div class="card"><h2>按服务用量 <span class="small muted">${costNote}</span></h2>${serviceRows.length ? `<table class="table"><thead><tr><th>服务</th><th>模式</th><th>轮次</th><th>模型调用</th><th>输入 Tokens</th><th>输出 Tokens</th>${priced ? '<th>估算成本</th>' : ''}</tr></thead><tbody>${serviceRows.map(s=>`<tr><td><b>${esc(s.name)}</b><div class="tiny muted mono">${esc(String(s.deployment_id||'').slice(0,8))}</div></td><td>${esc(s.service_mode)}</td><td>${s.turns}</td><td>${s.model_calls}</td><td>${s.input_tokens}</td><td>${s.output_tokens}</td>${priced ? `<td>${fmtCost(s.estimated_cost)}</td>` : ''}</tr>`).join('')}</tbody></table>` : empty('还没有服务用量记录。')}</div>
      <div class="grid g2">
        <div class="card"><h2>配额</h2><table class="table"><thead><tr><th>项目</th><th>当前上限</th><th>默认 / 范围</th><th>设置</th></tr></thead><tbody>${(quotas.items||[]).map(item => `<tr><td>${esc(labels[item.key] || item.key)}${usage[item.key] !== undefined ? ` <span class="small muted">已用 ${usage[item.key]}</span>` : ''}</td><td>${item.limit}${item.override ? ' <span class="tag">自定义</span>' : ''}</td><td class="small muted">${item.default} · ${item.min}-${item.max}</td><td><input class="input" type="number" min="${item.min}" max="${item.max}" value="${item.limit}" data-quota="${esc(item.key)}" style="max-width:120px"></td></tr>`).join('')}</tbody></table><div class="row" style="margin-top:10px"><button class="btn primary" id="quota-save">保存配额</button><span class="small muted">保存后立即生效；等于默认值时移除自定义。</span></div></div>
@@ -3136,7 +3546,7 @@ async function renderUsage() {
       </div><div class="small muted" style="margin-top:8px">Webhook 由服务端调用，私网地址默认拒绝（与 MCP 出口 allowlist 共用）；签名头 X-AgentOne-Signature=sha256=HMAC(body)。</div>
       ${(notes.items||[]).length ? `<table class="table" style="margin-top:10px"><thead><tr><th>URL</th><th>事件</th><th>签名</th><th></th></tr></thead><tbody>${notes.items.map(n => `<tr><td class="mono">${esc(n.url)}</td><td>${(n.events||[]).join(', ')}</td><td>${n.has_secret ? '已配置' : '无'}</td><td><div class="actions"><button class="btn small" data-note-test="${n.id}">测试</button><button class="btn small danger" data-note-del="${n.id}">删除</button></div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">还没有通知渠道。</div>'}</div>
      <div class="card"><h2>模型用量 · 最近 ${modelUsage.window_days} 天 <span class="small muted">${costNote}</span></h2>${modelUsage.items.length ? `<table class="table"><thead><tr><th>连接</th><th>用途</th><th>成功</th><th>失败</th><th>输入 / 输出 Token</th><th>平均耗时</th>${priced ? '<th>估算成本</th>' : ''}</tr></thead><tbody>${modelUsage.items.map(item => `<tr><td>${esc(item.name || (item.connection_id ? '历史连接' : '平台默认模型'))}</td><td>${item.source === 'memory' ? 'Memory 抽取' : '服务推理'}</td><td>${item.succeeded}</td><td>${item.failed}</td><td>${item.input_tokens} / ${item.output_tokens}</td><td>${item.average_latency_ms} ms</td>${priced ? `<td>${fmtCost(item.estimated_cost)}</td>` : ''}</tr>`).join('')}</tbody></table>` : empty('近 7 天尚无模型用量。')}</div>
-     <div class="card"><h2>最近用量</h2>${(u.recent||[]).length ? `<table class="table"><thead><tr><th>类型</th><th>数量</th><th>时间</th></tr></thead><tbody>${u.recent.map(x=>`<tr><td>${esc(x.kind)}</td><td>${x.quantity} ${esc(x.unit)}</td><td>${new Date(x.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无用量。')}</div>`;
+     <div class="card"><h2>最近计量事件</h2>${(u.recent||[]).length ? `<table class="table"><thead><tr><th>类型</th><th>数量</th><th>时间</th></tr></thead><tbody>${u.recent.map(x=>`<tr><td>${esc(usageKindLabel(x.kind))}</td><td>${x.quantity} ${esc(({count:'次',tokens:'Tokens',bytes:'Bytes'}[x.unit]||x.unit||'次'))}</td><td>${new Date(x.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无用量。')}</div>`;
   $('#quota-save').onclick = async () => {
     const updates = {};
     $$('[data-quota]').forEach(input => { updates[input.dataset.quota] = Number(input.value); });
@@ -3161,14 +3571,14 @@ async function renderUsage() {
 }
 
 async function renderTenant(param) {
-  setCrumb('租户与配额');
+  setCrumb('租户与成员');
   const me = ME || await get('/api/me');
   ME = me;
   const platformAdmin = Boolean(me.platform_admin || me.role === 'admin');
   const tenantAdmin = Boolean(me.tenant_admin)
     || (me.tenants || []).some(t => t.role === 'admin');
   if (!platformAdmin && !tenantAdmin) {
-    view.innerHTML = pageHead('租户与配额', '仅平台管理员或租户管理员可用。', '') +
+    view.innerHTML = pageHead('租户与成员', '仅平台管理员或租户管理员可用。', '') +
       '<div class="notice warn">当前账号没有租户管理权限；资源范围仍由账户所属租户决定。</div>';
     return;
   }
@@ -3190,21 +3600,95 @@ async function renderTenant(param) {
   const t = allTenants.find(x => x.id === selected)
     || {id: selected, name: selected, state: 'ACTIVE'};
   const rows = members.items || [];
-  const tenantList = `<div class="card" style="margin-bottom:16px"><h2>${platformAdmin ? '租户' : '我管理的租户'}</h2><div class="small muted">${platformAdmin ? '平台管理员可管理全部租户；新建租户后，创建者成为该租户的第一名管理员。' : '租户管理员只管理自己所属的租户；不能查看其他租户的成员或配额。'}</div>
-    <table class="table" style="margin-top:10px"><thead><tr><th>名称</th><th>ID</th><th>状态</th>${platformAdmin ? '<th>成员</th>' : ''}<th></th></tr></thead><tbody>${allTenants.length ? allTenants.map(x => `<tr><td><b>${esc(x.name)}</b></td><td class="mono tiny">${esc(x.id)}</td><td>${statusBadge(x.state)}</td>${platformAdmin ? `<td>${x.member_count ?? '-'}</td>` : ''}<td><button class="btn small ${x.id === selected ? 'primary' : ''}" data-tenant-open="${esc(x.id)}">${x.id === selected ? '当前' : '查看'}</button></td></tr>`).join('') : empty('还没有租户。')}</tbody></table></div>`;
-  view.innerHTML = pageHead('租户与配额', '租户是部署与隔离边界；成员、角色和配额按租户生效。平台角色与租户角色相互独立。',
+  const tenantCards = allTenants.length
+    ? `<div class="tenant-grid" role="list">${allTenants.map(x => `<button type="button" role="listitem" class="tenant-card${x.id === selected ? ' active' : ''}" data-tenant-open="${esc(x.id)}">
+        <div class="tenant-card-top"><b>${esc(x.name)}</b>${statusBadge(x.state || 'ACTIVE')}</div>
+        <div class="small muted mono">${esc(x.id)}</div>
+        <div class="tenant-card-foot">${platformAdmin ? `${x.member_count ?? 0} 名成员` : '当前管理的租户'}${x.id === selected ? ' · 正在查看' : ''}</div>
+      </button>`).join('')}</div>`
+    : `<div class="card">${empty('还没有租户。')}</div>`;
+  const roleLabel = role => role === 'admin' ? '<span class="badge ok">租户管理员</span>' : '<span class="badge gray">成员</span>';
+  view.innerHTML = pageHead('租户与成员', '租户是资源隔离与配额边界；在租户内创建登录用户并分配角色，用户使用用户名和密码登录控制台。',
     (platformAdmin ? '<button class="btn primary" id="tenant-create">创建租户</button>' : '')) +
-    tenantList +
-    `<div class="grid g2"><div class="card"><h2>${esc(t.name)} · 成员</h2><div class="small muted" style="margin-bottom:8px">角色仅作用于本租户，不改变平台角色；至少保留一名租户管理员。</div>${members.error ? `<div class="notice warn">${esc(members.error)}</div>` : rows.length ? `<table class="table"><thead><tr><th>用户名</th><th>角色</th><th>加入时间</th><th></th></tr></thead><tbody>${rows.map(m => `<tr><td><b>${esc(m.username)}</b><div class="tiny muted mono">${esc(String(m.user_id).slice(0,8))}</div></td><td>${statusBadge((m.role || 'user').toUpperCase())}</td><td>${new Date(m.created_at).toLocaleString()}</td><td><div class="actions">${m.role === 'admin' ? `<button class="btn small" data-member-role="${esc(m.user_id)}" data-role="user">设为成员</button>` : `<button class="btn small primary" data-member-role="${esc(m.user_id)}" data-role="admin">设为租户管理员</button>`}<button class="btn small danger" data-member-remove="${esc(m.user_id)}">移除</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无成员。')}</div>
-      <div class="card"><h2>租户配额</h2><div class="small muted" style="margin-bottom:8px">按租户合计限制；留空表示不设该项上限。版本与活动会话为计数上限，用量为累计上限。</div>${quota.error ? `<div class="notice warn">${esc(quota.error)}</div>` : `<table class="table no-tools"><thead><tr><th>项目</th><th>上限</th></tr></thead><tbody>${[['version_limit','版本上限'],['session_limit','活动会话上限'],['usage_limit','累计用量上限']].map(([k,label]) => `<tr><td>${label}</td><td><input class="input" type="number" min="0" style="max-width:140px" data-tenant-quota="${k}" value="${quota[k] == null ? '' : quota[k]}"></td></tr>`).join('')}</tbody></table><div class="row" style="margin-top:10px"><button class="btn primary" id="tenant-quota-save">保存配额</button><span class="small muted">保存后新请求立即按新上限校验。</span></div>`}</div></div>
-    <div class="card" style="margin-top:16px"><h2>添加已有账户</h2><div class="small muted" style="margin-bottom:8px">账户是平台级身份，由平台管理员在「管理控制台」创建；这里按用户名把已有账户加入本租户，邀请不创建新身份。</div>
-      <div class="formgrid"><div class="field"><label for="tenant-member-name">用户名</label><input class="input" id="tenant-member-name" placeholder="输入已有账户的用户名"></div><div class="field"><label for="tenant-member-role">租户角色</label><select class="select" id="tenant-member-role"><option value="user">成员</option><option value="admin">租户管理员</option></select></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="tenant-member-add">添加成员</button></div></div></div>`;
-  if ($('#tenant-create')) $('#tenant-create').onclick = async () => {
-    const name = prompt('租户名称'); if (!name) return;
-    try { const r = await post('/api/admin/tenants', {name}); toast('租户已创建'); nav('tenant', r.id); }
-    catch (e) { toast(e.message); }
+    tenantCards +
+    `<div class="tenant-detail-head">
+      <div><h2>${esc(t.name)}</h2><div class="small muted">租户 ID <span class="mono">${esc(t.id)}</span> · 成员、角色与配额仅作用于本租户</div></div>
+      <div class="actions"><button class="btn primary" id="tenant-user-create">新建用户</button><button class="btn" id="tenant-existing-add">添加已有账号</button></div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><div class="row between"><h2>成员与权限</h2><span class="badge gray">${rows.length} 人</span></div>
+        <div class="small muted" style="margin-bottom:10px">成员可创建自己的智能体、Runtime 与应用；租户管理员可管理本租户成员、配额和策略。至少保留一名租户管理员。</div>
+        ${members.error ? `<div class="notice warn">${esc(members.error)}</div>` : rows.length ? `<table class="table"><thead><tr><th>用户</th><th>角色</th><th>加入时间</th><th>操作</th></tr></thead><tbody>${rows.map(m => `<tr><td><b>${esc(m.username)}</b>${m.user_id === me.id ? ' <span class="tag">我</span>' : ''}<div class="tiny muted mono">${esc(String(m.user_id).slice(0, 8))}</div></td><td>${roleLabel(m.role || 'user')}</td><td>${new Date(m.created_at).toLocaleString()}</td><td><div class="actions">${m.role === 'admin' ? `<button class="btn small" data-member-role="${esc(m.user_id)}" data-role="user">设为成员</button>` : `<button class="btn small" data-member-role="${esc(m.user_id)}" data-role="admin">设为管理员</button>`}<button class="btn small" data-member-password="${esc(m.user_id)}" data-username="${esc(m.username)}">重置密码</button><button class="btn small danger" data-member-remove="${esc(m.user_id)}" data-username="${esc(m.username)}">移除</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无成员。点击“新建用户”创建租户账号。')}
+      </div>
+      <div class="card"><h2>资源配额</h2><div class="small muted" style="margin-bottom:10px">控制该租户可创建的版本数、活动会话数与累计用量上限；留空表示不设该项上限。</div>
+        ${quota.error ? `<div class="notice warn">${esc(quota.error)}</div>` : `<table class="table no-tools"><thead><tr><th>配额项</th><th>上限</th></tr></thead><tbody>${[['version_limit','版本上限'],['session_limit','活动会话上限'],['usage_limit','累计用量上限']].map(([k,label]) => `<tr><td>${label}</td><td><input class="input" type="number" min="0" style="max-width:150px" data-tenant-quota="${k}" value="${quota[k] == null ? '' : quota[k]}" placeholder="不限制"></td></tr>`).join('')}</tbody></table><div class="form-actions"><button class="btn primary" id="tenant-quota-save">保存配额</button><span class="small muted">保存后新请求立即按新上限校验。</span></div>`}
+      </div>
+    </div>`;
+  if ($('#tenant-create')) $('#tenant-create').onclick = () => {
+    modal('创建租户', `<p class="form-intro">创建独立的租户空间，并为其生成第一名租户管理员账号；该管理员可直接使用用户名和密码登录控制台。</p>
+      <div class="field"><label for="tc-name">租户名称</label><input class="input" id="tc-name" placeholder="例如：华东销售事业部"></div>
+      <div class="field"><label for="tc-admin">管理员用户名</label><input class="input" id="tc-admin" autocomplete="off" placeholder="例如：sales-admin"></div>
+      <div class="formgrid"><div class="field"><label for="tc-password">初始密码</label><input class="input" id="tc-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></div><div class="field"><label for="tc-password2">确认密码</label><input class="input" id="tc-password2" type="password" autocomplete="new-password" placeholder="再次输入初始密码"></div></div>
+      <div class="small muted">创建后可继续在租户内新建成员、分配角色并配置资源配额。</div>`,
+      '<button class="btn primary" id="tc-submit">创建租户</button>');
+    $('#tc-submit').onclick = async () => {
+      const name = $('#tc-name').value.trim();
+      const username = $('#tc-admin').value.trim();
+      const password = $('#tc-password').value;
+      const confirm = $('#tc-password2').value;
+      if (!name) return toast('请输入租户名称');
+      if (!username) return toast('请输入管理员用户名');
+      if (password.length < 8) return toast('初始密码至少 8 位');
+      if (password !== confirm) return toast('两次输入的密码不一致');
+      const button = $('#tc-submit'); button.disabled = true;
+      try {
+        const r = await post('/api/admin/tenants', {name, admin_username: username, admin_password: password});
+        closeModal();
+        toast(`租户已创建，管理员 ${username} 可登录`);
+        nav('tenant', r.id);
+      } catch (e) { button.disabled = false; }
+    };
   };
   $$('[data-tenant-open]').forEach(b => b.onclick = () => nav('tenant', b.dataset.tenantOpen));
+  if ($('#tenant-user-create')) $('#tenant-user-create').onclick = () => {
+    modal(`新建用户 · ${t.name}`, `<p class="form-intro">在 <b>${esc(t.name)}</b> 下创建一个可直接登录控制台的账号。</p>
+      <div class="field"><label for="tu-name">用户名</label><input class="input" id="tu-name" autocomplete="off" placeholder="例如：builder-a"></div>
+      <div class="formgrid"><div class="field"><label for="tu-password">初始密码</label><input class="input" id="tu-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></div><div class="field"><label for="tu-password2">确认密码</label><input class="input" id="tu-password2" type="password" autocomplete="new-password" placeholder="再次输入初始密码"></div></div>
+      <div class="field"><label for="tu-role">角色</label><select class="select" id="tu-role"><option value="user">成员 · 创建并使用自己的资源</option><option value="admin">租户管理员 · 管理成员、配额与策略</option></select></div>
+      <div class="small muted">成员只能访问自己创建的资源；租户管理员可管理本租户成员、配额与策略。</div>`,
+      '<button class="btn primary" id="tu-submit">创建用户</button>');
+    $('#tu-submit').onclick = async () => {
+      const username = $('#tu-name').value.trim();
+      const password = $('#tu-password').value;
+      const confirm = $('#tu-password2').value;
+      const role = $('#tu-role').value;
+      if (!username) return toast('请输入用户名');
+      if (password.length < 8) return toast('初始密码至少 8 位');
+      if (password !== confirm) return toast('两次输入的密码不一致');
+      const button = $('#tu-submit'); button.disabled = true;
+      try {
+        await post(`/api/tenants/${selected}/users`, {username, password, role});
+        closeModal();
+        toast(`用户 ${username} 已创建`);
+        nav('tenant', selected);
+      } catch (e) { button.disabled = false; }
+    };
+  };
+  if ($('#tenant-existing-add')) $('#tenant-existing-add').onclick = () => {
+    modal(`添加已有账号 · ${t.name}`, `<p class="form-intro">如果账号已在平台其他租户中存在，可按用户名加入本租户并分配角色。</p>
+      <div class="field"><label for="tenant-member-name">用户名</label><input class="input" id="tenant-member-name" placeholder="输入已有账号的用户名"></div>
+      <div class="field"><label for="tenant-member-role">租户角色</label><select class="select" id="tenant-member-role"><option value="user">成员</option><option value="admin">租户管理员</option></select></div>`,
+      '<button class="btn primary" id="tenant-member-add">添加成员</button>');
+    $('#tenant-member-add').onclick = async () => {
+      const username = $('#tenant-member-name').value.trim();
+      if (!username) return toast('请输入用户名');
+      const button = $('#tenant-member-add'); button.disabled = true;
+      try {
+        await post(`/api/tenants/${selected}/members`, {username, role: $('#tenant-member-role').value});
+        closeModal(); toast('已添加到租户'); nav('tenant', selected);
+      } catch (e) { button.disabled = false; }
+    };
+  };
   $$('[data-member-role]').forEach(b => b.onclick = async () => {
     try {
       await api(`/api/tenants/${selected}/members/${b.dataset.memberRole}/role`,
@@ -3212,18 +3696,24 @@ async function renderTenant(param) {
       toast('角色已更新'); nav('tenant', selected);
     } catch (e) { toast(e.message); }
   });
-  if ($('#tenant-member-add')) $('#tenant-member-add').onclick = async () => {
-    const username = $('#tenant-member-name').value.trim();
-    if (!username) return toast('请输入用户名');
-    try {
-      const m = await post(`/api/tenants/${selected}/members`,
-        {username, role: $('#tenant-member-role').value});
-      toast('已添加成员 ' + (m.user_id ? String(m.user_id).slice(0, 8) : username));
-      nav('tenant', selected);
-    } catch (e) { toast(e.message); }
-  };
+  $$('[data-member-password]').forEach(b => b.onclick = () => {
+    modal(`重置密码 · ${b.dataset.username}`, `<p class="form-intro">为账号 <b>${esc(b.dataset.username)}</b> 设置新的登录密码；重置后该账号现有登录会话将失效。</p>
+      <div class="formgrid"><div class="field"><label for="mp-password">新密码</label><input class="input" id="mp-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></div><div class="field"><label for="mp-password2">确认新密码</label><input class="input" id="mp-password2" type="password" autocomplete="new-password" placeholder="再次输入新密码"></div></div>`,
+      '<button class="btn primary" id="mp-submit">重置密码</button>');
+    $('#mp-submit').onclick = async () => {
+      const password = $('#mp-password').value;
+      if (password.length < 8) return toast('新密码至少 8 位');
+      if (password !== $('#mp-password2').value) return toast('两次输入的密码不一致');
+      const button = $('#mp-submit'); button.disabled = true;
+      try {
+        await post(`/api/tenants/${selected}/members/${b.dataset.memberPassword}/password`, {password});
+        closeModal(); toast('密码已重置，现有会话已失效');
+      } catch (e) { button.disabled = false; }
+    };
+  });
   $$('[data-member-remove]').forEach(b => b.onclick = async () => {
-    if (!confirm('从本租户移除该成员？其账户仍保留，可再次被邀请。')) return;
+    const username = b.dataset.username || '该成员';
+    if (!confirm(`将 ${username} 从本租户移除？其账号仍保留，可再次加入。`)) return;
     try {
       await del(`/api/tenants/${selected}/members/${b.dataset.memberRemove}`);
       toast('已移除成员'); nav('tenant', selected);
@@ -3239,110 +3729,919 @@ async function renderTenant(param) {
   };
 }
 
+let policyLayer = 'loop';
+const POLICY_ACTIONS = {
+  loop: ['loop.execute'],
+  tool: ['tool.invoke', 'rag.query', 'tool.fs.write'],
+  app: ['endpoint.session.create', 'endpoint.call', 'endpoint.result.read',
+        'endpoint.stream.open', 'endpoint.file.write', 'endpoint.session.token',
+        'endpoint.protocol.discover']
+};
+const POLICY_TOOL_KINDS = [
+  {id: 'code', name: 'Code 执行'}, {id: 'browser', name: 'Browser 浏览器'},
+  {id: 'rag', name: '知识检索'}, {id: 'mcp', name: 'MCP 工具'}, {id: 'tool_fs', name: '文件写入'}
+];
+const POLICY_PROTOCOLS = [
+  {id: 'http', name: 'HTTP'}, {id: 'mcp', name: 'MCP'},
+  {id: 'a2a', name: 'A2A'}, {id: 'agui', name: 'AG-UI'}
+];
+const POLICY_LAYERS = {
+  loop: {name: '运行准入', short: 'Loop', desc: '控制智能体的启动运行：允许、需人工审批或拒绝。',
+         hint: '每次会话提交轮次前按本域规则判定；可按智能体、Runtime 或外部应用限定范围。'},
+  tool: {name: '工具与能力调用', short: 'Tool', desc: '控制工具调用、知识检索与文件写入；可按智能体、Runtime、外部应用或工具类型限定范围。',
+         hint: '工具执行前判定；本域支持人工审批，未被规则命中时沿用模型/工具版本既有审批设置。'},
+  app: {name: '外部应用接入', short: 'App', desc: '控制客户应用访问 Runtime Endpoint 的动作与协议；仅支持允许或拒绝。',
+         hint: '外部请求进入 Endpoint 前判定；可按外部应用、Runtime、协议与动作限定范围。'}
+};
+function policyActionLabel(action) {
+  return ({
+    'loop.execute': '启动运行',
+    'tool.invoke': '工具调用', 'rag.query': '知识检索', 'tool.fs.write': '文件写入',
+    'endpoint.session.create': '创建会话', 'endpoint.call': '提交调用',
+    'endpoint.result.read': '读取结果', 'endpoint.stream.open': '订阅事件',
+    'endpoint.file.write': '写文件', 'endpoint.session.token': '申请会话令牌',
+    'endpoint.protocol.discover': '协议发现', 'endpoint.read': '读取访问'
+  }[action] || action);
+}
+function policyToolLabel(kind) {
+  const found = POLICY_TOOL_KINDS.find(k => k.id === kind);
+  return found ? found.name : kind;
+}
+function policyProtocolLabel(p) {
+  const found = POLICY_PROTOCOLS.find(k => k.id === p);
+  return found ? found.name : protocolLabel(p);
+}
+function policyEffectMeta(effect) {
+  return ({
+    deny: {label: '拒绝', cls: 'danger', text: '拒绝'},
+    require_approval: {label: '需人工审批', cls: 'warn', text: '需审批'},
+    allow: {label: '允许', cls: 'ok', text: '允许'}
+  }[effect] || {label: effect || '-', cls: 'gray', text: effect || '-'});
+}
+function policyShort(id) { return String(id || '').slice(0, 8); }
+function policyName(map, id) { return map.get(id) || policyShort(id); }
+function buildPolicyMaps(agents, deployments, apps, members, mcpServers) {
+  const agentName = new Map(), runtimeName = new Map(), appName = new Map();
+  const memberName = new Map(), mcpName = new Map();
+  const agentsList = (agents || []).map(a => { agentName.set(a.id, a.name); return {id: a.id, name: a.name}; });
+  const deploymentsList = (deployments || []).map(d => { runtimeName.set(d.id, d.name); return {id: d.id, name: d.name}; });
+  const appsList = (apps || []).map(a => { appName.set(a.id, a.name); return {id: a.id, name: a.name}; });
+  const membersList = (members || []).map(m => { const name = m.username || m.name || m.user_id; memberName.set(m.user_id || m.id, name); return {id: m.user_id || m.id, name}; });
+  const mcpList = (mcpServers || []).filter(s => s.state !== 'OFFLINE').map(s => {
+    const tools = (s.tools || []).map(t => typeof t === 'string' ? t : (t && t.name)).filter(Boolean);
+    mcpName.set(s.id, s.name);
+    return {id: s.id, name: s.name, tools};
+  });
+  return {agentsList, deploymentsList, appsList, membersList, mcpList, agentName, runtimeName, appName, memberName, mcpName};
+}
+const POLICY_TARGET_META = {
+  workspace: {label: '工作空间（用户）', list: 'membersList', map: 'memberName'},
+  agent: {label: '智能体（Agent Harness）', list: 'agentsList', map: 'agentName'},
+  runtime: {label: '智能体运行时（Runtime）', list: 'deploymentsList', map: 'runtimeName'},
+  mcp: {label: '外部 MCP 服务', list: 'mcpList', map: 'mcpName'},
+  application: {label: '外部客户应用', list: 'appsList', map: 'appName'}
+};
+function policyTargetName(kind, id, maps) {
+  const meta = POLICY_TARGET_META[kind];
+  return meta ? policyName(maps[meta.map], id) : policyShort(id);
+}
+function policyBindingTargetLabel(binding, maps) {
+  const meta = POLICY_TARGET_META[binding.target_kind];
+  const name = policyTargetName(binding.target_kind, binding.target_id, maps);
+  const detail = binding.target_detail ? ` · 工具 ${binding.target_detail}` : '';
+  if (binding.target_kind === 'workspace') return `工作空间：${name}${detail}`;
+  return `${meta ? meta.label : binding.target_kind}：${name}${detail}`;
+}
+function policyDecisionSource(d, maps) {
+  if (d.policy_set_id) {
+    const setName = d.policy_set_name || d.policy_set_id;
+    const detail = d.binding_target_detail ? ` · 工具 ${d.binding_target_detail}` : '';
+    const target = d.binding_target_kind
+      ? ` · ${policyTargetName(d.binding_target_kind, d.binding_target_id, maps)}${detail}`
+      : '';
+    return `资源策略 · ${setName} r${d.policy_set_version ?? '-'}${target}`;
+  }
+  const baseline = `租户基线 r${d.policy_version ?? '-'}`;
+  return baseline + (d.platform_policy_version != null ? ' · 平台 r' + d.platform_policy_version : '');
+}
+function policyFormFromRule(layer, rule) {
+  const base = {effect: 'deny', reason: '', actions: [], tools: [], agents: [], runtimes: [], apps: [], protocols: [], id: null};
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return {...base, advanced: true, raw: rule};
+  const raw = JSON.parse(JSON.stringify(rule));
+  const form = {...base, effect: rule.effect || 'deny', reason: rule.reason || '', id: rule.id || null};
+  const adv = () => ({...base, advanced: true, raw});
+  if (!['deny', 'require_approval', 'allow'].includes(form.effect)) return adv();
+  if (layer === 'app' && form.effect === 'require_approval') return adv();
+  for (const key of Object.keys(rule)) {
+    if (!['effect', 'reason', 'actions', 'tools', 'when', 'id'].includes(key)) return adv();
+  }
+  if (rule.actions !== undefined) {
+    if (!Array.isArray(rule.actions)) return adv();
+    const actions = rule.actions.map(String);
+    if (actions.some(a => !POLICY_ACTIONS[layer].includes(a))) return adv();
+    if (layer === 'loop' && (actions.length !== 1 || actions[0] !== 'loop.execute')) return adv();
+    if (layer !== 'loop') form.actions = actions;
+  }
+  if (rule.tools !== undefined) {
+    if (layer !== 'tool' || !Array.isArray(rule.tools)) return adv();
+    const tools = rule.tools.map(String);
+    if (tools.some(t => !POLICY_TOOL_KINDS.some(k => k.id === t))) return adv();
+    form.tools = tools;
+  }
+  if (rule.when !== undefined) {
+    if (!rule.when || typeof rule.when !== 'object' || Array.isArray(rule.when)) return adv();
+    const parseCond = cond => {
+      if (Array.isArray(cond)) return cond.map(String);
+      if (cond && typeof cond === 'object' && Object.keys(cond).length === 1) {
+        if (Object.prototype.hasOwnProperty.call(cond, 'eq')) {
+          if (cond.eq === null || typeof cond.eq === 'object') return null;
+          return [String(cond.eq)];
+        }
+        if (Array.isArray(cond.in)) return cond.in.map(String);
+      }
+      return null;
+    };
+    const fieldMap = {'subject.agent_id': 'agents', 'resource.deployment_id': 'runtimes',
+                      'subject.application_id': 'apps', 'resource.protocol': 'protocols'};
+    for (const [path, cond] of Object.entries(rule.when)) {
+      const key = fieldMap[path];
+      if (!key) return adv();
+      if (key === 'protocols' && layer !== 'app') return adv();
+      const values = parseCond(cond);
+      if (!values) return adv();
+      if (key === 'protocols' && values.some(v => !POLICY_PROTOCOLS.some(p => p.id === v))) return adv();
+      form[key] = values;
+    }
+  }
+  return form;
+}
+function policyRuleFromForm(layer, form) {
+  const rule = {effect: form.effect, reason: String(form.reason || '').trim()};
+  if (form.id) rule.id = form.id;
+  if (layer === 'loop') rule.actions = ['loop.execute'];
+  else if (form.actions && form.actions.length) rule.actions = [...form.actions];
+  if (layer === 'tool' && form.tools && form.tools.length) rule.tools = [...form.tools];
+  const when = {};
+  if (form.agents && form.agents.length) when['subject.agent_id'] = {in: [...form.agents]};
+  if (form.runtimes && form.runtimes.length) when['resource.deployment_id'] = {in: [...form.runtimes]};
+  if (form.apps && form.apps.length) when['subject.application_id'] = {in: [...form.apps]};
+  if (layer === 'app' && form.protocols && form.protocols.length) when['resource.protocol'] = {in: [...form.protocols]};
+  if (Object.keys(when).length) rule.when = when;
+  return rule;
+}
+function describePolicyRule(layer, rule, maps) {
+  const actions = Array.isArray(rule.actions) ? rule.actions : [];
+  const title = actions.length
+    ? actions.map(policyActionLabel).join(' · ')
+    : (layer === 'loop' ? '启动运行' : (layer === 'tool' ? '全部工具动作' : '全部外部应用动作'));
+  const tags = [];
+  if (Array.isArray(rule.tools) && rule.tools.length) tags.push('工具：' + rule.tools.map(policyToolLabel).join('、'));
+  const when = rule.when || {};
+  const valuesOf = cond => {
+    if (Array.isArray(cond)) return cond.map(String);
+    if (cond && typeof cond === 'object') {
+      if (Array.isArray(cond.in)) return cond.in.map(String);
+      if (Object.prototype.hasOwnProperty.call(cond, 'eq')) return [String(cond.eq)];
+    }
+    return null;
+  };
+  for (const [path, cond] of Object.entries(when)) {
+    const values = valuesOf(cond);
+    const label = values ? values.join('、') : JSON.stringify(cond);
+    if (path === 'subject.agent_id') tags.push('智能体：' + (values ? values.map(id => policyName(maps.agentName, id)).join('、') : label));
+    else if (path === 'resource.deployment_id') tags.push('Runtime：' + (values ? values.map(id => policyName(maps.runtimeName, id)).join('、') : label));
+    else if (path === 'subject.application_id') tags.push('外部应用：' + (values ? values.map(id => policyName(maps.appName, id)).join('、') : label));
+    else if (path === 'resource.protocol') tags.push('协议：' + (values ? values.map(policyProtocolLabel).join('、') : label));
+    else tags.push(path + '：' + label);
+  }
+  if (Array.isArray(rule.roles) && rule.roles.length) tags.push('角色：' + rule.roles.join('、'));
+  if (!tags.length) tags.push('租户内全部对象');
+  return {title, tags, reason: rule.reason || '未填写说明，命中时使用默认原因'};
+}
+function policyDecisionResource(d) {
+  const r = d.resource || {};
+  const kindLabels = {loop: '智能体运行', code: 'Code 工具', browser: 'Browser 工具', rag: '知识检索',
+                      mcp: 'MCP 工具', tool_fs: '文件写入', endpoint: '外部入口'};
+  const parts = [];
+  if (r.kind) parts.push(kindLabels[r.kind] || r.kind);
+  if (r.deployment_id) parts.push('Runtime ' + policyShort(r.deployment_id));
+  if (r.protocol) parts.push(policyProtocolLabel(r.protocol));
+  if (r.mode) parts.push(({managed: '托管', runtime: 'Runtime', builtin: '内置', external: '外部', direct: '直接'}[r.mode] || r.mode));
+  if (r.server) parts.push('服务 ' + r.server);
+  if (r.tool) parts.push('工具 ' + r.tool);
+  if (r.path) parts.push(r.path);
+  return parts.join(' · ') || '-';
+}
+function policyChips(group, items, selected) {
+  if (!items.length) return '<span class="small muted">暂无可选资源</span>';
+  return items.map(item => `<label class="chip"><input type="checkbox" data-group="${group}" value="${esc(item.id)}" ${selected.includes(item.id) ? 'checked' : ''}> ${esc(item.name)}</label>`).join('');
+}
+function policyEditorRuleHtml(layer, form, index, maps) {
+  if (form.advanced) {
+    return `<div class="rule-editor" data-index="${index}">
+      <div class="rule-editor-head"><b>规则 ${index + 1} · 高级规则</b><div class="actions"><button type="button" class="btn small danger rule-remove" data-remove="${index}">删除规则</button></div></div>
+      <div class="notice warn">该规则包含高级匹配条件（如上下文参数、角色或复合条件），请使用 JSON 编辑；保存时会按该 JSON 生效。</div>
+      <textarea class="input rule-advanced-json" data-field="advanced" rows="5" spellcheck="false" style="font-family:monospace">${esc(JSON.stringify(form.raw, null, 2))}</textarea>
+    </div>`;
+  }
+  const effects = layer === 'app'
+    ? [['deny','拒绝'],['allow','允许']]
+    : [['deny','拒绝'],['require_approval','需人工审批'],['allow','允许']];
+  const actionSection = layer === 'tool'
+    ? `<div class="field"><label>适用动作 <span class="small muted">不勾选表示全部工具动作</span></label><div class="scope-row">${POLICY_ACTIONS.tool.map(a => `<label class="chip"><input type="checkbox" data-group="actions" value="${a}" ${form.actions.includes(a) ? 'checked' : ''}> ${esc(policyActionLabel(a))}</label>`).join('')}</div></div>`
+    : layer === 'app'
+      ? `<div class="field"><label>适用动作 <span class="small muted">不勾选表示全部应用动作</span></label><div class="scope-row">${POLICY_ACTIONS.app.map(a => `<label class="chip"><input type="checkbox" data-group="actions" value="${a}" ${form.actions.includes(a) ? 'checked' : ''}> ${esc(policyActionLabel(a))}</label>`).join('')}</div></div>`
+      : `<div class="field"><label>适用动作</label><div class="scope-row"><span class="tag gray">启动运行（loop.execute）</span></div></div>`;
+  const toolSection = layer === 'tool'
+    ? `<div class="field"><label>工具类型 <span class="small muted">不勾选表示全部工具类型</span></label><div class="scope-row">${POLICY_TOOL_KINDS.map(k => `<label class="chip"><input type="checkbox" data-group="tools" value="${k.id}" ${form.tools.includes(k.id) ? 'checked' : ''}> ${esc(k.name)}</label>`).join('')}</div></div>`
+    : '';
+  const protocolSection = layer === 'app'
+    ? `<div class="field"><label>接入协议 <span class="small muted">不勾选表示全部协议</span></label><div class="scope-row">${POLICY_PROTOCOLS.map(p => `<label class="chip"><input type="checkbox" data-group="protocols" value="${p.id}" ${form.protocols.includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</div></div>`
+    : '';
+  return `<div class="rule-editor" data-index="${index}">
+    <div class="rule-editor-head"><b>规则 ${index + 1}</b><div class="actions"><select class="select rule-effect" data-field="effect" aria-label="处理方式">${effects.map(([v, label]) => `<option value="${v}" ${form.effect === v ? 'selected' : ''}>${label}</option>`).join('')}</select><button type="button" class="btn small danger rule-remove" data-remove="${index}">删除规则</button></div></div>
+    <div class="field"><label>触发原因</label><input class="input rule-reason" data-field="reason" value="${esc(form.reason || '')}" placeholder="例如：生产环境启动需管理员审批"></div>
+    ${actionSection}${toolSection}${protocolSection}
+    <div class="scope-panel">
+      <div class="scope-panel-title">适用范围 <span class="small muted">不勾选表示租户内全部对象</span></div>
+      <div class="scope-groups">
+        <div class="scope-group"><div class="scope-label">智能体</div><div class="scope-row">${policyChips('agents', maps.agentsList, form.agents)}</div></div>
+        <div class="scope-group"><div class="scope-label">Runtime</div><div class="scope-row">${policyChips('runtimes', maps.deploymentsList, form.runtimes)}</div></div>
+        <div class="scope-group"><div class="scope-label">外部应用</div><div class="scope-row">${policyChips('apps', maps.appsList, form.apps)}</div></div>
+      </div>
+    </div>
+  </div>`;
+}
+function openPolicyEditor(layer, active, maps, options = {}) {
+  const meta = POLICY_LAYERS[layer];
+  const isSet = Boolean(options.set || options.createSet);
+  const set = options.set || null;
+  let forms = ((set ? set.active?.rules?.rules : active?.rules?.rules) || []).map(rule => policyFormFromRule(layer, rule));
+  if (!forms.length) forms = [policyFormFromRule(layer, {effect: 'deny', reason: ''})];
+  const title = isSet
+    ? (set ? `编辑策略集 · ${set.name}` : `新建策略集 · ${meta.name}`)
+    : `编辑租户基线 · ${meta.name}`;
+  const intro = isSet
+    ? `策略集归属当前租户并独立版本化，可绑定到工作空间、智能体、Runtime、MCP 服务或外部应用。保存后会创建新版本并立即对绑定对象生效。`
+    : `租户基线护栏适用于当前租户的所有资源，只能收紧，不会被资源策略放宽。${meta.hint} 保存后会创建新版本并立即生效。`;
+  const setFields = isSet
+    ? `<div class="formgrid"><div class="field"><label for="policy-set-name">策略集名称</label><input class="input" id="policy-set-name" value="${esc(set ? set.name : '')}" placeholder="例如：生产 Runtime 审批策略" ${set ? 'readonly' : ''}></div><div class="field"><label for="policy-set-description">策略集说明</label><input class="input" id="policy-set-description" value="${esc(set ? set.description : '')}" placeholder="用途与适用对象" ${set ? 'readonly' : ''}></div></div>`
+    : '';
+  modal(title, `<p class="form-intro">${esc(intro)}</p>
+    ${setFields}
+    <div class="field"><label for="policy-note">版本说明</label><input class="input" id="policy-note" placeholder="例如：生产 Runtime 启动需管理员审批"></div>
+    <div class="policy-editor" id="policy-editor">
+      <div class="row between"><b>规则列表</b><button type="button" class="btn small" id="rule-add">＋ 添加规则</button></div>
+      <div id="policy-editor-rules"></div>
+    </div>`,
+    '<button class="btn primary" id="policy-save">保存并生效</button>');
+  const container = $('#policy-editor-rules');
+  const renderForms = () => {
+    container.innerHTML = forms.map((form, i) => policyEditorRuleHtml(layer, form, i, maps)).join('');
+    $$('.rule-remove', container).forEach(btn => btn.onclick = () => {
+      const i = Number(btn.dataset.remove);
+      syncForms();
+      forms.splice(i, 1);
+      renderForms();
+    });
+  };
+  const syncForms = () => {
+    $$('.rule-editor', container).forEach(card => {
+      const i = Number(card.dataset.index);
+      const form = forms[i];
+      if (!form) return;
+      if (form.advanced) {
+        const ta = card.querySelector('.rule-advanced-json');
+        if (ta) { try { form.raw = JSON.parse(ta.value); } catch (e) { form.raw = ta.value; } }
+        return;
+      }
+      const effect = card.querySelector('[data-field="effect"]');
+      const reason = card.querySelector('[data-field="reason"]');
+      if (effect) form.effect = effect.value;
+      if (reason) form.reason = reason.value;
+      for (const group of ['actions', 'tools', 'agents', 'runtimes', 'apps', 'protocols']) {
+        if (!(group in form)) continue;
+        form[group] = $$(`input[data-group="${group}"]`, card).filter(x => x.checked).map(x => x.value);
+      }
+    });
+  };
+  renderForms();
+  $('#rule-add').onclick = () => {
+    syncForms();
+    forms.push(policyFormFromRule(layer, {effect: 'deny', reason: ''}));
+    renderForms();
+    container.lastElementChild?.scrollIntoView({block: 'nearest'});
+  };
+  $('#policy-save').onclick = async () => {
+    syncForms();
+    const rules = [];
+    for (const form of forms) {
+      if (form.advanced) {
+        try {
+          const parsed = typeof form.raw === 'string' ? JSON.parse(form.raw) : form.raw;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('规则必须为对象');
+          rules.push(parsed);
+        } catch (e) { return toast('高级规则 JSON 无效：' + e.message); }
+      } else {
+        rules.push(policyRuleFromForm(layer, form));
+      }
+    }
+    const note = $('#policy-note').value.trim();
+    const button = $('#policy-save'); button.disabled = true;
+    try {
+      if (isSet) {
+        if (set) {
+          await post(`/api/policy/sets/${set.id}/versions`, {rules, note});
+          toast('策略集已更新并生效');
+        } else {
+          const name = $('#policy-set-name').value.trim();
+          const description = $('#policy-set-description').value.trim();
+          if (!name) { button.disabled = false; return toast('请输入策略集名称'); }
+          await post('/api/policy/sets', {layer, name, description, rules, note});
+          toast('策略集已创建并生效');
+        }
+      } else {
+        await post('/api/policy/versions', {layer, rules, note});
+        toast('基线策略已保存并生效');
+      }
+      closeModal();
+      policyLayer = layer;
+      await renderPolicy();
+    } catch (e) { button.disabled = false; }
+  };
+}
+function openPolicySetMetaModal(layer, set) {
+  modal(`编辑策略集信息 · ${set.name}`, `<p class="form-intro">修改策略集名称与说明，不影响规则版本与已绑定对象；策略集继续沿用当前生效版本。</p>
+    <div class="field"><label for="policy-set-meta-name">策略集名称</label><input class="input" id="policy-set-meta-name" value="${esc(set.name)}"></div>
+    <div class="field"><label for="policy-set-meta-description">策略集说明</label><input class="input" id="policy-set-meta-description" value="${esc(set.description || '')}" placeholder="用途与适用对象"></div>`,
+    '<button class="btn primary" id="policy-set-meta-save">保存信息</button>');
+  $('#policy-set-meta-save').onclick = async () => {
+    const name = $('#policy-set-meta-name').value.trim();
+    if (!name) return toast('请输入策略集名称');
+    const button = $('#policy-set-meta-save'); button.disabled = true;
+    try {
+      await post(`/api/policy/sets/${set.id}/update`, {name, description: $('#policy-set-meta-description').value.trim()});
+      closeModal(); toast('策略集信息已更新'); policyLayer = layer; await renderPolicy();
+    } catch (e) { button.disabled = false; }
+  };
+}
+function policyExplainKinds(layer) {
+  if (layer === 'loop') return ['workspace', 'agent', 'runtime', 'application'];
+  if (layer === 'tool') return ['workspace', 'agent', 'runtime', 'mcp', 'application'];
+  return ['workspace', 'runtime', 'application'];
+}
+function policyExplainCardHtml(layer, maps) {
+  const kinds = policyExplainKinds(layer);
+  const actions = layer === 'loop'
+    ? [['loop.execute', '启动运行']]
+    : layer === 'tool'
+      ? POLICY_ACTIONS.tool.map(a => [a, policyActionLabel(a)])
+      : POLICY_ACTIONS.app.map(a => [a, policyActionLabel(a)]);
+  const preferred = layer === 'app'
+    ? (maps.appsList.length ? 'application' : 'workspace')
+    : (maps.deploymentsList.length ? 'runtime' : kinds[0]);
+  return `<div class="card policy-explain-card">
+    <div class="row between"><h2>生效策略查询</h2><span class="badge gray">只读预览 · 不记录决策</span></div>
+    <div class="small muted" style="margin-bottom:12px">选择对象与动作，预览平台规则、租户基线和所有命中的资源策略如何合并，以及最终结果与每条规则是否命中。</div>
+    <div class="formgrid">
+      <div class="field"><label for="policy-explain-kind-${layer}">对象类型</label><select class="select" id="policy-explain-kind-${layer}">${kinds.map(k => `<option value="${k}" ${k === preferred ? 'selected' : ''}>${esc(POLICY_TARGET_META[k].label)}</option>`).join('')}</select></div>
+      <div class="field"><label for="policy-explain-target-${layer}">具体对象</label><select class="select" id="policy-explain-target-${layer}"></select></div>
+      <div class="field ${layer === 'tool' ? '' : 'hidden'}" id="policy-explain-tool-field-${layer}"><label for="policy-explain-tool-${layer}">工具类型</label><select class="select" id="policy-explain-tool-${layer}">${POLICY_TOOL_KINDS.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></div>
+      <div class="field ${layer === 'app' ? '' : 'hidden'}" id="policy-explain-protocol-field-${layer}"><label for="policy-explain-protocol-${layer}">接入协议</label><select class="select" id="policy-explain-protocol-${layer}">${POLICY_PROTOCOLS.map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="policy-explain-action-${layer}">动作</label><select class="select" id="policy-explain-action-${layer}">${actions.map(([v, label]) => `<option value="${v}">${esc(label)}</option>`).join('')}</select></div>
+    </div>
+    <div class="form-actions"><button type="button" class="btn primary" data-policy-explain-run="${layer}">查询生效策略</button></div>
+    <div id="policy-explain-result-${layer}" class="policy-explain-result"></div>
+  </div>`;
+}
+function initPolicyExplain(layer, maps) {
+  const kindEl = document.getElementById(`policy-explain-kind-${layer}`);
+  const targetEl = document.getElementById(`policy-explain-target-${layer}`);
+  const runBtn = document.querySelector(`[data-policy-explain-run="${layer}"]`);
+  if (!kindEl || !targetEl || !runBtn) return;
+  const renderTargets = () => {
+    const kind = kindEl.value;
+    const list = maps[POLICY_TARGET_META[kind].list] || [];
+    targetEl.innerHTML = list.length
+      ? list.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')
+      : '<option value="">暂无可选对象</option>';
+  };
+  kindEl.onchange = renderTargets;
+  renderTargets();
+  runBtn.onclick = async () => {
+    const kind = kindEl.value;
+    const targetId = targetEl.value;
+    if (!targetId) return toast('请选择具体对象');
+    const action = document.getElementById(`policy-explain-action-${layer}`).value;
+    const subject = {roles: kind === 'application' ? ['application'] : ['workload']};
+    const resource = {};
+    if (kind === 'workspace') subject.owner_id = targetId;
+    if (kind === 'agent') subject.agent_id = targetId;
+    if (kind === 'runtime') { subject.deployment_id = targetId; resource.deployment_id = targetId; }
+    if (kind === 'mcp') { resource.kind = 'mcp'; resource.server_id = targetId; resource.mode = 'external'; }
+    if (kind === 'application') subject.application_id = targetId;
+    if (layer === 'loop') {
+      resource.kind = 'loop';
+    } else if (layer === 'tool') {
+      resource.kind = kind === 'mcp' ? 'mcp' : document.getElementById(`policy-explain-tool-${layer}`).value;
+    } else {
+      resource.kind = 'endpoint';
+      resource.protocol = document.getElementById(`policy-explain-protocol-${layer}`).value;
+      subject.roles = ['application'];
+    }
+    const out = document.getElementById(`policy-explain-result-${layer}`);
+    runBtn.disabled = true;
+    out.innerHTML = '<div class="small muted">正在计算生效策略…</div>';
+    try {
+      const result = await post('/api/policy/explain', {layer, action, resource, subject, context: {}});
+      const eff = policyEffectMeta(String(result.decision || '').toLowerCase());
+      const trace = (result.trace || []).map(t => {
+        let label;
+        if (t.source === 'platform') label = `平台策略${t.revision != null ? ' r' + t.revision : '（未配置）'}`;
+        else if (t.source === 'tenant') label = `租户基线${t.revision != null ? ' r' + t.revision : '（未配置）'}`;
+        else label = `资源策略 · ${t.policy_set_name || t.policy_set_id} r${t.revision} → ${POLICY_TARGET_META[t.target_kind]?.label || t.target_kind}：${policyTargetName(t.target_kind, t.target_id, maps)}${t.target_detail ? ' · 工具 ' + t.target_detail : ''}`;
+        const m = t.match;
+        return `<li><span class="badge ${m ? 'ok' : 'gray'}">${m ? '命中' : '未命中'}</span><span>${esc(label)}</span>${m ? `<span class="small muted">→ ${esc(policyEffectMeta(String(m.decision).toLowerCase()).label)}：${esc(m.reason || m.effect)}</span>` : ''}</li>`;
+      }).join('');
+      const sourceText = result.decision === 'ALLOW' && result.source === 'default'
+        ? '默认允许（未命中规则）'
+        : policyDecisionSource(result, maps);
+      out.innerHTML = `<div class="explain-head"><span class="badge ${eff.cls}" data-decision="${esc(result.decision)}">${esc(eff.label)}</span><b>最终结果</b><span class="small muted">${esc(sourceText)}</span></div>
+        <div class="explain-reason"><span class="small muted">原因</span> ${esc(result.reason || '-')}</div>
+        <ul class="explain-trace">${trace || '<li class="small muted">没有可评估的策略来源</li>'}</ul>`;
+    } catch (e) {
+      out.innerHTML = `<div class="notice warn" role="alert">查询失败：${esc(e.message)}</div>`;
+    } finally { runBtn.disabled = false; }
+  };
+}
+function openPolicySetVersions(layer, set) {
+  const versions = set.versions || [];
+  modal(`策略集版本 · ${set.name}`, `<p class="form-intro">策略集独立版本化；这里只影响绑定到该策略集的对象，不影响租户基线或其他策略集。</p>
+    <table class="table no-tools"><thead><tr><th>版本</th><th>状态</th><th>说明</th><th>创建时间</th><th></th></tr></thead><tbody>${versions.map(v => `<tr><td>r${v.revision}</td><td>${v.state === 'ACTIVE' ? '<span class="badge ok">当前生效</span>' : '<span class="badge gray">历史版本</span>'}</td><td class="small muted">${esc(v.note || '-')}</td><td class="small">${new Date(v.created_at).toLocaleString()}</td><td>${v.state === 'ACTIVE' ? '' : `<button type="button" class="btn small" data-policy-set-activate="${esc(set.id)}" data-layer="${esc(layer)}" data-revision="${v.revision}">回切</button>`}</td></tr>`).join('')}</tbody></table>`, '');
+  $$('#modal-root [data-policy-set-activate]').forEach(btn => btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await post(`/api/policy/sets/${btn.dataset.policySetActivate}/activate`, {revision: Number(btn.dataset.revision)});
+      closeModal(); toast('策略集已回切版本'); policyLayer = layer; await renderPolicy();
+    } catch (e) { btn.disabled = false; }
+  });
+}
+function openPolicyBindModal(layer, maps, sets) {
+  const meta = POLICY_LAYERS[layer];
+  if (!sets.length) { toast('请先新建一个策略集'); return; }
+  const kinds = ['workspace', 'agent', 'runtime', 'mcp', 'application'];
+  modal(`绑定资源策略 · ${meta.name}`, `<p class="form-intro">把策略集绑定到资源后，只对命中的对象生效；与租户基线、其他绑定叠加时取最严结果。同一对象同一策略域只保留一个绑定，重新绑定会替换旧绑定。</p>
+    <div class="formgrid">
+      <div class="field"><label for="bind-target-kind">适用对象类型</label><select class="select" id="bind-target-kind">${kinds.map(k => `<option value="${k}">${esc(POLICY_TARGET_META[k].label)}</option>`).join('')}</select><div class="hint">工作空间（用户）按资源所有者生效，可作为该用户资源的默认策略。</div></div>
+      <div class="field"><label for="bind-target-id">具体对象</label><select class="select" id="bind-target-id"></select></div>
+      <div class="field hidden" id="bind-mcp-tool-field"><label for="bind-target-detail">MCP 工具（可选）</label><select class="select" id="bind-target-detail"><option value="">全部工具（服务级绑定）</option></select><div class="hint">选择具体工具后只对该工具生效；服务级与工具级绑定可并存，按最严规则合并。</div></div>
+      <div class="field"><label for="bind-policy-set">策略集</label><select class="select" id="bind-policy-set">${sets.map(s => `<option value="${esc(s.id)}">${esc(s.name)}（r${s.active?.revision ?? '?'}）</option>`).join('')}</select></div>
+      <div class="field"><label for="bind-pinned">版本方式</label><select class="select" id="bind-pinned"></select></div>
+    </div>`,
+    '<button class="btn primary" id="policy-bind-submit">绑定策略</button>');
+  const setMap = new Map(sets.map(s => [s.id, s]));
+  const renderMcpTools = () => {
+    const kind = $('#bind-target-kind').value;
+    const field = $('#bind-mcp-tool-field');
+    if (field) field.classList.toggle('hidden', kind !== 'mcp');
+    if (kind !== 'mcp') { $('#bind-target-detail').innerHTML = '<option value="">全部工具（服务级绑定）</option>'; return; }
+    const item = (maps.mcpList || []).find(x => x.id === $('#bind-target-id').value);
+    const tools = item?.tools || [];
+    $('#bind-target-detail').innerHTML = '<option value="">全部工具（服务级绑定）</option>' +
+      tools.map(tool => `<option value="${esc(tool)}">${esc(tool)}</option>`).join('');
+  };
+  const renderTargets = () => {
+    const kind = $('#bind-target-kind').value;
+    const list = maps[POLICY_TARGET_META[kind].list] || [];
+    $('#bind-target-id').innerHTML = list.length
+      ? list.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')
+      : '<option value="">暂无可选对象</option>';
+    renderMcpTools();
+  };
+  const renderPins = () => {
+    const set = setMap.get($('#bind-policy-set').value);
+    const versions = set?.versions || [];
+    $('#bind-pinned').innerHTML = `<option value="">跟随最新版本</option>` + versions.map(v => `<option value="${v.revision}">固定 r${v.revision}${v.state === 'ACTIVE' ? '（当前）' : ''}</option>`).join('');
+  };
+  $('#bind-target-kind').onchange = renderTargets;
+  $('#bind-target-id').onchange = renderMcpTools;
+  $('#bind-policy-set').onchange = renderPins;
+  renderTargets(); renderPins();
+  $('#policy-bind-submit').onclick = async () => {
+    const targetKind = $('#bind-target-kind').value;
+    const targetId = $('#bind-target-id').value;
+    const policySetId = $('#bind-policy-set').value;
+    if (!targetId) return toast('请选择具体对象');
+    if (!policySetId) return toast('请选择策略集');
+    const pinned = $('#bind-pinned').value;
+    const button = $('#policy-bind-submit'); button.disabled = true;
+    try {
+      const targetDetail = targetKind === 'mcp' ? ($('#bind-target-detail').value || null) : null;
+      await post('/api/policy/bindings', {layer, policy_set_id: policySetId, target_kind: targetKind, target_id: targetId, target_detail: targetDetail, pinned_revision: pinned ? Number(pinned) : null});
+      closeModal(); toast('资源策略已绑定'); policyLayer = layer; await renderPolicy();
+    } catch (e) { button.disabled = false; }
+  };
+}
+
+function policyRuleCardHtml(layer, rule, maps) {
+  const desc = describePolicyRule(layer, rule, maps);
+  const eff = policyEffectMeta(rule.effect);
+  return `<div class="rule-card">
+    <div class="rule-card-top"><span class="badge ${eff.cls}">${esc(eff.label)}</span><b>${esc(desc.title)}</b></div>
+    <div class="rule-scope-line"><span class="small muted">适用范围</span>${desc.tags.map(t => `<span class="tag gray">${esc(t)}</span>`).join('')}</div>
+    <div class="rule-reason"><span class="small muted">触发原因</span> ${esc(desc.reason)}</div>
+    <details class="policy-raw"><summary>查看规则明细</summary><pre class="codebox">${esc(JSON.stringify(rule, null, 2))}</pre></details>
+  </div>`;
+}
+function policyPanelHtml(layer, data, maps, selfMode = false) {
+  const meta = POLICY_LAYERS[layer];
+  const layerData = data.layers?.[layer] || {};
+  const active = layerData.active;
+  const versions = layerData.versions || [];
+  const sets = layerData.sets || [];
+  const bindings = layerData.bindings || [];
+  const rules = (active && active.rules && active.rules.rules) || [];
+  const decisions = (data.decisions || []).filter(d => d.layer === layer).slice(0, 20);
+  const hidden = layer === policyLayer ? '' : ' hidden';
+  const ruleCards = rules.length ? rules.map(rule => policyRuleCardHtml(layer, rule, maps)).join('')
+    : `<div class="policy-empty"><b>尚未配置租户基线规则</b><span>默认允许所有请求。租户基线是强制护栏，适用于全部资源；${selfMode ? '基线由租户管理员维护，你可以在下方为自己拥有的资源创建策略集并绑定。' : '也可新建策略集绑定到具体工作空间、智能体、Runtime、MCP 服务或外部应用。'}</span>${selfMode ? '' : `<button type="button" class="btn" data-policy-edit="${layer}">配置租户基线</button>`}</div>`;
+  const bindingRows = bindings.map(b => `<tr>
+    <td><b>${esc(policyBindingTargetLabel(b, maps))}</b><div class="tiny muted mono">${esc(b.target_kind)} · ${esc(policyShort(b.target_id))}</div></td>
+    <td><b>${esc(b.policy_set_name)}</b></td>
+    <td>${b.pinned_revision != null ? `固定 r${b.pinned_revision}` : `跟随最新 r${b.active_revision ?? '-'}`}</td>
+    <td class="small muted">${new Date(b.created_at).toLocaleString()}</td>
+    <td><div class="actions">${b.editable === false ? '<span class="badge gray">租户管理员管理</span>' : `<button type="button" class="btn small danger" data-policy-unbind="${esc(b.id)}" data-layer="${layer}">解除绑定</button>`}</div></td>
+  </tr>`).join('');
+  const setRows = sets.map(set => {
+    const activeVersion = set.active || {};
+    const ruleCount = activeVersion.rules?.rules?.length || 0;
+    return `<tr>
+      <td><b>${esc(set.name)}</b><div class="tiny muted">${esc(set.description || '暂无说明')}${set.created_by ? ' · 创建人 ' + esc(set.created_by) : ''}</div></td>
+      <td><span class="badge ok">生效 r${activeVersion.revision ?? '-'}</span>${(set.versions || []).length > 1 ? `<div class="tiny muted">共 ${set.versions.length} 个版本</div>` : ''}</td>
+      <td>${ruleCount} 条规则</td>
+      <td>${set.binding_count ?? 0} 个绑定</td>
+      <td><div class="actions">
+        <button type="button" class="btn small" data-policy-set-meta="${esc(set.id)}" data-layer="${layer}">编辑信息</button>
+        <button type="button" class="btn small" data-policy-set-edit="${esc(set.id)}" data-layer="${layer}">编辑规则</button>
+        <button type="button" class="btn small" data-policy-set-versions="${esc(set.id)}" data-layer="${layer}">版本记录</button>
+        <button type="button" class="btn small danger" data-policy-set-delete="${esc(set.id)}" data-layer="${layer}" ${(set.binding_count || 0) > 0 ? 'disabled title="请先解除绑定"' : ''}>删除</button>
+      </div></td>
+    </tr>`;
+  }).join('');
+  return `<section class="policy-panel" id="policy-panel-${layer}" role="tabpanel"${hidden}>
+    <div class="card">
+      <div class="row between policy-panel-head">
+        <div><h2>租户基线护栏 · ${esc(meta.name)} <span class="small muted">${esc(meta.short)}</span></h2><div class="small muted">${esc(meta.desc)} 基线适用于全部资源，只能收紧，不会被资源策略放宽。</div></div>
+        <div class="actions">${active ? `<span class="badge ok">生效 r${active.revision}</span>${selfMode ? '' : `<button type="button" class="btn primary" data-policy-edit="${layer}">编辑基线</button>`}` : ''}</div>
+      </div>
+      ${ruleCards}
+    </div>
+    <div class="card">
+      <div class="row between policy-panel-head">
+        <div><h2>资源策略</h2><div class="small muted">策略集独立版本化，可绑定到工作空间（用户）、智能体、Runtime、MCP 服务或外部应用；仅命中的对象生效，与基线叠加取最严。</div></div>
+        <div class="actions"><button type="button" class="btn" data-policy-set-new="${layer}">新建策略集</button><button type="button" class="btn primary" data-policy-bind-new="${layer}">绑定策略</button></div>
+      </div>
+      <div class="small muted" style="margin:12px 0 8px">已绑定资源（${bindings.length}）</div>
+      ${bindings.length ? `<table class="table"><thead><tr><th>适用对象</th><th>策略集</th><th>生效版本</th><th>绑定时间</th><th>操作</th></tr></thead><tbody>${bindingRows}</tbody></table>` : '<div class="empty compact">尚未绑定资源策略；资源当前只使用平台与租户基线。</div>'}
+      <div class="small muted" style="margin:16px 0 8px">策略集（${sets.length}）</div>
+      ${sets.length ? `<table class="table"><thead><tr><th>策略集</th><th>当前版本</th><th>规则</th><th>使用方</th><th>操作</th></tr></thead><tbody>${setRows}</tbody></table>` : '<div class="empty compact">暂无策略集。新建策略集后，可绑定到具体工作空间或资源，独立维护版本与规则。</div>'}
+    </div>
+    ${policyExplainCardHtml(layer, maps)}
+    <div class="card">
+      <div class="row between"><h2>规则说明</h2><span class="badge gray">${esc(meta.short)}</span></div>
+      <div class="policy-facts">
+        <div><b>按域评估</b><span>${esc(meta.hint)}</span></div>
+        <div><b>基线 + 资源策略</b><span>平台规则、租户基线规则和所有命中的资源策略同时评估；资源策略可叠加更严规则，但不能放宽基线。</span></div>
+        <div><b>匹配与优先级</b><span>动作、工具类型、适用范围和高级条件需同时满足；同域取最严：拒绝 &gt; 需人工审批 &gt; 允许；同级别平台优先，未命中默认允许。</span></div>
+      </div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><div class="row between"><h2>最近决策</h2><span class="badge gray">${decisions.length} 条</span></div>
+        ${decisions.length ? `<table class="table"><thead><tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>原因</th><th>策略来源</th></tr></thead><tbody>${decisions.map(d => { const eff = policyEffectMeta(String(d.decision || '').toLowerCase()); return `<tr><td class="small">${new Date(d.created_at).toLocaleString()}</td><td>${esc(policyActionLabel(d.action))}</td><td class="small muted">${esc(policyDecisionResource(d))}</td><td><span class="badge ${eff.cls}" data-decision="${esc(d.decision)}">${esc(eff.label)}</span></td><td class="small muted">${esc(d.reason || '-')}</td><td class="small">${esc(policyDecisionSource(d, maps))}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty compact">暂无决策记录。触发运行、工具调用或外部访问后会在此展示判定结果。</div>'}
+      </div>
+      <div class="card"><div class="row between"><h2>基线版本记录</h2><span class="badge gray">${selfMode ? '只读' : versions.length + ' 个版本'}</span></div>
+        ${selfMode ? '<div class="empty compact">租户基线与版本记录由租户管理员维护；成员可在“资源策略”中管理自己的策略集与绑定。</div>' : versions.length ? `<table class="table"><thead><tr><th>版本</th><th>状态</th><th>说明</th><th>创建时间</th><th></th></tr></thead><tbody>${versions.slice(0, 8).map(v => `<tr><td>r${v.revision}</td><td>${v.state === 'ACTIVE' ? '<span class="badge ok">当前生效</span>' : '<span class="badge gray">历史版本</span>'}</td><td class="small muted">${esc(v.note || '-')}</td><td class="small">${new Date(v.created_at).toLocaleString()}</td><td>${v.state === 'ACTIVE' ? '' : `<button type="button" class="btn small" data-policy-activate="${layer}" data-revision="${v.revision}">回切</button>`}</td></tr>`).join('')}</tbody></table>` : '<div class="empty compact">保存租户基线后会生成版本记录，可随时回切。</div>'}
+      </div>
+    </div>
+  </section>`;
+}
 async function renderPolicy() {
-  setCrumb('策略');
+  setCrumb('策略与审批');
   const me = ME || await get('/api/me');
   ME = me;
   const platformAdmin = Boolean(me.platform_admin || me.role === 'admin');
   const tenantAdmin = Boolean(me.tenant_admin) || (me.tenants || []).some(t => t.role === 'admin');
-  if (!platformAdmin && !tenantAdmin) {
-    view.innerHTML = pageHead('策略', '仅平台管理员或租户管理员可用。', '') +
-      '<div class="notice warn">当前账号没有策略管理权限；执行结果仍会按策略判定。</div>';
-    return;
-  }
-  const data = await get('/api/policy?layer=all');
+  const tenantId = me.tenant_id || me.tenant?.id || '';
+  const [data, catalog, agentsResp, deploymentsResp, appsResp, mcpResp] = await Promise.all([
+    get('/api/policy?layer=all'),
+    get('/api/policy/catalog').catch(() => null),
+    get('/api/agents').catch(() => ({items: []})),
+    get('/api/deployments').catch(() => ({items: []})),
+    get('/api/applications').catch(() => ({items: []})),
+    get('/api/mcp/servers').catch(() => ({items: []}))
+  ]);
   const layers = data.layers || {};
-  const labels = {loop: 'Loop 全局策略', tool: 'Tool 策略', app: 'App 接入策略'};
-  const hints = {
-    loop: '控制任务能否启动、是否需要审批与运行约束；运行期预算仍由服务配置决定。',
-    tool: '控制工具调用、RAG 与沙箱文件写入；审批规则在本层。',
-    app: '控制外部应用访问 Endpoint、协议与动作；本层仅支持 allow / deny，不支持审批。'
-  };
-  const cards = ['loop', 'tool', 'app'].map(layer => {
-    const active = layers[layer]?.active;
-    const versions = layers[layer]?.versions || [];
-    const rules = (active && active.rules && active.rules.rules) || [];
-    const decisions = (data.decisions || []).filter(d => d.layer === layer).slice(0, 10);
-    return `<div class="card" style="margin-top:16px"><div class="row between"><h2>${labels[layer]}</h2>${active ? `<span class="badge ok">生效 r${active.revision}</span>` : '<span class="badge gray">未配置</span>'}</div>
-      <p class="small muted">${hints[layer]}</p>
-      ${active ? `<pre class="codebox">${esc(JSON.stringify(rules, null, 2))}</pre>` : '<div class="small muted">当前无显式规则，按默认行为执行。</div>'}
-      <div class="formgrid" style="margin-top:10px"><div class="field"><label for="policy-rules-${layer}">规则 JSON（数组）</label><textarea class="input" id="policy-rules-${layer}" rows="6" style="font-family:monospace">${esc(JSON.stringify(rules, null, 2))}</textarea></div><div class="field"><label for="policy-note-${layer}">说明</label><input class="input" id="policy-note-${layer}" placeholder="本次策略说明"></div><div class="field"><label>&nbsp;</label><button class="btn primary" data-policy-save="${layer}">保存并激活</button></div></div>
-      <div class="small muted">保存会创建新版本并立即激活；历史版本可回切。</div>
-      ${versions.length > 1 ? `<table class="table no-tools" style="margin-top:10px"><thead><tr><th>版本</th><th>状态</th><th>说明</th><th>创建</th><th></th></tr></thead><tbody>${versions.map(v => `<tr><td>r${v.revision}</td><td>${statusBadge(v.state)}</td><td class="small muted">${esc(v.note || '-')}</td><td>${new Date(v.created_at).toLocaleString()}</td><td>${v.state === 'ACTIVE' ? '' : `<button class="btn small" data-policy-activate="${layer}" data-revision="${v.revision}">激活</button>`}</td></tr>`).join('')}</tbody></table>` : ''}
-      <div class="small muted" style="margin-top:12px">最近决策</div>${decisions.length ? `<table class="table no-tools"><thead><tr><th>动作</th><th>决定</th><th>原因</th><th>版本</th><th>范围</th><th>时间</th></tr></thead><tbody>${decisions.map(d => `<tr><td class="mono small">${esc(d.action)}</td><td>${statusBadge(d.decision)}</td><td class="small muted">${esc(d.reason || '-')}</td><td>${d.policy_version ?? '-'}${d.platform_policy_version != null ? ' / 平台 ' + d.platform_policy_version : ''}</td><td>${esc(d.policy_scope || '-')}</td><td>${new Date(d.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">暂无决策。</div>'}</div>`;
+  const selfMode = data.mode === 'self';
+  if (!['loop', 'tool', 'app'].includes(policyLayer)) policyLayer = 'loop';
+  let maps;
+  if (catalog && catalog.tenant_id) {
+    maps = buildPolicyMaps(catalog.agents, catalog.deployments, catalog.applications, catalog.members, catalog.mcp_servers);
+  } else {
+    let membersItems = [{user_id: me.id, username: me.username}];
+    if (!selfMode && tenantId) {
+      membersItems = (await get(`/api/tenants/${tenantId}/members`).catch(() => ({items: membersItems}))).items;
+    }
+    maps = buildPolicyMaps(agentsResp.items, deploymentsResp.items, appsResp.items, membersItems, mcpResp.items);
+  }
+  const domainTabs = ['loop', 'tool', 'app'].map(layer => {
+    const meta = POLICY_LAYERS[layer];
+    const ld = layers[layer] || {};
+    const active = ld.active;
+    const count = ((active && active.rules && active.rules.rules) || []).length;
+    const setCount = (ld.sets || []).length;
+    const sel = layer === policyLayer;
+    return `<button type="button" role="tab" aria-selected="${sel}" class="policy-domain${sel ? ' active' : ''}" data-policy-tab="${layer}">
+      <div class="policy-domain-top"><b>${esc(meta.name)}</b>${active ? `<span class="badge ok">基线 r${active.revision}</span>` : '<span class="badge gray">基线未配置</span>'}</div>
+      <div class="small muted policy-domain-short">${esc(meta.short)} 策略域 · ${count} 条基线规则 · ${setCount} 个策略集</div>
+      <div class="policy-domain-desc">${esc(meta.desc)}</div>
+    </button>`;
   }).join('');
-  view.innerHTML = pageHead('策略', '三层策略：Loop 全局、Tool 工具、App 接入。每层独立版本；同层平台与租户规则取最严。保存即创建新版本并激活。', '') + cards;
-  $$('[data-policy-save]').forEach(b => b.onclick = async () => {
-    const layer = b.dataset.policySave;
-    const raw = $('#policy-rules-' + layer).value.trim() || '[]';
-    let parsed;
-    try { parsed = JSON.parse(raw); } catch (e) { return toast('规则 JSON 无效：' + e.message); }
-    const rules = Array.isArray(parsed) ? parsed : (parsed.rules || []);
-    try {
-      await post('/api/policy/versions', {layer, rules, note: $('#policy-note-' + layer).value});
-      toast('策略已保存并激活'); nav('policy');
-    } catch (e) { toast(e.message); }
+  const layerData = layers[policyLayer] || {};
+  view.innerHTML = `<div id="policy-page">
+    ${pageHead('策略与审批', selfMode
+      ? '成员自助模式：在租户基线护栏下创建自己的策略集，并只为自己拥有的工作空间、智能体、Runtime、MCP 服务或外部应用绑定策略；租户基线不可编辑，资源策略不能放宽基线。'
+      : '租户基线护栏 + 资源策略中心：按运行准入、工具与能力、外部应用接入三个策略域统一管理；资源可绑定独立版本化的策略集，按工作空间（用户）、智能体、Runtime、MCP 服务或外部应用精确生效。', '<button type="button" class="btn" id="policy-refresh">刷新</button>')}
+    ${selfMode ? '<div class="notice policy-self-banner"><b>成员自助模式</b> · 租户基线由租户管理员维护（只读）；你可创建/编辑自己的策略集，并为自己拥有的资源绑定策略；租户管理员管理的绑定为只读。</div>' : ''}
+    <div class="policy-guide-card">
+      <div class="policy-guide-grid">
+        <div><b>租户基线护栏</b><span>平台与租户基线规则约束全部资源，只能收紧；资源策略不能放宽基线。</span></div>
+        <div><b>资源策略集</b><span>策略集独立版本化，可绑定到工作空间、智能体、Runtime、MCP 服务或外部应用；同一对象同域保留一个绑定。</span></div>
+        <div><b>最严优先</b><span>基线规则与所有命中的资源策略同时评估：拒绝 &gt; 需人工审批 &gt; 允许；未命中默认允许。</span></div>
+        <div><b>可解释与回切</b><span>决策记录命中的策略集、版本与适用对象；基线与策略集均可独立回切历史版本。</span></div>
+      </div>
+    </div>
+    <div class="policy-domains" role="tablist" aria-label="策略域">${domainTabs}</div>
+    ${['loop', 'tool', 'app'].map(layer => policyPanelHtml(layer, {layers, decisions: data.decisions || []}, maps, selfMode)).join('')}
+  </div>`;
+  $$('[data-policy-tab]').forEach(btn => btn.onclick = async () => {
+    policyLayer = btn.dataset.policyTab;
+    await renderPolicy();
   });
-  $$('[data-policy-activate]').forEach(b => b.onclick = async () => {
+  $('#policy-refresh').onclick = () => renderPolicy();
+  $$('[data-policy-edit]').forEach(btn => btn.onclick = () => {
+    const layer = btn.dataset.policyEdit;
+    openPolicyEditor(layer, layers[layer]?.active, maps);
+  });
+  $$('[data-policy-activate]').forEach(btn => btn.onclick = async () => {
+    btn.disabled = true;
     try {
-      await post('/api/policy/activate', {layer: b.dataset.policyActivate, revision: Number(b.dataset.revision)});
-      toast('已切换策略版本'); nav('policy');
-    } catch (e) { toast(e.message); }
+      await post('/api/policy/activate', {layer: btn.dataset.policyActivate, revision: Number(btn.dataset.revision)});
+      toast('已回切策略版本');
+      policyLayer = btn.dataset.policyActivate;
+      await renderPolicy();
+    } catch (e) { btn.disabled = false; }
+  });
+  $$('[data-policy-set-new]').forEach(btn => btn.onclick = () => {
+    const layer = btn.dataset.policySetNew;
+    openPolicyEditor(layer, null, maps, {createSet: true});
+  });
+  $$('[data-policy-set-meta]').forEach(btn => btn.onclick = () => {
+    const layer = btn.dataset.layer;
+    const set = (layers[layer]?.sets || []).find(x => x.id === btn.dataset.policySetMeta);
+    if (set) openPolicySetMetaModal(layer, set);
+  });
+  $$('[data-policy-set-edit]').forEach(btn => btn.onclick = () => {
+    const layer = btn.dataset.layer;
+    const set = (layers[layer]?.sets || []).find(x => x.id === btn.dataset.policySetEdit);
+    if (set) openPolicyEditor(layer, null, maps, {set});
+  });
+  ['loop', 'tool', 'app'].forEach(layer => initPolicyExplain(layer, maps));
+  $$('[data-policy-set-versions]').forEach(btn => btn.onclick = () => {
+    const layer = btn.dataset.layer;
+    const set = (layers[layer]?.sets || []).find(x => x.id === btn.dataset.policySetVersions);
+    if (set) openPolicySetVersions(layer, set);
+  });
+  $$('[data-policy-set-delete]').forEach(btn => btn.onclick = async () => {
+    const layer = btn.dataset.layer;
+    const set = (layers[layer]?.sets || []).find(x => x.id === btn.dataset.policySetDelete);
+    if (!confirm(`删除策略集「${set?.name || btn.dataset.policySetDelete}」？仅未绑定的策略集可删除。`)) return;
+    btn.disabled = true;
+    try {
+      await del(`/api/policy/sets/${btn.dataset.policySetDelete}`);
+      toast('策略集已删除'); policyLayer = layer; await renderPolicy();
+    } catch (e) { btn.disabled = false; }
+  });
+  $$('[data-policy-bind-new]').forEach(btn => btn.onclick = () => {
+    const layer = btn.dataset.policyBindNew;
+    openPolicyBindModal(layer, maps, layers[layer]?.sets || []);
+  });
+  $$('[data-policy-unbind]').forEach(btn => btn.onclick = async () => {
+    if (!confirm('解除该资源策略绑定？解除后将只使用平台与租户基线/其他绑定。')) return;
+    btn.disabled = true;
+    try {
+      await del(`/api/policy/bindings/${btn.dataset.policyUnbind}`);
+      toast('已解除绑定'); policyLayer = btn.dataset.layer; await renderPolicy();
+    } catch (e) { btn.disabled = false; }
   });
 }
 
+function auditActionLabel(action) {
+  return ({
+    'admin.user.create': '创建平台用户',
+    'admin.user.password.reset': '重置平台用户密码',
+    'admin.tenant.create': '创建租户',
+    'tenant.user.create': '创建租户用户',
+    'tenant.member.add': '添加租户成员',
+    'tenant.member.role': '调整成员角色',
+    'tenant.member.remove': '移除租户成员',
+    'tenant.member.password.reset': '重置成员密码',
+    'tenant.session.open': '登录租户',
+    'tenant.session.switch': '切换租户',
+    'policy.version.create': '保存基线策略版本',
+    'policy.version.activate': '回切基线策略版本',
+    'policy.set.create': '创建策略集',
+    'policy.set.update': '编辑策略集信息',
+    'policy.set.version.create': '保存策略集版本',
+    'policy.set.version.activate': '回切策略集版本',
+    'policy.set.delete': '删除策略集',
+    'policy.binding.create': '绑定资源策略',
+    'policy.binding.delete': '解除资源策略绑定',
+    'tool.policy.deny': '策略拒绝工具调用',
+    'tool.approval.request': '发起工具审批',
+    'session.close': '关闭会话',
+    'model_origin.create': '新增模型来源',
+    'model_origin.state': '调整模型来源状态',
+    'model_origin.delete': '删除模型来源',
+    'application.credential.revoke': '撤销应用凭据',
+    'endpoint.policy.deny': '策略拒绝外部访问'
+  }[action] || action);
+}
+
 async function renderAdmin() {
-  setCrumb('管理控制台');
-  if (!ME || !(ME.platform_admin || ME.role === 'admin')) { view.innerHTML = pageHead('管理控制台','仅平台管理员可用。',''); view.innerHTML += '<div class="notice warn">当前账号不是平台管理员。租户成员与配额请使用「租户与配额」。</div>'; return; }
-  const [users, audit] = await Promise.all([
+  setCrumb('平台管理');
+  if (!ME || !(ME.platform_admin || ME.role === 'admin')) {
+    view.innerHTML = pageHead('平台管理', '仅平台管理员可用。', '') +
+      '<div class="notice warn">当前账号不是平台管理员。租户成员与配额请使用「租户与成员」。</div>';
+    return;
+  }
+  const [users, audit, originsResp] = await Promise.all([
     get('/api/admin/users'), get('/api/admin/audit'),
+    get('/api/admin/model-origins').catch(() => ({items: []})),
   ]);
-  view.innerHTML = pageHead('管理控制台', '平台账户、所属租户与审计；租户成员、角色与配额在「租户与配额」。计费、运行池、模型连接等公共云能力不在本批。', '<button class="btn primary" id="new-user">创建用户</button>') +
-    `<div class="card"><h2>账户</h2><table class="table"><thead><tr><th>用户名</th><th>平台角色</th><th>所属租户 / 租户角色</th></tr></thead><tbody>${(users.items||[]).map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${(u.tenants || []).length ? (u.tenants || []).map(t=>esc(t.name) + '<span class="tiny muted">（' + esc(t.role) + '）</span>').join('、') : '<span class="small muted">尚未加入租户</span>'}</td></tr>`).join('')}</tbody></table></div>
-     <div class="card" style="margin-top:16px"><h2>审计</h2>${(audit.items||[]).length ? `<table class="table"><thead><tr><th>动作</th><th>资源</th><th>时间</th></tr></thead><tbody>${audit.items.slice(0,20).map(a=>`<tr><td>${esc(a.action)}</td><td>${esc(a.resource||'-')}</td><td>${new Date(a.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无审计。')}</div>`;
+  const userRows = users.items || [];
+  const auditRows = audit.items || [];
+  const originRows = originsResp.items || [];
+  view.innerHTML = pageHead('平台管理', '管理平台管理员账号、模型来源与平台级审计；租户、成员与配额在「租户与成员」中维护。',
+    '<button class="btn primary" id="new-user">新建平台管理员</button>') +
+    `<div class="card"><div class="row between"><h2>平台账号</h2><span class="badge gray">${userRows.length} 个账号</span></div>
+      <div class="small muted" style="margin-bottom:10px">平台管理员可管理全部租户；日常业务用户请在「租户与成员」中创建。</div>
+      <table class="table"><thead><tr><th>用户名</th><th>平台角色</th><th>所属租户</th><th>操作</th></tr></thead><tbody>${userRows.map(u => `<tr><td><b>${esc(u.username)}</b></td><td>${u.role === 'admin' ? '<span class="badge ok">平台管理员</span>' : '<span class="badge gray">普通用户</span>'}</td><td>${(u.tenants || []).length ? (u.tenants || []).map(t => esc(t.name) + '<span class="tiny muted">（' + (t.role === 'admin' ? '租户管理员' : '成员') + '）</span>').join('、') : '<span class="small muted">尚未加入租户</span>'}</td><td><div class="actions"><button class="btn small" data-admin-password="${esc(u.id)}" data-username="${esc(u.username)}">重置密码</button></div></td></tr>`).join('')}</tbody></table></div>
+     <div class="card" style="margin-top:16px"><div class="row between"><h2>模型来源</h2><div class="actions"><span class="badge gray">${originRows.length} 个来源</span><button class="btn primary small" id="new-origin">新增模型来源</button></div></div>
+       <div class="small muted" style="margin-bottom:10px">平台统一批准模型连接的 Base URL 来源；租户在「模型网关」只能从已批准来源中选择，无需修改部署环境变量。内置来源不可停用或删除。</div>
+       ${originRows.length ? `<table class="table"><thead><tr><th>来源名称</th><th>Origin</th><th>状态</th><th>使用方</th><th>操作</th></tr></thead><tbody>${originRows.map(o => `<tr><td><b>${esc(o.name)}</b>${o.builtin ? ' <span class="badge gray">内置</span>' : ''}</td><td class="mono small">${esc(o.origin)}</td><td>${statusBadge(o.state)}</td><td>${o.connections ? `${o.connections} 个模型连接` : '<span class="small muted">未被引用</span>'}</td><td>${o.builtin ? '<span class="small muted">内置受保护</span>' : `<div class="actions">${o.state === 'ACTIVE' ? `<button class="btn small" data-origin-state="${esc(o.id)}" data-target="DISABLED" ${o.connections ? 'disabled title="仍被模型连接引用，需先删除连接"' : ''}>停用</button>` : `<button class="btn small" data-origin-state="${esc(o.id)}" data-target="ACTIVE">启用</button>`}<button class="btn small danger" data-origin-delete="${esc(o.id)}" ${o.connections ? 'disabled title="仍被模型连接引用，需先删除连接"' : ''}>删除</button></div>`}</td></tr>`).join('')}</tbody></table>` : empty('暂无模型来源。')}</div>
+     <div class="card" style="margin-top:16px"><div class="row between"><h2>平台审计</h2><span class="badge gray">最近 ${Math.min(auditRows.length, 20)} 条</span></div>
+       ${auditRows.length ? `<table class="table"><thead><tr><th>操作</th><th>对象</th><th>时间</th></tr></thead><tbody>${auditRows.slice(0, 20).map(a => `<tr><td>${esc(auditActionLabel(a.action))}</td><td class="mono small">${esc(a.resource || '-')}</td><td>${new Date(a.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无审计记录。')}</div>`;
   $('#new-user').onclick = () => {
-    modal('创建用户', `<div class="field"><label for="nu-name">用户名</label><input class="input" id="nu-name" placeholder="例如 user-a"></div><div class="field"><label for="nu-role">平台角色</label><select class="select" id="nu-role"><option value="user">普通用户</option><option value="admin">平台管理员</option></select></div><div class="small muted">账户是全局身份；创建后到「租户与配额」按用户名邀请进租户。平台角色授予跨租户管理权限。</div>`, '<button class="btn primary" id="nu-create">创建</button>');
+    modal('新建平台管理员', `<p class="form-intro">创建可管理所有租户的平台管理员账号，创建后可使用用户名和密码登录。</p>
+      <div class="field"><label for="nu-name">用户名</label><input class="input" id="nu-name" autocomplete="off" placeholder="例如：ops-admin"></div>
+      <div class="formgrid"><div class="field"><label for="nu-password">初始密码</label><input class="input" id="nu-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></div><div class="field"><label for="nu-password2">确认密码</label><input class="input" id="nu-password2" type="password" autocomplete="new-password" placeholder="再次输入初始密码"></div></div>`,
+      '<button class="btn primary" id="nu-create">创建管理员</button>');
     $('#nu-create').onclick = async () => {
       const username = $('#nu-name').value.trim();
+      const password = $('#nu-password').value;
       if (!username) return toast('请输入用户名');
+      if (password.length < 8) return toast('初始密码至少 8 位');
+      if (password !== $('#nu-password2').value) return toast('两次输入的密码不一致');
+      const button = $('#nu-create'); button.disabled = true;
       try {
-        const u = await post('/api/admin/users', {username, role: $('#nu-role').value});
-        modal('用户已创建', `<div class="notice warn">令牌只显示一次，交给用户本人。</div><pre class="codebox">${esc(u.token)}</pre>`);
-      } catch (e) { toast(e.message); }
+        await post('/api/admin/users', {username, role: 'admin', password});
+        closeModal(); toast(`平台管理员 ${username} 已创建`);
+        nav('admin');
+      } catch (e) { button.disabled = false; }
     };
+  };
+  $('#new-origin').onclick = () => {
+    modal('新增模型来源', `<p class="form-intro">添加平台批准的外部模型 Base URL 来源，租户创建模型连接时即可选择。仅支持精确 HTTPS Origin（如 https://api.deepseek.com）；可粘贴带 /v1 的地址，系统会自动归一为 Origin；内网、回环、元数据地址会被拒绝。</p>
+      <div class="field"><label for="mo-name">来源名称</label><input class="input" id="mo-name" placeholder="例如：DeepSeek"></div>
+      <div class="field"><label for="mo-origin">模型来源地址</label><input class="input" id="mo-origin" placeholder="https://api.deepseek.com"></div>`,
+      '<button class="btn primary" id="mo-create">保存来源</button>');
+    $('#mo-create').onclick = async () => {
+      const name = $('#mo-name').value.trim();
+      const origin = $('#mo-origin').value.trim();
+      if (!name) return toast('请输入来源名称');
+      if (!origin) return toast('请输入模型来源地址');
+      const button = $('#mo-create'); button.disabled = true;
+      try {
+        await post('/api/admin/model-origins', {name, origin});
+        closeModal(); toast('模型来源已添加');
+        nav('admin');
+      } catch (e) { button.disabled = false; toast(e.message); }
+    };
+  };
+  $$('[data-origin-state]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await post(`/api/admin/model-origins/${b.dataset.originState}/state`, {state: b.dataset.target});
+      toast(b.dataset.target === 'ACTIVE' ? '模型来源已启用' : '模型来源已停用');
+      nav('admin');
+    } catch (e) { b.disabled = false; toast(e.message); }
+  });
+  $$('[data-origin-delete]').forEach(b => b.onclick = async () => {
+    if (!confirm('确认删除该模型来源？已停用的来源删除后不可恢复。')) return;
+    b.disabled = true;
+    try {
+      await del(`/api/admin/model-origins/${b.dataset.originDelete}`);
+      toast('模型来源已删除');
+      nav('admin');
+    } catch (e) { b.disabled = false; toast(e.message); }
+  });
+  $$('[data-admin-password]').forEach(b => b.onclick = () => {
+    modal(`重置密码 · ${b.dataset.username}`, `<p class="form-intro">为平台账号 <b>${esc(b.dataset.username)}</b> 设置新的登录密码；重置后现有登录会话将失效。</p>
+      <div class="formgrid"><div class="field"><label for="ap-password">新密码</label><input class="input" id="ap-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></div><div class="field"><label for="ap-password2">确认新密码</label><input class="input" id="ap-password2" type="password" autocomplete="new-password" placeholder="再次输入新密码"></div></div>`,
+      '<button class="btn primary" id="ap-submit">重置密码</button>');
+    $('#ap-submit').onclick = async () => {
+      const password = $('#ap-password').value;
+      if (password.length < 8) return toast('新密码至少 8 位');
+      if (password !== $('#ap-password2').value) return toast('两次输入的密码不一致');
+      const button = $('#ap-submit'); button.disabled = true;
+      try {
+        await post(`/api/admin/users/${b.dataset.adminPassword}/password`, {password});
+        closeModal(); toast('密码已重置，现有会话已失效');
+      } catch (e) { button.disabled = false; }
+    };
+  });
+}
+
+function initSidebarToggle() {
+  const toggle = $('#sidebar-toggle');
+  const app = $('#app');
+  if (!toggle || !app) return;
+  const apply = collapsed => {
+    app.classList.toggle('sidebar-collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    toggle.setAttribute('aria-label', collapsed ? '展开导航' : '收起导航');
+    toggle.title = collapsed ? '展开导航' : '收起导航';
+  };
+  let saved = '0';
+  try { saved = localStorage.getItem('agentone_sidebar_collapsed') || '0'; } catch (e) {}
+  apply(saved === '1');
+  toggle.onclick = () => {
+    const collapsed = !app.classList.contains('sidebar-collapsed');
+    apply(collapsed);
+    try { localStorage.setItem('agentone_sidebar_collapsed', collapsed ? '1' : '0'); } catch (e) {}
   };
 }
 function bindNav() {
   $$('[data-nav]').forEach(b => b.onclick = (e) => { e.preventDefault(); nav(b.dataset.nav, b.dataset.id || ''); });
 }
 
+async function completeLogin(token) {
+  // The account token identifies the person.  The tenant session token
+  // identifies the active tenant; the console always switches to a tenant
+  // the account is a member of.
+  const account = await authCall(token, '/api/me');
+  ACCOUNT_TOKEN = token;
+  sessionStorage.setItem(ACCOUNT_KEY, token);
+  const tenants = account.tenants || [];
+  const saved = localStorage.getItem(TENANT_KEY);
+  const active = (tenants.find(t => t.id === saved)
+    || tenants.find(t => t.id === account.tenant_id)
+    || tenants[0] || {}).id;
+  if (active) {
+    try { await openTenant(token, active); }
+    catch (err) {
+      TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
+    }
+  } else {
+    TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
+  }
+  await boot();
+}
+
+initSidebarToggle();
 $('#login-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const username = $('#login-username').value.trim();
+  const password = $('#login-password').value;
+  $('#login-error').textContent = '';
+  if (!username || !password) { $('#login-error').textContent = '请输入用户名和密码'; return; }
+  const button = $('#login-form .login-submit');
+  button.disabled = true;
+  try {
+    const result = await authCall('', '/api/auth/login', {
+      method: 'POST', body: JSON.stringify({username, password})
+    });
+    await completeLogin(result.token);
+  } catch (err) { $('#login-error').textContent = err.message; }
+  finally { button.disabled = false; }
+};
+$('#token-login-form').onsubmit = async (e) => {
   e.preventDefault();
   const token = $('#login-token').value.trim();
   if (!token) return;
-  $('#login-error').textContent = '';
-  try {
-    // The account token identifies the person.  The tenant session token
-    // identifies the active tenant; the console always switches to a tenant
-    // the account is a member of.
-    const account = await authCall(token, '/api/me');
-    ACCOUNT_TOKEN = token;
-    sessionStorage.setItem(ACCOUNT_KEY, token);
-    const tenants = account.tenants || [];
-    const saved = localStorage.getItem(TENANT_KEY);
-    const active = (tenants.find(t => t.id === saved)
-      || tenants.find(t => t.id === account.tenant_id)
-      || tenants[0] || {}).id;
-    if (active) {
-      try { await openTenant(token, active); }
-      catch (err) {
-        TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
-      }
-    } else {
-      TOKEN = token; sessionStorage.setItem(TOKEN_KEY, token);
-    }
-    await boot();
-  } catch (err) { $('#login-error').textContent = err.message; }
+  $('#token-login-error').textContent = '';
+  try { await completeLogin(token); }
+  catch (err) { $('#token-login-error').textContent = err.message; }
 };
 $('#logout').onclick = logout;
 $$('.navitem').forEach(b => b.onclick = () => nav(b.dataset.route));
@@ -3356,7 +4655,7 @@ function enhanceResourceForms() {
   if (routeName === 'skills' && !activeRoute().param) resourceCreateForm('#sk-name', '新建技能', '新建技能', ['#sk-name','#sk-instructions']);
   if (routeName === 'knowledge' && !activeRoute().param) resourceCreateForm('#kb-name', '新建知识库', '新建知识库', ['#kb-name']);
   if (routeName === 'images' && !activeRoute().param) resourceCreateForm('#img-name', '新建镜像仓库', '新建仓库', ['#img-name']);
-  if (routeName === 'models') resourceCreateForm('#mc-name', '新建模型连接', '新建模型连接', ['#mc-name','#mc-base','#mc-model']);
+  if (routeName === 'models') resourceCreateForm('#mc-name', '新建模型连接', '新建模型连接', ['#mc-name','#mc-origin','#mc-model']);
   if (routeName === 'memory') resourceCreateForm('#mi-name', '新建 Memory 实例', '新建实例', ['#mi-name']);
   if (routeName === 'tools' && activeRoute().param) resourceCreateForm('#tv-kind', '新增工具定义版本', '新增版本', ['#tv-kind']);
   if (routeName === 'tools' && !activeRoute().param) resourceCreateForm('#tool-name', '新建工具定义', '新建工具', ['#tool-name']);

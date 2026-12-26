@@ -726,6 +726,13 @@ class Handler(BaseHTTPRequestHandler):
                 platform_policy_version=decision.get("platform_policy_version"),
                 policy_scope=decision.get("policy_scope"),
                 rule_id=decision.get("rule_id"),
+                policy_set_id=decision.get("policy_set_id"),
+                policy_set_version=decision.get("policy_set_version"),
+                policy_set_name=decision.get("policy_set_name"),
+                binding_id=decision.get("binding_id"),
+                binding_target_kind=decision.get("binding_target_kind"),
+                binding_target_id=decision.get("binding_target_id"),
+                binding_target_detail=decision.get("binding_target_detail"),
                 decision_id=decision_id, layer="app")
             detail = {"protocol": protocol, "action": action,
                       "reason": decision["reason"],
@@ -1632,6 +1639,98 @@ class Handler(BaseHTTPRequestHandler):
             raise PermissionError("tenant admin required")
         return target
 
+    def _policy_tenant_scope(self, user):
+        tenant_id = user.get("tenant_id") or config.TENANT_ID
+        return tenant_id, bool(self._can_manage_tenant(user, tenant_id))
+
+    def _policy_catalog(self, tenant_id, user=None, is_admin=True):
+        uid = (user or {}).get("id")
+        with self.ledger._tx(privileged=True) as con:
+            if is_admin:
+                members = con.run(
+                    """SELECT u.id,u.username,m.role
+                         FROM tenant_members m JOIN platform_users u ON u.id=m.user_id
+                        WHERE m.tenant_id=:t ORDER BY u.username""", t=tenant_id)
+                agents = con.run(
+                    """SELECT id,name,user_id FROM platform_agents
+                        WHERE tenant_id=:t AND deleted_at IS NULL
+                        ORDER BY created_at""", t=tenant_id)
+                deployments = con.run(
+                    """SELECT id,name,owner_id,state,service_mode,agent_id
+                         FROM agent_deployments WHERE tenant_id=:t
+                        ORDER BY created_at""", t=tenant_id)
+                apps = con.run(
+                    """SELECT id,name,owner_id,state FROM customer_applications
+                        WHERE tenant_id=:t ORDER BY created_at""", t=tenant_id)
+                mcp_rows = con.run(
+                    """SELECT id,name,owner_id,state,scope,tools FROM mcp_servers
+                        WHERE tenant_id=:t AND COALESCE(scope,'') <> 'builtin'
+                        ORDER BY created_at""", t=tenant_id)
+            else:
+                members = con.run(
+                    """SELECT u.id,u.username,m.role
+                         FROM tenant_members m JOIN platform_users u ON u.id=m.user_id
+                        WHERE m.tenant_id=:t AND u.id=:u ORDER BY u.username""",
+                    t=tenant_id, u=uid)
+                agents = con.run(
+                    """SELECT id,name,user_id FROM platform_agents
+                        WHERE tenant_id=:t AND user_id=:u AND deleted_at IS NULL
+                        ORDER BY created_at""", t=tenant_id, u=uid)
+                deployments = con.run(
+                    """SELECT id,name,owner_id,state,service_mode,agent_id
+                         FROM agent_deployments WHERE tenant_id=:t AND owner_id=:u
+                        ORDER BY created_at""", t=tenant_id, u=uid)
+                apps = con.run(
+                    """SELECT id,name,owner_id,state FROM customer_applications
+                        WHERE tenant_id=:t AND owner_id=:u ORDER BY created_at""",
+                    t=tenant_id, u=uid)
+                mcp_rows = con.run(
+                    """SELECT id,name,owner_id,state,scope,tools FROM mcp_servers
+                        WHERE tenant_id=:t AND owner_id=:u AND COALESCE(scope,'') <> 'builtin'
+                        ORDER BY created_at""", t=tenant_id, u=uid)
+        def mcp_tools(raw):
+            if isinstance(raw, str):
+                try: raw = json.loads(raw)
+                except ValueError: raw = []
+            return [t.get("name") for t in raw if isinstance(t, dict) and t.get("name")]
+        return {
+            "tenant_id": tenant_id,
+            "members": [{"id": r[0], "user_id": r[0], "username": r[1],
+                         "name": r[1], "role": r[2]} for r in members],
+            "agents": [{"id": r[0], "name": r[1], "owner_id": r[2]} for r in agents],
+            "deployments": [{"id": r[0], "name": r[1], "owner_id": r[2],
+                             "state": r[3], "service_mode": r[4],
+                             "agent_id": r[5]} for r in deployments],
+            "applications": [{"id": r[0], "name": r[1], "owner_id": r[2],
+                              "state": r[3]} for r in apps],
+            "mcp_servers": [{"id": r[0], "name": r[1], "owner_id": r[2],
+                             "state": r[3], "scope": r[4],
+                             "tools": mcp_tools(r[5])} for r in mcp_rows],
+        }
+
+    @staticmethod
+    def _policy_owned_targets(catalog, user_id, is_admin=False):
+        targets = set()
+        if is_admin:
+            for m in catalog.get("members") or []:
+                targets.add(("workspace", m["id"]))
+        else:
+            targets.add(("workspace", user_id))
+        for key, kind in (("agents", "agent"), ("deployments", "runtime"),
+                          ("applications", "application"), ("mcp_servers", "mcp")):
+            for item in catalog.get(key) or []:
+                if is_admin or item.get("owner_id") == user_id:
+                    targets.add((kind, item["id"]))
+        return targets
+
+    def _policy_set_for_user(self, user, tenant_id, is_admin, set_id):
+        item = self.policies.get_policy_set(tenant_id, set_id)
+        if not item:
+            return None, "policy set not found"
+        if not is_admin and item.get("owner_id") != user["id"]:
+            return None, "policy set permission denied"
+        return item, None
+
     def _legacy_approval(self, caps, kind, version_policy=None,
                          resource_extra=None):
         """Preserve the pre-v67 approval settings without widening them.
@@ -1651,6 +1750,7 @@ class Handler(BaseHTTPRequestHandler):
     def _authorize_tool(self, *, tenant_id, owner_id, job_id, turn, kind,
                         params, caps, version_policy=None, agent_id=None,
                         application_id=None, end_user_id=None,
+                        deployment_id=None,
                         actor="workload", action="tool.invoke",
                         layer="tool", resource_extra=None,
                         context_extra=None):
@@ -1667,6 +1767,9 @@ class Handler(BaseHTTPRequestHandler):
                    "end_user_id": end_user_id, "actor": actor,
                    "roles": [actor]}
         resource = dict({"kind": kind}, **(resource_extra or {}))
+        if deployment_id:
+            subject["deployment_id"] = deployment_id
+            resource.setdefault("deployment_id", deployment_id)
         context = dict({"params": params}, **(context_extra or {}))
         decision_id = "decision-" + uuid.uuid4().hex[:20]
         meta = self.policies.evaluate(
@@ -1680,7 +1783,14 @@ class Handler(BaseHTTPRequestHandler):
                       platform_policy_version=meta.get("platform_policy_version"),
                       policy_scope=meta.get("policy_scope"),
                       rule_id=meta["rule_id"], decision_id=decision_id,
-                      layer=layer)
+                      layer=layer,
+                      policy_set_id=meta.get("policy_set_id"),
+                      policy_set_version=meta.get("policy_set_version"),
+                      policy_set_name=meta.get("policy_set_name"),
+                      binding_id=meta.get("binding_id"),
+                      binding_target_kind=meta.get("binding_target_kind"),
+                      binding_target_id=meta.get("binding_target_id"),
+                      binding_target_detail=meta.get("binding_target_detail"))
         if meta["decision"] == "DENY":
             self.policies.record_decision(**common, approval_id=None)
             self.product.audit(owner_id, actor, "tool.policy.deny",
@@ -1697,9 +1807,21 @@ class Handler(BaseHTTPRequestHandler):
             owner_id, job_id, kind, params, decision_id=decision_id,
             policy_version=meta["policy_version"], reason=meta["reason"],
             layer=meta.get("layer"),
+            policy_set_id=meta.get("policy_set_id"),
+            policy_set_version=meta.get("policy_set_version"),
+            policy_set_name=meta.get("policy_set_name"),
+            binding_target_kind=meta.get("binding_target_kind"),
+            binding_target_id=meta.get("binding_target_id"),
+            binding_target_detail=meta.get("binding_target_detail"),
             authorization_context={"subject": subject, "resource": resource,
                                    "action": action, "context": context,
-                                   "platform_policy_version": meta.get("platform_policy_version")})
+                                   "platform_policy_version": meta.get("platform_policy_version"),
+                                   "policy_set_id": meta.get("policy_set_id"),
+                                   "policy_set_version": meta.get("policy_set_version"),
+                                   "policy_set_name": meta.get("policy_set_name"),
+                                   "binding_target_kind": meta.get("binding_target_kind"),
+                                   "binding_target_id": meta.get("binding_target_id"),
+                                   "binding_target_detail": meta.get("binding_target_detail")})
         self.product.notify_approval(owner_id, approval["id"], kind, job_id)
         self.product.audit(owner_id, actor, "tool.approval.request",
                            "approval:" + approval["id"], {"tool": kind},
@@ -1778,11 +1900,16 @@ class Handler(BaseHTTPRequestHandler):
             if self.policies.revisions(tenant_id, result["layer"]) != (
                     result["platform_policy_version"], result["policy_version"]):
                 return False, "tool policy changed; retry for a fresh decision"
+            if result.get("binding_id") and getattr(self.policies, "current_binding", None):
+                current = self.policies.current_binding(tenant_id, result["binding_id"])
+                if current != (result.get("policy_set_id"), result.get("policy_set_version")):
+                    return False, "tool policy changed; retry for a fresh decision"
         return True, ""
 
     def _tool_policy_gate(self, *, tenant_id, owner_id, job_id, turn, kind,
                           params, caps, version_policy=None, agent_id=None,
                           application_id=None, end_user_id=None,
+                          deployment_id=None,
                           actor="workload", action="tool.invoke",
                           resource_extra=None, context_extra=None):
         """Return (allowed, error). Denial and rejected approval stop the turn
@@ -1792,6 +1919,7 @@ class Handler(BaseHTTPRequestHandler):
             kind=kind, params=params, caps=caps,
             version_policy=version_policy, agent_id=agent_id,
             application_id=application_id, end_user_id=end_user_id,
+            deployment_id=deployment_id,
             actor=actor, action=action, resource_extra=resource_extra,
             context_extra=context_extra)
         if result["decision"] == "DENY":
@@ -1807,6 +1935,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.policies.revisions(tenant_id, result["layer"]) != (
                     result["platform_policy_version"], result["policy_version"]):
                 return False, "tool policy changed; retry for a fresh decision"
+            if result.get("binding_id") and getattr(self.policies, "current_binding", None):
+                current = self.policies.current_binding(tenant_id, result["binding_id"])
+                if current != (result.get("policy_set_id"), result.get("policy_set_version")):
+                    return False, "tool policy changed; retry for a fresh decision"
         return True, ""
 
     def _tenant_member_role(self, user, tenant_id, member_id, body):
@@ -2743,34 +2875,81 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/tenants":
             return self._send(200, {
                 "items": self.store.list_user_tenants(user["id"])})
+        if self.path == "/api/policy/catalog":
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            catalog = self._policy_catalog(tenant_id, user, is_admin)
+            catalog["mode"] = "tenant" if is_admin else "self"
+            return self._send(200, catalog)
         if self.path.split("?", 1)[0] == "/api/policy":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             scope = query.get("scope", ["tenant"])[0]
             layer = query.get("layer", ["tool"])[0]
+            requested_tenant = query.get("tenant_id", [None])[0]
             try:
-                tenant_id = self._policy_target(
-                    user, scope, query.get("tenant_id", [None])[0])
-                identity = {"scope": scope,
-                            "tenant_id": tenant_id if scope == "tenant" else None}
+                if scope == "platform":
+                    tenant_id = self._policy_target(user, scope, requested_tenant)
+                    is_admin = True
+                    identity = {"scope": scope, "tenant_id": None}
+                else:
+                    tenant_id, is_admin = self._policy_tenant_scope(user)
+                    if scope != "tenant" or requested_tenant == PLATFORM_POLICY_KEY:
+                        raise PolicyError("invalid policy scope or tenant")
+                    if requested_tenant and requested_tenant != tenant_id:
+                        if not is_admin:
+                            raise PermissionError("tenant admin required")
+                        tenant_id = requested_tenant
+                    identity = {"scope": "tenant", "tenant_id": tenant_id}
+                owned = (set() if is_admin else
+                         self._policy_owned_targets(
+                             self._policy_catalog(tenant_id, user, False),
+                             user["id"], False))
+
+                def sets_for(name):
+                    return self.policies.list_policy_sets(
+                        tenant_id, name,
+                        owner_id=None if is_admin else user["id"])
+
+                def bindings_for(name):
+                    items = self.policies.list_bindings(tenant_id, name)
+                    out = []
+                    for item in items:
+                        if is_admin:
+                            out.append(dict(item, editable=True))
+                        elif (item["target_kind"], item["target_id"]) in owned:
+                            out.append(dict(
+                                item,
+                                editable=(item.get("owner_id") == user["id"])))
+                    return out
+
+                def decisions_for(name=None, all_layers=False):
+                    return self.policies.recent_decisions(
+                        tenant_id, layer=None if all_layers else name,
+                        owner_id=None if is_admin else user["id"])
+
+                base = {**identity,
+                        "mode": "tenant" if is_admin else "self",
+                        "user_id": user["id"]}
                 if layer == "all":
                     layers = {}
                     for name in ("loop", "tool", "app"):
                         layers[name] = {
                             "active": self.policies.active(tenant_id, name),
-                            "versions": self.policies.list_versions(
-                                tenant_id, name),
+                            "versions": (self.policies.list_versions(tenant_id, name)
+                                         if is_admin else []),
+                            "sets": sets_for(name),
+                            "bindings": bindings_for(name),
                         }
                     return self._send(200, {
-                        **identity, "layers": layers,
-                        "decisions": self.policies.recent_decisions(
-                            tenant_id)})
+                        **base, "layers": layers,
+                        "decisions": decisions_for(all_layers=True)})
                 return self._send(200, {
-                    **identity, "layer": layer,
+                    **base, "layer": layer,
                     "active": self.policies.active(tenant_id, layer),
-                    "versions": self.policies.list_versions(
-                        tenant_id, layer),
-                    "decisions": self.policies.recent_decisions(
-                        tenant_id, layer=layer)})
+                    "versions": (self.policies.list_versions(tenant_id, layer)
+                                 if is_admin else []),
+                    "sets": sets_for(layer),
+                    "bindings": bindings_for(layer),
+                    "decisions": decisions_for(name=layer)})
             except PolicyError as exc:
                 return self._send(400, {"error": str(exc)})
             except PermissionError as exc:
@@ -2930,6 +3109,14 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             return self._send(200, {"items": self.product.deployment_worker_jobs(
                 user["id"], match.group(1))})
+        match = re.match(r"^/api/deployments/([0-9a-f-]+)/runtime-instances$", self.path)
+        if match:
+            deployment = self.product.get_deployment(user["id"], match.group(1))
+            if not deployment:
+                return self._send(404, {"error": "deployment not found"})
+            return self._send(200, {
+                "items": self.product.active_runtime_instances(user["id"], deployment["id"]),
+                "deployment_state": deployment["state"]})
 
         match = re.match(r"^/api/deployments/([0-9a-f-]+)/identity$", self.path)
         if match:
@@ -3479,6 +3666,14 @@ class Handler(BaseHTTPRequestHandler):
                                     "model": config.MODEL_NAME or "",
                                     "provider": config.MODEL_PROVIDER,
                                     "base_url": config.MODEL_BASE_URL or ""})
+        if self.path == "/api/model-origins":
+            return self._send(200, {"items": model_gateway.list_origins(
+                self.ledger, include_disabled=False)})
+        if self.path == "/api/admin/model-origins":
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            return self._send(200, {"items": model_gateway.list_origins(
+                self.ledger, include_disabled=True, with_usage=True)})
         if self.path == "/api/model-connections":
             return self._send(200, {"items": model_gateway.list_connections(
                 self.ledger, user["id"])})
@@ -3753,6 +3948,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._memory_model()
         if self.path == "/api/runtime/rekey":
             return self._runtime_rekey()
+        if self.path == "/api/auth/login":
+            body = self._body()
+            username = str(body.get("username") or "").strip()
+            password = str(body.get("password") or "")
+            if not username or not password:
+                return self._send(400, {"error": "用户名和密码不能为空"})
+            user = self.store.authenticate(username, password)
+            if not user:
+                return self._send(401, {"error": "用户名或密码错误"})
+            return self._send(200, {
+                "token": user["token"], "id": user["id"],
+                "username": user["username"], "role": user["role"]})
+
+        if self.path == "/api/auth/logout":
+            token = (self.headers.get("Authorization") or "")
+            if token.startswith("Bearer "):
+                self.store.logout_session(token[7:].strip())
+            return self._send(200, {"ok": True})
+
         if self.path == "/api/login":
             body = self._body()
             user = self.store.user_by_token(str(body.get("token") or ""))
@@ -3925,7 +4139,8 @@ class Handler(BaseHTTPRequestHandler):
                     context_extra={"image": policy.get("image"),
                                     "timeout_seconds": policy.get("timeout_seconds")},
                     application_id=session.get("application_id"),
-                    end_user_id=session.get("end_user_id"))
+                    end_user_id=session.get("end_user_id"),
+                    deployment_id=session.get("deployment_id"))
                 if not ok:
                     return self._send(403, {"error": error})
                 if not self._reserve_loop_call(principal, job, "tool", body, native_replay=True):
@@ -4085,7 +4300,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "allow_hosts": policy.get("allow_hosts"),
                                     "timeout_seconds": policy.get("timeout_seconds")},
                     application_id=session.get("application_id"),
-                    end_user_id=session.get("end_user_id"))
+                    end_user_id=session.get("end_user_id"),
+                    deployment_id=session.get("deployment_id"))
                 if not ok:
                     return self._send(403, {"error": error})
                 if not self._reserve_loop_call(principal, job, "tool", body, native_replay=True):
@@ -4212,7 +4428,8 @@ class Handler(BaseHTTPRequestHandler):
                     resource_extra={"mode": "runtime"},
                     context_extra={"image": config.CODE_TOOL_IMAGE},
                     application_id=principal["payload"].get("app"),
-                    end_user_id=principal["payload"].get("eu"))
+                    end_user_id=principal["payload"].get("eu"),
+                    deployment_id=session.get("deployment_id"))
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             if not ok:
@@ -4265,7 +4482,8 @@ class Handler(BaseHTTPRequestHandler):
                     context_extra={"image": config.BROWSER_TOOL_IMAGE,
                                     "allow_hosts": config.BROWSER_ALLOW},
                     application_id=principal["payload"].get("app"),
-                    end_user_id=principal["payload"].get("eu"))
+                    end_user_id=principal["payload"].get("eu"),
+                    deployment_id=session.get("deployment_id"))
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             if not ok:
@@ -4354,7 +4572,8 @@ class Handler(BaseHTTPRequestHandler):
                     action="rag.query",
                     resource_extra={"knowledge_version_ids": ids},
                     application_id=session.get("application_id"),
-                    end_user_id=session.get("end_user_id"))
+                    end_user_id=session.get("end_user_id"),
+                    deployment_id=session.get("deployment_id"))
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             if not ok:
@@ -4403,7 +4622,8 @@ class Handler(BaseHTTPRequestHandler):
                         caps=caps, agent_id=principal.get("agent"),
                         resource_extra={"mode": "builtin"},
                         application_id=session.get("application_id"),
-                        end_user_id=session.get("end_user_id"))
+                        end_user_id=session.get("end_user_id"),
+                        deployment_id=session.get("deployment_id"))
                 except ProductError as exc:
                     return self._send(409, {"error": str(exc)})
                 if not ok:
@@ -4447,9 +4667,11 @@ class Handler(BaseHTTPRequestHandler):
                             params=_mcp_approval_params(prefix, name, arguments),
                             caps=caps, agent_id=principal.get("agent"),
                             resource_extra={"mode": "external",
-                                            "server": prefix, "tool": name},
+                                            "server": prefix, "tool": name,
+                                            "server_id": binding.get("server_id") or binding.get("id")},
                             application_id=session.get("application_id"),
-                            end_user_id=session.get("end_user_id"))
+                            end_user_id=session.get("end_user_id"),
+                            deployment_id=session.get("deployment_id"))
                     except ProductError as exc:
                         return self._send(409, {"error": str(exc)})
                     if not ok:
@@ -5019,7 +5241,38 @@ class Handler(BaseHTTPRequestHandler):
                                "tenant:" + tenant_id + "/user:" + match.group(1),
                                {"role": result["role"]})
             return self._send(200, result)
-        match = re.match(r"^/api/admin/users/([0-9a-f-]+)$", self.path)
+        match = re.match(r"^/api/admin/users/([0-9a-f-]+)/password$", self.path)
+        if match:
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            body = self._body()
+            try:
+                result = self.store.set_password(
+                    match.group(1), str(body.get("password") or ""))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "admin.user.password.reset",
+                               "user:" + match.group(1), {})
+            return self._send(200, {**result, "sessions_revoked": True})
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/members/([0-9a-f-]+)/password$", self.path)
+        if match:
+            tenant_id, member_id = match.group(1), match.group(2)
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            if not self.store.get_tenant_member(tenant_id, member_id):
+                return self._send(404, {"error": "member not found"})
+            body = self._body()
+            try:
+                result = self.store.set_password(
+                    member_id, str(body.get("password") or ""))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.member.password.reset",
+                                   "tenant:" + tenant_id + "/user:" + member_id, {})
+            return self._send(200, {**result, "sessions_revoked": True})
         if self.path == "/api/admin/users":
             if not self._is_admin(user):
                 return self._send(403, {"error": "admin required"})
@@ -5027,6 +5280,7 @@ class Handler(BaseHTTPRequestHandler):
             username = str(body.get("username") or "").strip()
             role = str(body.get("role") or "user")
             token = str(body.get("token") or "")
+            password = str(body.get("password") or "")
             tenant_id = str(body.get("tenant_id") or "").strip() or config.TENANT_ID
             if not username or role not in ("user", "admin"):
                 return self._send(400, {"error": "username and role=user|admin required"})
@@ -5036,26 +5290,28 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 uid = self.store.create_user(
                     username, token, role, tenant_id=tenant_id,
-                    member_role=role)
+                    member_role=role, password=password or None)
             except ValueError as exc:
                 return self._send(409, {"error": str(exc)})
             self.product.audit(user["id"], user["username"], "admin.user.create",
                                "user:" + username,
-                               {"role": role, "tenant": tenant_id})
+                               {"role": role, "tenant": tenant_id,
+                                "password_login": bool(password)})
             return self._send(201, {"id": uid, "username": username, "role": role,
-                                    "tenant_id": tenant_id, "token": token})
+                                    "tenant_id": tenant_id, "token": token,
+                                    "password_login": bool(password)})
 
-        # Compatibility path: a platform admin may provision an account and its
-        # first membership together.  Account creation is platform-level; tenant
-        # admins invite existing accounts through /api/tenants/{id}/members.
+        # Tenant admins may provision password-based accounts inside their own
+        # tenant; platform admins may still use the compatibility token flow.
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/users$", self.path)
         if match:
             tenant_id = match.group(1)
-            if not self._is_admin(user):
-                return self._send(403, {"error": "admin required"})
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
             body = self._body()
             username = str(body.get("username") or "").strip()
             member_role = str(body.get("role") or "user")
+            password = str(body.get("password") or "")
             if not username or member_role not in ("user", "admin"):
                 return self._send(400, {"error": "username and role=user|admin required"})
             import secrets as _secrets
@@ -5063,15 +5319,21 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 uid = self.store.create_user(
                     username, token, "user", tenant_id=tenant_id,
-                    member_role=member_role)
+                    member_role=member_role, password=password or None)
             except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
-            self.product.audit(user["id"], user["username"],
-                               "tenant.user.create", "tenant:" + tenant_id,
-                               {"user": username, "role": member_role})
-            return self._send(201, {"id": uid, "username": username,
-                                    "role": member_role, "tenant_id": tenant_id,
-                                    "token": token})
+                return self._send(409 if "exists" in str(exc) else 400,
+                                  {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "tenant.user.create", "tenant:" + tenant_id,
+                                   {"user": username, "role": member_role,
+                                    "password_login": bool(password)})
+            result = {"id": uid, "username": username,
+                      "role": member_role, "tenant_id": tenant_id,
+                      "password_login": bool(password)}
+            if not password:
+                result["token"] = token
+            return self._send(201, result)
 
         # ------------------------------------------------------ tenant admin
         if self.path == "/api/admin/tenants":
@@ -5081,16 +5343,191 @@ class Handler(BaseHTTPRequestHandler):
             name = str(body.get("name") or "").strip()
             if not name:
                 return self._send(400, {"error": "tenant name required"})
+            admin_username = str(body.get("admin_username") or "").strip()
+            admin_password = str(body.get("admin_password") or "")
+            if bool(admin_username) != bool(admin_password):
+                return self._send(400, {"error": "admin_username and admin_password must be provided together"})
             try:
-                result = self.store.create_tenant(name, user["id"])
+                if admin_username:
+                    result = self.store.create_tenant_with_admin(
+                        name, admin_username, admin_password)
+                else:
+                    result = self.store.create_tenant(name, user["id"])
             except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
+                return self._send(409 if "exists" in str(exc) else 400,
+                                  {"error": str(exc)})
             with tenant_context(result["id"]):
                 self.product.audit(user["id"], user["username"],
                                    "admin.tenant.create",
-                                   "tenant:" + result["id"], {"name": name})
+                                   "tenant:" + result["id"],
+                                   {"name": name,
+                                    "initial_admin": admin_username or None})
             return self._send(201, result)
 
+        if self.path == "/api/admin/model-origins":
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            body = self._body()
+            try:
+                result = model_gateway.create_origin(
+                    self.ledger, body.get("origin"), body.get("name"), user["username"])
+            except model_gateway.ModelGatewayError as exc:
+                status = 409 if ("已存在" in str(exc) or "引用" in str(exc)) else 400
+                return self._send(status, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "model_origin.create", "model-origin:" + result["id"],
+                               {"origin": result["origin"], "name": result["name"]})
+            return self._send(201, result)
+        match = re.match(r"^/api/admin/model-origins/([A-Za-z0-9_.:-]+)/state$", self.path)
+        if match:
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            body = self._body()
+            try:
+                result = model_gateway.update_origin_state(
+                    self.ledger, match.group(1), str(body.get("state") or ""))
+            except model_gateway.ModelGatewayError as exc:
+                status = 409 if "引用" in str(exc) else 400
+                return self._send(status, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "model_origin.state", "model-origin:" + result["id"],
+                               {"origin": result["origin"], "state": result["state"]})
+            return self._send(200, result)
+        if self.path == "/api/policy/sets":
+            body = self._body()
+            layer = str(body.get("layer") or "tool")
+            try:
+                tenant_id, is_admin = self._policy_tenant_scope(user)
+                result = self.policies.create_policy_set(
+                    tenant_id, layer, body.get("name"), body.get("description"),
+                    body.get("rules"), body.get("note"), user["username"],
+                    owner_id=user["id"])
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.set.create",
+                                   "policy-set:" + result["id"],
+                                   {"layer": layer, "name": result["name"]})
+            return self._send(201, result)
+        match = re.match(r"^/api/policy/sets/([A-Za-z0-9_.:-]+)/versions$", self.path)
+        if match:
+            body = self._body()
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            item, error = self._policy_set_for_user(
+                user, tenant_id, is_admin, match.group(1))
+            if error:
+                return self._send(403 if not is_admin else 400, {"error": error})
+            try:
+                result = self.policies.create_policy_set_version(
+                    tenant_id, match.group(1), body.get("rules"),
+                    body.get("note"), user["username"])
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.set.version.create",
+                                   "policy-set:" + match.group(1),
+                                   {"revision": result["revision"]})
+            return self._send(201, result)
+        match = re.match(r"^/api/policy/sets/([A-Za-z0-9_.:-]+)/activate$", self.path)
+        if match:
+            body = self._body()
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            item, error = self._policy_set_for_user(
+                user, tenant_id, is_admin, match.group(1))
+            if error:
+                return self._send(403 if not is_admin else 400, {"error": error})
+            try:
+                result = self.policies.activate_policy_set_version(
+                    tenant_id, match.group(1), body.get("revision"))
+            except (PolicyError, TypeError, ValueError) as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.set.version.activate",
+                                   "policy-set:" + match.group(1),
+                                   {"revision": result["revision"]})
+            return self._send(200, result)
+        match = re.match(r"^/api/policy/sets/([A-Za-z0-9_.:-]+)/update$", self.path)
+        if match:
+            body = self._body()
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            item, error = self._policy_set_for_user(
+                user, tenant_id, is_admin, match.group(1))
+            if error:
+                return self._send(403 if not is_admin else 400, {"error": error})
+            try:
+                result = self.policies.update_policy_set(
+                    tenant_id, match.group(1), body.get("name"),
+                    body.get("description"))
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.set.update",
+                                   "policy-set:" + match.group(1),
+                                   {"name": result["name"]})
+            return self._send(200, result)
+        if self.path == "/api/policy/explain":
+            body = self._body()
+            try:
+                layer = str(body.get("layer") or "tool")
+                action = str(body.get("action") or "")
+                resource = body.get("resource") or {}
+                subject = body.get("subject") or {}
+                context = body.get("context") or {}
+                if not action or len(action) > 120:
+                    raise PolicyError("action required")
+                if not isinstance(resource, dict) or not isinstance(subject, dict) \
+                        or not isinstance(context, dict):
+                    raise PolicyError("resource, subject and context must be objects")
+                if len(json.dumps([resource, subject, context], default=str)) > 20000:
+                    raise PolicyError("preview context is too large")
+                tenant_id, _is_admin = self._policy_tenant_scope(user)
+                result = self.policies.evaluate(
+                    tenant_id, layer=layer, action=action, resource=resource,
+                    subject=subject, context=context, include_trace=True)
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, result)
+        if self.path == "/api/policy/bindings":
+            body = self._body()
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            layer = str(body.get("layer") or "tool")
+            target_kind = str(body.get("target_kind") or "")
+            target_id = str(body.get("target_id") or "").strip()
+            target_detail = str(body.get("target_detail") or "").strip() or None
+            catalog = self._policy_catalog(tenant_id, user, is_admin)
+            all_targets = self._policy_owned_targets(catalog, user["id"], True)
+            own_targets = (all_targets if is_admin else
+                           self._policy_owned_targets(catalog, user["id"], False))
+            if (target_kind, target_id) not in all_targets:
+                return self._send(400, {"error": "target resource not found"})
+            if (target_kind, target_id) not in own_targets:
+                return self._send(403, {"error": "只能为自己拥有的资源绑定策略"})
+            existing = self.policies.get_binding_for_target(
+                tenant_id, layer, target_kind, target_id, target_detail)
+            if existing and not is_admin and existing.get("owner_id") != user["id"]:
+                return self._send(409, {"error": "该资源策略由租户管理员管理，不能覆盖"})
+            try:
+                result = self.policies.bind_policy(
+                    tenant_id, layer,
+                    str(body.get("policy_set_id") or ""),
+                    target_kind, target_id,
+                    body.get("pinned_revision"), user["username"],
+                    owner_id=user["id"], target_detail=target_detail)
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.binding.create",
+                                   "policy-binding:" + result["id"],
+                                   {"policy_set_id": result["policy_set_id"],
+                                    "target_kind": result["target_kind"],
+                                    "target_id": result["target_id"],
+                                    "target_detail": result.get("target_detail")})
+            return self._send(201, result)
         if self.path == "/api/policy/versions":
             body = self._body()
             scope = str(body.get("scope") or "tenant")
@@ -5543,7 +5980,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "switch":
                     binding = {key: body[key] for key in (
                         "model_connection_id", "memory_instance_id", "memory_policy",
-                        "backup_model_connection_id")
+                        "backup_model_connection_id", "source_type", "runtime_config")
                                if key in body}
                     if body.get("capability_bindings") is not None:
                         binding["capability_bindings"] = self._service_capability_bindings(
@@ -6920,6 +7357,52 @@ class Handler(BaseHTTPRequestHandler):
                 if principal["kind"] == "user" else None)
         if user is None:
             return self._send(403, {"error": "workload credential cannot use this API"})
+        match = re.match(r"^/api/admin/model-origins/([A-Za-z0-9_.:-]+)$", self.path)
+        if match:
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            try:
+                result = model_gateway.delete_origin(self.ledger, match.group(1))
+            except model_gateway.ModelGatewayError as exc:
+                status = 409 if "引用" in str(exc) else 400
+                return self._send(status, {"error": str(exc)})
+            self.product.audit(user["id"], user["username"],
+                               "model_origin.delete", "model-origin:" + match.group(1), {})
+            return self._send(200, result)
+        match = re.match(r"^/api/policy/bindings/([A-Za-z0-9_.:-]+)$", self.path)
+        if match:
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            found = next((b for b in self.policies.list_bindings(tenant_id)
+                          if b["id"] == match.group(1)), None)
+            if not found:
+                return self._send(400, {"error": "binding not found"})
+            if not is_admin and found.get("owner_id") != user["id"]:
+                return self._send(403, {"error": "binding permission denied"})
+            try:
+                result = self.policies.unbind_policy(tenant_id, match.group(1))
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.binding.delete",
+                                   "policy-binding:" + match.group(1), {})
+            return self._send(200, result)
+        match = re.match(r"^/api/policy/sets/([A-Za-z0-9_.:-]+)$", self.path)
+        if match:
+            tenant_id, is_admin = self._policy_tenant_scope(user)
+            item, error = self._policy_set_for_user(
+                user, tenant_id, is_admin, match.group(1))
+            if error:
+                return self._send(403 if not is_admin else 400, {"error": error})
+            try:
+                result = self.policies.delete_policy_set(tenant_id, match.group(1))
+            except PolicyError as exc:
+                return self._send(400, {"error": str(exc)})
+            with tenant_context(tenant_id):
+                self.product.audit(user["id"], user["username"],
+                                   "policy.set.delete",
+                                   "policy-set:" + match.group(1), {})
+            return self._send(200, result)
         match = re.match(r"^/api/tenants/([-0-9a-z]+)/members/([0-9a-f-]+)$",
                          self.path)
         if match:
@@ -7096,6 +7579,7 @@ def main():
         Handler.vpcs.init()
         Handler.product = ProductStore(ledger)
         Handler.product.init()
+        model_gateway.ensure_origins(ledger)
         Handler.policies = PolicyStore(ledger)
         Handler.policies.init()
         Handler.capabilities = CapabilityStore(ledger)

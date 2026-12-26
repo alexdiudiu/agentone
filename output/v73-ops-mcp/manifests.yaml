@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ops-mcp
+  namespace: agentone-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ops-mcp-readonly
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces", "pods", "pods/log", "services", "endpoints", "events", "persistentvolumeclaims", "persistentvolumes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ops-mcp-readonly
+subjects:
+  - kind: ServiceAccount
+    name: ops-mcp
+    namespace: agentone-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ops-mcp-readonly
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-mcp
+  namespace: agentone-system
+  labels:
+    app: ops-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ops-mcp
+  template:
+    metadata:
+      labels:
+        app: ops-mcp
+    spec:
+      serviceAccountName: ops-mcp
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+      containers:
+        - name: ops-mcp
+          image: docker.io/agentone/phase1@sha256:c218c4f3eb7a4976cd87df34ca9f7de77c800e2b8b11779d2d356c8070084234
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/etc/ops-mcp/ops_mcp_server.py"]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: OPS_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ops-mcp-auth
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: code
+              mountPath: /etc/ops-mcp
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: ops-mcp-server-code
+            defaultMode: 0444
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ops-mcp
+  namespace: agentone-system
+  labels:
+    app: ops-mcp
+spec:
+  selector:
+    app: ops-mcp
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+  type: ClusterIP

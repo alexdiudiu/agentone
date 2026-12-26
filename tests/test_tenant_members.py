@@ -93,6 +93,31 @@ class TenantMemberTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.remove_tenant_member(tenant["id"], owner)
 
+    def test_password_login_tenant_admin_and_password_reset(self):
+        import uuid
+        suffix = uuid.uuid4().hex[:8]
+        username = "tm-pw-admin-" + suffix
+        created = self.store.create_tenant_with_admin(
+            "口令租户-" + suffix, username, "initial-pass-1")
+        self.assertEqual(created["initial_admin"]["username"], username)
+        self.assertNotIn("token", created["initial_admin"])
+        session = self.store.authenticate(username, "initial-pass-1")
+        self.assertIsNotNone(session)
+        self.assertTrue(session["token"].startswith("aos_"))
+        bound = self.store.user_by_token(session["token"])
+        self.assertEqual(bound["username"], username)
+        self.assertEqual(bound["tenant_id"], created["id"])
+        membership = self.store.get_tenant_member(
+            created["id"], created["initial_admin"]["id"])
+        self.assertEqual(membership["role"], "admin")
+        self.assertIsNone(self.store.authenticate(username, "wrong-pass-1"))
+        self.store.set_password(created["initial_admin"]["id"], "new-pass-2")
+        self.assertIsNone(self.store.user_by_token(session["token"]))
+        self.assertIsNone(self.store.authenticate(username, "initial-pass-1"))
+        self.assertIsNotNone(self.store.authenticate(username, "new-pass-2"))
+        with self.assertRaises(ValueError):
+            self.store.create_tenant_with_admin("重复-" + suffix, username, "initial-pass-1")
+
     def test_removed_home_tenant_falls_back_to_default(self):
         import uuid
         suffix = uuid.uuid4().hex[:8]

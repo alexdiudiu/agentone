@@ -157,6 +157,7 @@ class LifecyclePostgresTests(unittest.TestCase):
                 con.run('DELETE FROM ledger_events WHERE job_id IN (SELECT id FROM ledger_jobs WHERE tenant=:o)', o=owner)
                 con.run('DELETE FROM ledger_jobs WHERE tenant=:o', o=owner)
                 con.run('DELETE FROM agent_service_revisions WHERE owner_id=:o', o=owner)
+                con.run('DELETE FROM memory_instances WHERE owner_id=:o', o=owner)
                 con.run('DELETE FROM agent_identities')
                 con.run('DELETE FROM agent_deployments WHERE owner_id=:o', o=owner)
                 con.run('DELETE FROM agent_publications WHERE owner_id=:o', o=owner)
@@ -179,15 +180,48 @@ class LifecyclePostgresTests(unittest.TestCase):
     def test_service_stops_old_session_turns_and_restores(self):
         sid = self.product.create_session(self.owner, self.service)['id']
         self.change('deployments', self.service, 'offline')
+        self.assertEqual(self.product.get_session(self.owner, sid)['state'], 'CLOSED')
         with self.assertRaises(LifecycleError):
             self.product.create_session(self.owner, self.service)
         with self.assertRaises(LifecycleError):
             self.product.create_turn(self.owner, sid, 'blocked')
-        with self.assertRaises(LifecycleError):
-            self.change('deployments', self.service, 'delete')
         self.change('deployments', self.service, 'restore')
-        self.product.create_turn(self.owner, sid, 'allowed')
-        self.assertEqual(self.product.get_session(self.owner, sid)['version_id'], self.version['id'])
+        with self.assertRaises(LifecycleError):
+            self.product.create_turn(self.owner, sid, 'closed session')
+        new_sid = self.product.create_session(self.owner, self.service)['id']
+        self.product.create_turn(self.owner, new_sid, 'allowed')
+        self.assertEqual(self.product.get_session(self.owner, new_sid)['version_id'], self.version['id'])
+
+    def test_offline_releases_memory_and_clears_idle_sessions(self):
+        mem = self.product.create_memory_instance(
+            self.owner, 'lifecycle-memory', 'explicit')['id']
+        dep = self.product.deploy(self.owner, self.agent, self.pub,
+                                  'memory service', memory_instance_id=mem)['id']
+        sid = self.product.create_session(self.owner, dep)['id']
+        self.change('deployments', dep, 'offline')
+        self.assertEqual(self.product.get_session(self.owner, sid)['state'], 'CLOSED')
+        instances = {m['id']: m for m in self.product.list_memory_instances(self.owner)}
+        self.assertIsNone(instances[mem]['deployment_id'])
+        dep2 = self.product.deploy(self.owner, self.agent, self.pub,
+                                   'memory service 2', memory_instance_id=mem)['id']
+        instances = {m['id']: m for m in self.product.list_memory_instances(self.owner)}
+        self.assertEqual(instances[mem]['deployment_id'], dep2)
+        self.change('deployments', dep, 'delete')
+
+    def test_active_runtime_instances_lists_running_job(self):
+        sid = self.product.create_session(self.owner, self.service)['id']
+        job = self.db.enqueue('agent_turn', {'deployment_id': self.service,
+                                             'session_id': sid,
+                                             'agent_id': self.agent},
+                              tenant=self.owner)
+        with self.db._tx() as con:
+            con.run("UPDATE ledger_jobs SET state='RUNNING',runtime_ref='agentone-task-v739',runtime_state='running' WHERE id=:i", i=job)
+        items = self.product.active_runtime_instances(self.owner, self.service)
+        row = next((item for item in items if item['id'] == job), None)
+        self.assertIsNotNone(row)
+        self.assertEqual(row['runtime_ref'], 'agentone-task-v739')
+        self.assertEqual(row['session_id'], sid)
+        self.assertEqual(row['state'], 'RUNNING')
 
     def test_agent_reference_and_owner_guards(self):
         with self.assertRaises(LifecycleError):
