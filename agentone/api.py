@@ -433,6 +433,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _limit_values(self, tenant_id=None, keys=None):
+        from . import limits
+        return limits.resolve(getattr(self, "ledger", None),
+                              tenant_id=tenant_id, keys=keys)
+
+    def _limit(self, key, tenant_id=None):
+        from . import limits
+        return limits.resolve(getattr(self, "ledger", None),
+                              tenant_id=tenant_id, keys=[key]).get(
+            key, limits.LIMIT_SPECS[key].default)
+
     def _user(self):
         """User principal for either an account token or a tenant session."""
         principal = self._principal()
@@ -968,8 +979,9 @@ class Handler(BaseHTTPRequestHandler):
             raw = base64.b64decode(encoded, validate=True)
         except Exception:
             return self._send(400, {"error": "invalid file content"})
-        if len(raw) > self.MAX_WORKSPACE_FILE:
-            return self._send(400, {"error": "file exceeds 524288 bytes"})
+        file_limit = self._limit("workspace_file_max_bytes", dep.get("tenant_id"))
+        if len(raw) > file_limit:
+            return self._send(400, {"error": "file exceeds %d bytes" % file_limit})
         profile = self.product.get_ui_profile(dep["owner_id"], dep["application_id"]) or {}
         if profile.get("state") != "ACTIVE" or not (profile.get("features") or {}).get("uploads"):
             return self._send(404, {"error": "upload unavailable"})
@@ -1043,8 +1055,9 @@ class Handler(BaseHTTPRequestHandler):
         agent = self.store.get_agent(dep["owner_id"], session["agent_id"])
         if not agent:
             raise ProductError("agent unavailable")
-        if not text.strip() or len(text.encode()) > 4096:
-            raise ProductError("input required (<=4096 bytes)")
+        input_limit = self._limit("input_max_bytes", dep.get("tenant_id"))
+        if not text.strip() or len(text.encode()) > input_limit:
+            raise ProductError("input required (<=%d bytes)" % input_limit)
         if protocol in ("mcp", "a2a", "agui") and not self.product.check_quota(
                 dep["owner_id"], protocol + "_turns_per_minute"):
             raise ProductError(protocol + " turn rate limit exceeded")
@@ -1540,9 +1553,9 @@ class Handler(BaseHTTPRequestHandler):
                                      validate=True)
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
-            if len(raw) > self.MAX_WORKSPACE_FILE:
-                return self._send(400, {"error": "file exceeds %d bytes"
-                                        % self.MAX_WORKSPACE_FILE})
+            file_limit = self._limit("workspace_file_max_bytes", dep.get("tenant_id"))
+            if len(raw) > file_limit:
+                return self._send(400, {"error": "file exceeds %d bytes" % file_limit})
             existing = self.product.file(dep["owner_id"], session["id"], name)
             if existing is None and not self.product.check_quota(
                     dep["owner_id"], "files_per_session",
@@ -1574,8 +1587,9 @@ class Handler(BaseHTTPRequestHandler):
             if not session or session["deployment_id"] != dep["id"]:
                 return self._send(404, {"error": "session not found"})
             text_input = str(body.get("input") or "")
-            if not text_input.strip() or len(text_input.encode()) > 4096:
-                return self._send(400, {"error": "input required (<=4096 bytes)"})
+            input_limit = self._limit("input_max_bytes", dep.get("tenant_id"))
+            if not text_input.strip() or len(text_input.encode()) > input_limit:
+                return self._send(400, {"error": "input required (<=%d bytes)" % input_limit})
             agent = self.store.get_agent(dep["owner_id"], session["agent_id"])
             if not agent:
                 return self._send(409, {"error": "agent unavailable"})
@@ -1614,7 +1628,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------- product
     SAFE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-    MAX_WORKSPACE_FILE = 512 * 1024
+    MAX_WORKSPACE_FILE = config.WORKSPACE_FILE_MAX_BYTES
     TURN_ARTIFACT_BUCKET = "agentone-turn-artifacts"
 
     def _is_admin(self, user):
@@ -2153,6 +2167,11 @@ class Handler(BaseHTTPRequestHandler):
         if policy is None:
             policy = self._tool_policy(owner, tool_session, kind)
         fence = self.capabilities.bump_tool_session_lease(owner, tool_session["id"])
+        lv = self._limit_values(keys=[
+            'workspace_file_max_bytes', 'code_tool_max_file_bytes',
+            'tool_workspace_max_files', 'tool_workspace_max_total_bytes',
+            'code_output_max_bytes', 'browser_max_text_bytes',
+            'browser_max_download_bytes'])
         if kind == "browser":
             from . import browser_runtime
             runtime = browser_runtime.start(
@@ -2162,7 +2181,12 @@ class Handler(BaseHTTPRequestHandler):
                 memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
                 cpu_limit=policy["cpu_limit"],
-                cpu_request=policy["cpu_request"])
+                cpu_request=policy["cpu_request"],
+                max_file_bytes=lv['workspace_file_max_bytes'],
+                max_files=lv['tool_workspace_max_files'],
+                max_total_bytes=lv['tool_workspace_max_total_bytes'],
+                max_text_bytes=lv['browser_max_text_bytes'],
+                max_download_bytes=lv['browser_max_download_bytes'])
         else:
             from . import tool_runtime
             runtime = tool_runtime.start(
@@ -2170,7 +2194,11 @@ class Handler(BaseHTTPRequestHandler):
                 image=policy.get("image"), memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
                 cpu_limit=policy["cpu_limit"],
-                cpu_request=policy["cpu_request"])
+                cpu_request=policy["cpu_request"],
+                max_file_bytes=lv['code_tool_max_file_bytes'],
+                max_files=lv['tool_workspace_max_files'],
+                max_total_bytes=lv['tool_workspace_max_total_bytes'],
+                max_output_bytes=lv['code_output_max_bytes'])
         self.capabilities.set_tool_session_runtime(
             owner, tool_session["id"], runtime["ref"], runtime["address"],
             runtime.get("token"), lease_owner="api", fence=fence)
@@ -2201,6 +2229,11 @@ class Handler(BaseHTTPRequestHandler):
             policy = self._tool_policy(owner, record, kind)
         self.capabilities.clear_tool_session_runtime(session_id)
         fence = self.capabilities.bump_tool_session_lease(owner, session_id)
+        lv = self._limit_values(keys=[
+            'workspace_file_max_bytes', 'code_tool_max_file_bytes',
+            'tool_workspace_max_files', 'tool_workspace_max_total_bytes',
+            'code_output_max_bytes', 'browser_max_text_bytes',
+            'browser_max_download_bytes'])
         if kind == "browser":
             from . import browser_runtime
             runtime = browser_runtime.start(
@@ -2210,14 +2243,23 @@ class Handler(BaseHTTPRequestHandler):
                 memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
                 cpu_limit=policy["cpu_limit"],
-                cpu_request=policy["cpu_request"])
+                cpu_request=policy["cpu_request"],
+                max_file_bytes=lv['workspace_file_max_bytes'],
+                max_files=lv['tool_workspace_max_files'],
+                max_total_bytes=lv['tool_workspace_max_total_bytes'],
+                max_text_bytes=lv['browser_max_text_bytes'],
+                max_download_bytes=lv['browser_max_download_bytes'])
         else:
             runtime = tool_runtime.start(
                 session_id, fence=fence,
                 image=policy.get("image"), memory_limit=policy["memory_limit"],
                 memory_request=policy["memory_request"],
                 cpu_limit=policy["cpu_limit"],
-                cpu_request=policy["cpu_request"])
+                cpu_request=policy["cpu_request"],
+                max_file_bytes=lv['code_tool_max_file_bytes'],
+                max_files=lv['tool_workspace_max_files'],
+                max_total_bytes=lv['tool_workspace_max_total_bytes'],
+                max_output_bytes=lv['code_output_max_bytes'])
         self.capabilities.set_tool_session_runtime(
             owner, session_id, runtime["ref"], runtime["address"],
             runtime.get("token"), lease_owner="api", fence=fence)
@@ -2292,15 +2334,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _tool_session_inputs(self, session, names):
         """Read named Agent Session files and return {tool path: bytes}."""
-        if not isinstance(names, list) or len(names) > 16:
-            raise ProductError("invalid session inputs")
+        max_files = self._limit("tool_session_inputs_max_files",
+                                session.get("tenant_id"))
+        if not isinstance(names, list) or len(names) > max_files:
+            raise ProductError("invalid session inputs (<=%d files)" % max_files)
         out = {}
         for name in names:
             name = str(name or "")
             if not self.SAFE_FILE.match(name) or ".." in name:
                 raise ProductError("invalid session input name")
             meta = self.product.file(session["owner_id"], session["id"], name)
-            if not meta or meta["bytes"] > self.MAX_WORKSPACE_FILE:
+            file_limit = self._limit("workspace_file_max_bytes", session.get("tenant_id"))
+            if not meta or meta["bytes"] > file_limit:
                 raise ProductError("session input unavailable: " + name)
             key = self.product.file_object_key(
                 session["owner_id"], session["id"], name)
@@ -2312,11 +2357,14 @@ class Handler(BaseHTTPRequestHandler):
     def _persist_tool_outputs(self, session, tool_session_id, address, token,
                               fence, manifest):
         """Write verified Tool Runtime outputs back to the Agent Session."""
-        if not isinstance(manifest, list) or len(manifest) > 32:
-            raise ProductError("invalid output manifest")
+        max_files = self._limit("tool_output_max_files", session.get("tenant_id"))
+        if not isinstance(manifest, list) or len(manifest) > max_files:
+            raise ProductError("invalid output manifest (<=%d files)" % max_files)
         from . import tool_runtime
         staged = []
         total = 0
+        file_limit = self._limit("workspace_file_max_bytes", session.get("tenant_id"))
+        total_limit = self._limit("workspace_commit_max_bytes", session.get("tenant_id"))
         prefix = "%s/%s/%s" % (session["owner_id"], session["id"],
                                uuid.uuid4().hex)
         prepared = []
@@ -2324,8 +2372,9 @@ class Handler(BaseHTTPRequestHandler):
             path = str(item.get("path") or "")
             size = int(item.get("size") or 0)
             data = tool_runtime.get_file(address, path, token=token, fence=fence)
-            if len(data) > self.MAX_WORKSPACE_FILE or total + len(data) > 4 * 1024 * 1024:
-                raise ProductError("tool output too large to persist")
+            if len(data) > file_limit or total + len(data) > total_limit:
+                raise ProductError("tool output too large to persist (file <= %d bytes, total <= %d bytes)"
+                                   % (file_limit, total_limit))
             if hashlib.sha256(data).hexdigest() != str(item.get("sha256") or ""):
                 raise ProductError("tool output checksum mismatch")
             name = path.replace("/", "__")
@@ -2367,8 +2416,11 @@ class Handler(BaseHTTPRequestHandler):
         return saved
 
     def _stage_completion_files(self, turn, files):
-        if not isinstance(files, dict) or len(files) > 64:
-            raise ProductError("invalid workspace commit")
+        max_files = self._limit("workspace_commit_max_files", turn.get("tenant_id"))
+        file_limit = self._limit("workspace_file_max_bytes", turn.get("tenant_id"))
+        total_limit = self._limit("workspace_commit_max_bytes", turn.get("tenant_id"))
+        if not isinstance(files, dict) or len(files) > max_files:
+            raise ProductError("invalid workspace commit (<=%d files)" % max_files)
         total = 0
         staged = []
         prefix = "%s/%s/%s" % (turn["owner_id"], turn["session_id"], uuid.uuid4().hex)
@@ -2379,8 +2431,9 @@ class Handler(BaseHTTPRequestHandler):
                 raw = base64.b64decode(encoded, validate=True)
             except Exception:
                 raise ProductError("invalid file content")
-            if len(raw) > self.MAX_WORKSPACE_FILE or total + len(raw) > 4 * 1024 * 1024:
-                raise ProductError("workspace commit too large")
+            if len(raw) > file_limit or total + len(raw) > total_limit:
+                raise ProductError("workspace commit too large (file <= %d bytes, total <= %d bytes)"
+                                   % (file_limit, total_limit))
             total += len(raw)
             staged.append((name, raw, prefix + "/" + name))
         if staged:
@@ -2470,8 +2523,9 @@ class Handler(BaseHTTPRequestHandler):
             if not _tool_file_path_ok(path):
                 return self._send(400, {"error": "invalid path"})
             length = int(self.headers.get("Content-Length") or 0)
-            if length > config.CODE_TOOL_MAX_FILE_BYTES:
-                return self._send(413, {"error": "file too large"})
+            file_limit = self._limit("code_tool_max_file_bytes", user.get("tenant_id"))
+            if length > file_limit:
+                return self._send(413, {"error": "file too large (<=%d bytes)" % file_limit})
             ok, error = self._tool_policy_gate_user(
                 user=user, kind="tool_fs",
                 params={"kind": "tool_fs", "path": path, "bytes": length},
@@ -2803,6 +2857,8 @@ class Handler(BaseHTTPRequestHandler):
                         checkpoint = h["checkpoint"]
             files = []
             file_bytes = 0
+            context_limit = self._limit("workspace_context_max_bytes",
+                                        principal.get("tenant_id") or config.TENANT_ID)
             shared = self.product.project_files_for_context(
                 turn["owner_id"], session)
             for item in self.product.turn_files(session["id"]) + shared:
@@ -2821,8 +2877,9 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     continue
                 file_bytes += len(raw)
-                if file_bytes > 8 * 1024 * 1024:
-                    return self._send(409, {"error": "session workspace exceeds turn context limit"})
+                if file_bytes > context_limit:
+                    return self._send(409, {"error": "session workspace exceeds turn context limit",
+                                            "limit": context_limit})
                 files.append({"name": item["name"], "artifact": item["artifact"],
                               "shared": item.get('project', False),
                               "content_b64": __import__("base64").b64encode(raw).decode()})
@@ -2853,6 +2910,19 @@ class Handler(BaseHTTPRequestHandler):
                        "files": files,
                        "execution": job, "version_id": version["id"],
                        "capabilities": runtime_capabilities,
+                       "limits": self._limit_values(
+                           principal.get("tenant_id") or config.TENANT_ID,
+                           keys=["guest_write_file_max_bytes",
+                                 "guest_read_file_max_chars",
+                                 "code_output_max_bytes",
+                                 "code_tool_max_bytes",
+                                 "code_tool_max_files",
+                                 "code_tool_max_file_bytes",
+                                 "code_tool_timeout_seconds",
+                                 "browser_max_text_bytes",
+                                 "browser_max_download_bytes",
+                                 "browser_tool_timeout_seconds",
+                                 "delegate_tasks_per_call_max"]),
                        "application_id": session.get("application_id"),
                        "end_user_id": session.get("end_user_id"),
                        "workspace": {"path": "/tmp/agentone-workspace",
@@ -3656,6 +3726,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self.product.usage(user["id"]))
         if self.path == "/api/quotas":
             return self._send(200, self.product.get_quotas(user["id"]))
+        if self.path == "/api/limits":
+            from . import limits
+            tenant_id = user.get("tenant_id") or config.TENANT_ID
+            return self._send(200, limits.tenant_view(self.ledger, tenant_id))
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/limits$", self.path)
+        if match:
+            tenant_id = match.group(1)
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            from . import limits
+            return self._send(200, limits.tenant_view(self.ledger, tenant_id))
+        if self.path == "/api/admin/limits":
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            from . import limits
+            return self._send(200, limits.platform_view(self.ledger))
         if self.path == "/api/ops/overview":
             return self._send(200, self.product.ops_overview(user["id"]))
         if self.path == "/api/notifications":
@@ -4092,17 +4178,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(403, {"error": "code tool not bound"})
                 body = self._body()
                 code = str(body.get("code") or "")
-                if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
-                    return self._send(400, {"error": "code required and bounded"})
+                tenant_id = principal.get("tenant_id") or session.get("tenant_id") or config.TENANT_ID
+                code_limit = self._limit("code_tool_max_bytes", tenant_id)
+                max_files = self._limit("code_tool_max_files", tenant_id)
+                if not code or len(code.encode()) > code_limit:
+                    return self._send(400, {"error": "code required (<=%d bytes)" % code_limit})
                 files = body.get("files") or {}
                 inputs = files.get("inputs") or {}
                 outputs = files.get("outputs")
                 if (not isinstance(inputs, dict)
-                        or len(inputs) > config.CODE_TOOL_MAX_FILES):
-                    return self._send(400, {"error": "invalid tool file inputs"})
+                        or len(inputs) > max_files):
+                    return self._send(400, {"error": "invalid tool file inputs (<=%d files)" % max_files})
                 if outputs is not None and outputs is not True and not (
                         isinstance(outputs, list)
-                        and len(outputs) <= config.CODE_TOOL_MAX_FILES
+                        and len(outputs) <= max_files
                         and all(isinstance(item, str) and item for item in outputs)):
                     return self._send(400, {"error": "invalid tool file outputs"})
                 if not all(_tool_file_path_ok(p) for p in inputs):
@@ -4111,18 +4200,20 @@ class Handler(BaseHTTPRequestHandler):
                         _tool_file_path_ok(p) for p in outputs):
                     return self._send(400, {"error": "invalid tool output path"})
                 session_inputs = files.get("session_inputs") or []
+                input_max = self._limit("tool_session_inputs_max_files", tenant_id)
                 if (not isinstance(session_inputs, list)
-                        or len(session_inputs) > 16):
-                    return self._send(400, {"error": "invalid session inputs"})
+                        or len(session_inputs) > input_max):
+                    return self._send(400, {"error": "invalid session inputs (<=%d files)" % input_max})
                 persist_outputs = bool(files.get("persist_outputs"))
+                file_limit = self._limit("code_tool_max_file_bytes", tenant_id)
                 decoded = {}
                 for path, encoded in inputs.items():
                     try:
                         raw = base64.b64decode(str(encoded or ""), validate=True)
                     except Exception:
                         return self._send(400, {"error": "invalid file encoding"})
-                    if (not path or len(raw) > config.CODE_TOOL_MAX_FILE_BYTES):
-                        return self._send(400, {"error": "tool file too large"})
+                    if not path or len(raw) > file_limit:
+                        return self._send(400, {"error": "tool file too large (<=%d bytes)" % file_limit})
                     decoded[path] = raw
                 tool_version_id = self._tool_version_for(version, "code_tool")
                 tool_version = self.capabilities.get_tool_version(
@@ -4416,8 +4507,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "code tool not bound"})
             body = self._body()
             code = str(body.get("code") or "")
-            if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
-                return self._send(400, {"error": "code required and bounded"})
+            code_limit = self._limit("code_tool_max_bytes", principal.get("tenant_id") or config.TENANT_ID)
+            if not code or len(code.encode()) > code_limit:
+                return self._send(400, {"error": "code required (<=%d bytes)" % code_limit})
             payload = _code_tool_payload(code)
             try:
                 ok, error = self._tool_policy_gate(
@@ -4768,6 +4860,12 @@ class Handler(BaseHTTPRequestHandler):
                         session["owner_id"], job, text):
                     raise ModelError("model stream execution is inactive")
 
+            run_limits = self._limit_values(
+                principal.get("tenant_id") or config.TENANT_ID,
+                keys=["model_max_tokens", "model_request_max_bytes",
+                      "model_text_max_chars", "model_result_max_bytes",
+                      "model_stream_max_bytes", "model_stream_max_line_bytes"])
+
             def run_model(connection_id):
                 connection = None
                 if connection_id:
@@ -4777,9 +4875,11 @@ class Handler(BaseHTTPRequestHandler):
                         raise ModelError("model connection unavailable")
                 return model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
-                    body.get("tools") or [], max_tokens=config.MODEL_MAX_TOKENS, connection=connection,
-                    stream=streaming,
-                    on_text=record_delta if streaming else None)
+                    body.get("tools") or [],
+                    max_tokens=run_limits.get("model_max_tokens", config.MODEL_MAX_TOKENS),
+                    connection=connection, stream=streaming,
+                    on_text=record_delta if streaming else None,
+                    limits=run_limits)
 
             connection_id = primary_id
             try:
@@ -5183,8 +5283,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/tools/code":
             body = self._body()
             code = str(body.get("code") or "")
-            if not code or len(code.encode()) > config.CODE_TOOL_MAX_BYTES:
-                return self._send(400, {"error": "code required and bounded"})
+            code_limit = self._limit("code_tool_max_bytes", user.get("tenant_id"))
+            if not code or len(code.encode()) > code_limit:
+                return self._send(400, {"error": "code required (<=%d bytes)" % code_limit})
             ok, error = self._tool_policy_gate_user(
                 user=user, kind="code", params=_code_approval_params(code),
                 resource_extra={"mode": "direct"},
@@ -6044,8 +6145,9 @@ class Handler(BaseHTTPRequestHandler):
                                          validate=True)
                 except Exception:
                     return self._send(400, {"error": "invalid file content"})
-                if len(raw) > 8 * 1024 * 1024:
-                    return self._send(400, {"error": "project file exceeds 8MB"})
+                file_limit = self._limit("project_file_max_bytes", user.get("tenant_id"))
+                if len(raw) > file_limit:
+                    return self._send(400, {"error": "project file exceeds %d bytes" % file_limit})
                 if not self.product.check_quota(
                         user["id"], "project_files", project_id=pid):
                     return self._send(429, {"error": "project file quota exceeded"})
@@ -6101,8 +6203,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, {"error": "session not found"})
                 agent = self._agent(user, session["agent_id"])
                 text_input = str(body.get("input") or body.get("text") or "")
-                if not text_input.strip() or len(text_input.encode()) > 4096:
-                    return self._send(400, {"error": "input required (<=4096 bytes)"})
+                input_limit = self._limit("input_max_bytes", user.get("tenant_id"))
+                if not text_input.strip() or len(text_input.encode()) > input_limit:
+                    return self._send(400, {"error": "input required (<=%d bytes)" % input_limit})
                 if not self.product.check_quota(
                         user["id"], "turns_per_session", session_id=session["id"]):
                     return self._send(429, {"error": "turn quota exceeded"})
@@ -6141,9 +6244,9 @@ class Handler(BaseHTTPRequestHandler):
                     raw = _b64.b64decode(str(body.get("content_b64") or ""), validate=True)
                 except Exception:
                     return self._send(400, {"error": "invalid file content"})
-                if len(raw) > self.MAX_WORKSPACE_FILE:
-                    return self._send(400, {"error": "file exceeds %d bytes"
-                                            % self.MAX_WORKSPACE_FILE})
+                file_limit = self._limit("workspace_file_max_bytes", user.get("tenant_id"))
+                if len(raw) > file_limit:
+                    return self._send(400, {"error": "file exceeds %d bytes" % file_limit})
                 existing = self.product.file(user["id"], session["id"], name)
                 if existing is None and not self.product.check_quota(
                         user["id"], "files_per_session", session_id=session["id"]):
@@ -6480,6 +6583,40 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, result)
             except ProductError as exc:
                 return self._send(400, {"error": str(exc)})
+        match = re.match(r"^/api/tenants/([-0-9a-z]+)/limits$", self.path)
+        if match:
+            tenant_id = match.group(1)
+            if not self._can_manage_tenant(user, tenant_id):
+                return self._send(403, {"error": "tenant admin required"})
+            try:
+                from . import limits
+                body = self._body()
+                updates = body.get("updates") or body
+                result = limits.set_tenant_limits(
+                    self.ledger, tenant_id, updates, actor=user["username"])
+                with tenant_context(tenant_id):
+                    self.product.audit(user["id"], user["username"],
+                                       "tenant.limits.set", "tenant:" + tenant_id,
+                                       {"keys": sorted(updates.keys())})
+                return self._send(200, result)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+        if self.path == "/api/admin/limits":
+            if not self._is_admin(user):
+                return self._send(403, {"error": "admin required"})
+            try:
+                from . import limits
+                body = self._body()
+                updates = body.get("updates") or body
+                result = limits.set_platform_limits(
+                    self.ledger, updates, actor=user["username"])
+                with tenant_context(user.get("tenant_id") or config.TENANT_ID):
+                    self.product.audit(user["id"], user["username"],
+                                       "platform.limits.set", "platform:limits",
+                                       {"keys": sorted(updates.keys())})
+                return self._send(200, result)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
         if self.path == "/api/notifications":
             try:
                 body = self._body()
@@ -6713,11 +6850,14 @@ class Handler(BaseHTTPRequestHandler):
             import io as _io
             import zipfile as _zip
             body = self._body()
+            skill_files_limit = self._limit('skill_package_max_files', user.get("tenant_id"))
+            skill_bytes_limit = self._limit('skill_package_max_bytes', user.get("tenant_id"))
+            skill_meta_limit = self._limit('skill_metadata_max_bytes', user.get("tenant_id"))
             try:
                 raw = _b64.b64decode(str(body.get("content_b64") or ""),
                                      validate=True)
-                if len(raw) > 5 * 1024 * 1024:
-                    return self._send(400, {"error": "ZIP package exceeds 5 MiB"})
+                if len(raw) > skill_bytes_limit:
+                    return self._send(400, {"error": "ZIP package exceeds %d bytes" % skill_bytes_limit})
                 archive = _zip.ZipFile(_io.BytesIO(raw))
             except Exception:
                 return self._send(400, {"error": "invalid ZIP package"})
@@ -6725,8 +6865,8 @@ class Handler(BaseHTTPRequestHandler):
                 from . import archive_safety
                 try:
                     archive = archive_safety.open_zip(
-                        raw, max_entries=archive_safety.MAX_SKILL_FILES,
-                        max_bytes=archive_safety.MAX_SKILL_BYTES)
+                        raw, max_entries=skill_files_limit,
+                        max_bytes=skill_bytes_limit)
                 except archive_safety.ArchiveError as exc:
                     return self._send(400, {"error": str(exc)})
                 names = [info.filename for info in archive.infolist()
@@ -6737,14 +6877,14 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         meta = json.loads(archive_safety.read_entry(
                             archive, "skill.json",
-                            archive_safety.MAX_SKILL_META_BYTES) or b"{}")
+                            skill_meta_limit) or b"{}")
                     except (ValueError, archive_safety.ArchiveError) as exc:
                         return self._send(400, {"error": "invalid skill.json"})
                 instructions = meta.get("instructions")
                 if not instructions and "SKILL.md" in name_set:
                     instructions = archive_safety.read_entry(
                         archive, "SKILL.md",
-                        archive_safety.MAX_SKILL_META_BYTES).decode(
+                        skill_meta_limit).decode(
                             "utf-8", "replace")
                 files = []
                 total = 0
@@ -6758,7 +6898,7 @@ class Handler(BaseHTTPRequestHandler):
                         path = archive_safety.safe_path(path)
                         data = archive_safety.read_entry(
                             archive, name,
-                            archive_safety.MAX_SKILL_BYTES - total)
+                            skill_bytes_limit - total)
                     except archive_safety.ArchiveError as exc:
                         return self._send(400, {"error": str(exc)})
                     total += len(data)
@@ -6907,15 +7047,19 @@ class Handler(BaseHTTPRequestHandler):
                                      validate=True)
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
-            if not name or len(raw) > 10 * 1024 * 1024:
-                return self._send(400, {"error": "file name required and <=10 MiB"})
+            upload_limit = self._limit("knowledge_upload_max_bytes", user.get("tenant_id"))
+            if not name or len(raw) > upload_limit:
+                return self._send(400, {"error": "file name required and <=%d bytes" % upload_limit})
             import os as _os
             ext = _os.path.splitext(name)[1].lower()
             if ext not in (".pdf", ".docx", ".md", ".markdown", ".html",
                            ".htm", ".txt"):
                 return self._send(400, {"error": "unsupported file type"})
             try:
-                knowledge_parse.parse_upload(name, body.get("mime"), raw)
+                knowledge_parse.parse_upload(
+                    name, body.get("mime"), raw,
+                    max_bytes=upload_limit,
+                    max_text_chars=self._limit("knowledge_parse_max_chars", user.get("tenant_id")))
             except knowledge_parse.ParseError as exc:
                 return self._send(400, {"error": str(exc)})
             key = "knowledge/%s/%s/%s%s" % (
@@ -6979,15 +7123,19 @@ class Handler(BaseHTTPRequestHandler):
                                      validate=True)
             except Exception:
                 return self._send(400, {"error": "invalid file content"})
-            if not name or len(raw) > 10 * 1024 * 1024:
-                return self._send(400, {"error": "file name required and <=10 MiB"})
+            upload_limit = self._limit("knowledge_upload_max_bytes", user.get("tenant_id"))
+            if not name or len(raw) > upload_limit:
+                return self._send(400, {"error": "file name required and <=%d bytes" % upload_limit})
             import os as _os
             ext = _os.path.splitext(name)[1].lower()
             if ext not in (".pdf", ".docx", ".md", ".markdown", ".html",
                            ".htm", ".txt"):
                 return self._send(400, {"error": "unsupported file type"})
             try:
-                knowledge_parse.parse_upload(name, body.get("mime"), raw)
+                knowledge_parse.parse_upload(
+                    name, body.get("mime"), raw,
+                    max_bytes=upload_limit,
+                    max_text_chars=self._limit("knowledge_parse_max_chars", user.get("tenant_id")))
             except knowledge_parse.ParseError as exc:
                 return self._send(400, {"error": str(exc)})
             key = "knowledge/%s/%s/%s%s" % (

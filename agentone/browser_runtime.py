@@ -497,7 +497,9 @@ ThreadingHTTPServer(("0.0.0.0", 8099), H).serve_forever()
 
 def start(session_id, namespace=None, fence=0, *, image=None, allow_hosts=None,
           timeout_seconds=None, memory_limit="1Gi", memory_request="256Mi",
-          cpu_limit="1", cpu_request="100m"):
+          cpu_limit="1", cpu_request="100m", max_file_bytes=None,
+          max_files=None, max_total_bytes=None, max_text_bytes=None,
+          max_download_bytes=None):
     """Start the Browser runtime Pod; returns ref/address/token.
 
     ``allow_hosts=None`` keeps the platform allowlist.  An explicit empty
@@ -525,10 +527,15 @@ def start(session_id, namespace=None, fence=0, *, image=None, allow_hosts=None,
                    "BROWSER_TIMEOUT": str(
                        max(5, min(120, timeout_value))),
                    "BROWSER_VIEWPORT": tool_runtime.config.BROWSER_VIEWPORT,
-                   "BROWSER_MAX_TEXT_BYTES": str(
-                       tool_runtime.config.BROWSER_MAX_TEXT_BYTES),
-                   "BROWSER_MAX_DOWNLOAD_BYTES": str(
-                       tool_runtime.config.BROWSER_MAX_DOWNLOAD_BYTES)},
+                   "AGENTONE_TOOL_MAX_FILE_BYTES": str(int(
+                       max_file_bytes or tool_runtime.config.WORKSPACE_FILE_MAX_BYTES)),
+                   "AGENTONE_TOOL_MAX_FILES": str(int(max_files or 128)),
+                   "AGENTONE_TOOL_MAX_TOTAL_BYTES": str(int(
+                       max_total_bytes or 64 * 1024 * 1024)),
+                   "BROWSER_MAX_TEXT_BYTES": str(int(
+                       max_text_bytes or tool_runtime.config.BROWSER_MAX_TEXT_BYTES)),
+                   "BROWSER_MAX_DOWNLOAD_BYTES": str(int(
+                       max_download_bytes or tool_runtime.config.BROWSER_MAX_DOWNLOAD_BYTES))},
         memory_limit=memory_limit, memory_request=memory_request,
         cpu_limit=cpu_limit, cpu_request=cpu_request,
         extra_volumes=[("shm", "/dev/shm")], namespace=namespace,

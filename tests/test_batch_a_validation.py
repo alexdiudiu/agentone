@@ -31,7 +31,7 @@ def test_byo_source_limit():
     product = store()
     try:
         product.save_draft("owner", "agent", MODE_BYO, "container",
-                           source="x" * 30001)
+                           source="x" * 65537)
     except ProductError:
         pass
     else:

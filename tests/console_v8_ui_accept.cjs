@@ -17,7 +17,7 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
     const rev = { id: 'dddddddd-dddd-dddd-dddd-dddddddddddd', generation: 1, version_seq: 1, publication_id: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', action: 'CREATE', created_at: '2026-12-24T10:05:00Z', source_type: 'harness', model_connection_id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', memory_instance_id: null, memory_policy: {}, capability_bindings: {}, runtime_config: { runtime_kind: 'cube', protocols: ['http', 'mcp', 'a2a'], network_mode: 'public', network_config: {}, lifecycle: { idle_seconds: 180, max_seconds: 900 }, resources: { cpu: '1', memory: '2Gi' } } };
     const session = { id: '11111111-1111-1111-1111-111111111111', deployment_id: service.id, agent_id: agent.id, version_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', title: 'Runtime 测试', state: 'ACTIVE', created_at: '2026-12-24T10:10:00Z' };
     let policyLayers = { loop: { active: null, versions: [], sets: [], bindings: [] }, tool: { active: null, versions: [], sets: [], bindings: [] }, app: { active: null, versions: [], sets: [], bindings: [] } };
-    let lastPolicyBody = null, lastSetBody = null, lastSetMetaBody = null, lastBindBody = null, lastExplainBody = null, lastUserBody = null;
+    let lastPolicyBody = null, lastSetBody = null, lastSetMetaBody = null, lastBindBody = null, lastExplainBody = null, lastUserBody = null, lastTenantLimitsBody = null;
     let membersList = [{ user_id: 'u1', username: 'tenant-admin', role: 'admin', created_at: '2026-12-24T10:00:00Z' }];
     await page.route('**/*', async route => {
       const req = route.request(); const p = new URL(req.url()).pathname; const m = req.method();
@@ -99,6 +99,11 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
           membersList.push({ user_id: 'u2', username: body.username, role: body.role || 'user', created_at: '2026-12-24T12:00:00Z' });
           return json({ id: 'u2', username: body.username, role: body.role || 'user', tenant_id: 't1', password_login: true });
         }
+        if (p === '/api/tenants/t1/limits') {
+          const body = JSON.parse(req.postData() || '{}');
+          lastTenantLimitsBody = body;
+          return json({ tenant_id: 't1', items: [{ key: 'input_max_bytes', label: '单轮输入上限', group: '输入与模型', unit: 'bytes', description: '测试限制', limit: body.updates.input_max_bytes, platform_limit: 65536, default: 65536, min: 1024, max: 1048576, override: true }] });
+        }
         if (p === '/api/sessions/' + session.id + '/turns') return json({ id: 'turn-x', job_id: 'job-x' });
         if (p === '/api/deployments/' + service.id + '/sessions') return json({ id: session.id });
         if (p === '/api/deployments/' + service.id + '/runtime-binding') return json({ generation: 2 });
@@ -114,6 +119,8 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
         mcp_servers: [{ id: 'mcp-crm-1', name: 'CRM MCP', owner_id: 'u1', state: 'ACTIVE', scope: null, tools: ['get_ticket'] }] });
       if (p === '/api/tenants/t1/members') return json({ items: membersList });
       if (p === '/api/tenants/t1/quota') return json({ version_limit: null, session_limit: null, usage_limit: null });
+      if (p === '/api/limits') return json({ items: [{ key: 'input_max_bytes', label: '单轮输入上限', group: '输入与模型', unit: 'bytes', description: '测试限制', limit: 65536, default: 65536, min: 1024, max: 1048576, override: false }] });
+      if (p === '/api/tenants/t1/limits') return json({ tenant_id: 't1', items: [{ key: 'input_max_bytes', label: '单轮输入上限', group: '输入与模型', unit: 'bytes', description: '测试限制', limit: 65536, platform_limit: 65536, default: 65536, min: 1024, max: 1048576, override: false }] });
       if (p === '/api/model-status') return json({ configured: true, model: 'qwen2.5-7b' });
       if (p === '/api/agents') return json({ items: [agent] });
       if (p === '/api/deployments') return json({ items: [service] });
@@ -282,6 +289,17 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
     await page.waitForSelector('.tenant-grid');
     const tenantText = await page.locator('#view').innerText();
     assert.match(tenantText, /租户与成员/); assert.match(tenantText, /成员与权限/); assert.match(tenantText, /资源配额/);
+    assert.match(tenantText, /在途并发上限/); assert.match(tenantText, /运行限制/); assert.match(tenantText, /单轮输入上限/);
+    await page.fill('[data-tenant-limit="input_max_bytes"]', '131072');
+    const [limitsResponse] = await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/tenants/t1/limits') && r.request().method() === 'POST'),
+      page.click('#tenant-limits-save'),
+    ]);
+    assert.equal(limitsResponse.status(), 200);
+    await page.waitForSelector('.tenant-grid');
+    assert.equal(lastTenantLimitsBody.updates.input_max_bytes, 131072);
+    const tenantTextAfter = await page.locator('#view').innerText();
+    assert.match(tenantTextAfter, /租户与成员/);
     await page.click('#tenant-user-create');
     await page.waitForSelector('#tu-name');
     await page.fill('#tu-name', 'builder-two'); await page.fill('#tu-password', 'Passw0rd!');

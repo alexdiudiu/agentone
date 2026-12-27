@@ -716,8 +716,8 @@ class ProductStore:
             # several api/worker/reconciler pods start together.  Serialize
             # schema bootstrap across processes.
             con.run("SELECT pg_advisory_xact_lock(hashtext('agentone-product-schema'))")
-            from . import loop_budget
-            for statement in (SCHEMA + loop_budget.SCHEMA).strip().split(';\n'):
+            from . import loop_budget, limits
+            for statement in (SCHEMA + loop_budget.SCHEMA + limits.SCHEMA).strip().split(';\n'):
                 if statement.strip():
                     con.run(statement)
             from . import tenancy
@@ -834,8 +834,9 @@ class ProductStore:
         else:
             if not (source or '').strip():
                 raise ProductError('BYO agent requires source')
-            if len(source.encode()) > 30000:
-                raise ProductError('source exceeds 30KB')
+            source_limit = self._limit_value('byo_source_max_bytes')
+            if len(source.encode()) > source_limit:
+                raise ProductError('source exceeds %d bytes' % source_limit)
         digest = _sha(source) if mode == MODE_BYO else None
         with self.ledger._tx() as con:
             lock_owner(con, owner)
@@ -886,8 +887,9 @@ class ProductStore:
         else:
             if not (source or '').strip():
                 raise ProductError('BYO agent requires source')
-            if len(source.encode()) > 30000:
-                raise ProductError('source exceeds 30KB')
+            source_limit = self._limit_value('byo_source_max_bytes')
+            if len(source.encode()) > source_limit:
+                raise ProductError('source exceeds %d bytes' % source_limit)
         if not debug and not self.check_quota(owner, 'versions_per_agent',
                                               agent_id=agent_id):
             raise ProductError('version quota exceeded')
@@ -1083,8 +1085,11 @@ class ProductStore:
                             'knowledge_base_ids', 'knowledge_version_ids',
                             'skill_version_ids')
 
-    @staticmethod
-    def _runtime_config(value):
+    def _limit_value(self, key):
+        from . import limits
+        return limits.get(self.ledger, key)
+
+    def _runtime_config(self, value):
         value = dict(value or {})
         raw_protocols = value.get('protocols')
         if raw_protocols is None:
@@ -1136,8 +1141,9 @@ class ProductStore:
                 raise ProductError('invalid %s resource value' % key)
             clean_resources[key] = item
         environment = value.get('environment') or {}
-        if not isinstance(environment, dict) or len(environment) > 50:
-            raise ProductError('environment must be an object (<=50 keys)')
+        env_limit = self._limit_value('runtime_environment_max_keys')
+        if not isinstance(environment, dict) or len(environment) > env_limit:
+            raise ProductError('environment must be an object (<=%d keys)' % env_limit)
         network_config = value.get('network_config') or {}
         if not isinstance(network_config, dict):
             raise ProductError('network_config must be an object')
@@ -2353,8 +2359,9 @@ class ProductStore:
                     ('files', 'citations', 'streaming', 'uploads')}
         if allowed_origins is None:
             allowed_origins = []
-        if not isinstance(allowed_origins, list) or len(allowed_origins) > 20:
-            raise ProductError('allowed_origins must be a list of up to 20 origins')
+        origin_limit = self._limit_value('app_ui_allowed_origins_max')
+        if not isinstance(allowed_origins, list) or len(allowed_origins) > origin_limit:
+            raise ProductError('allowed_origins must be a list of up to %d origins' % origin_limit)
         origins = []
         for origin in allowed_origins:
             if not isinstance(origin, str) or any(char.isspace() for char in origin):
@@ -3966,8 +3973,10 @@ class ProductStore:
         name = str(name or '').strip()
         if not name or '..' in name or len(name.encode()) > 200:
             raise ProductError('invalid project file name')
-        if len(data) > 8 * 1024 * 1024:
-            raise ProductError('project file exceeds 8MB')
+        from . import limits
+        file_limit = limits.get(self.ledger, 'project_file_max_bytes')
+        if len(data) > file_limit:
+            raise ProductError('project file exceeds %d bytes' % file_limit)
         digest = hashlib.sha256(data).hexdigest()
         object_key = self.project_file_object_key(owner, project_id, name)
         with self.ledger._tx() as con:
@@ -4140,7 +4149,7 @@ class ProductStore:
                 s=session_id, n=name)
             version = max(int(history[0][0] or 0),
                           int(current[0][0]) if current else 0) + 1
-            if version > MAX_FILE_VERSIONS:
+            if version > self._limit_value('file_versions_per_file_max'):
                 raise ProductError('file version quota exceeded')
             con.run(
                 """INSERT INTO session_file_versions(tenant_id,session_id,name,version,sha256,

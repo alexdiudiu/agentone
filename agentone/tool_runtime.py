@@ -37,6 +37,7 @@ MAX_FILE = int(os.environ.get("AGENTONE_TOOL_MAX_FILE_BYTES", str(8 * 1024 * 102
 MAX_FILES = int(os.environ.get("AGENTONE_TOOL_MAX_FILES", "128"))
 MAX_TOTAL = int(os.environ.get("AGENTONE_TOOL_MAX_TOTAL_BYTES",
                                str(64 * 1024 * 1024)))
+MAX_OUTPUT = int(os.environ.get("AGENTONE_CODE_OUTPUT_MAX_BYTES", "65536"))
 FENCE = int(os.environ.get("AGENTONE_TOOL_FENCE", "0") or 0)
 os.makedirs(WORKDIR, exist_ok=True)
 NS = {}
@@ -321,8 +322,8 @@ class H(BaseHTTPRequestHandler):
                     state = "PARTIAL" if state == "SUCCEEDED" else state
                     err.write("output collection failed: %s" % exc)
             result = {"state": state, "exit_code": exit_code,
-                      "stdout": out.getvalue()[:8000],
-                      "stderr": err.getvalue()[:8000], "files": files}
+                      "stdout": out.getvalue()[:MAX_OUTPUT],
+                      "stderr": err.getvalue()[:MAX_OUTPUT], "files": files}
             if key:
                 INFLIGHT.discard(key)
                 RESULTS[key] = result
@@ -462,9 +463,16 @@ def _start_with_server(session_id, server_code, image, *, env_extra=None,
 
 def start(session_id, image=None, namespace=None, fence=0, *,
           memory_limit="512Mi", memory_request="64Mi",
-          cpu_limit="1", cpu_request="100m"):
+          cpu_limit="1", cpu_request="100m", max_file_bytes=None,
+          max_files=None, max_total_bytes=None, max_output_bytes=None):
+    env = {
+        "AGENTONE_TOOL_MAX_FILE_BYTES": str(int(max_file_bytes or config.CODE_TOOL_MAX_FILE_BYTES)),
+        "AGENTONE_TOOL_MAX_FILES": str(int(max_files or 128)),
+        "AGENTONE_TOOL_MAX_TOTAL_BYTES": str(int(max_total_bytes or 64 * 1024 * 1024)),
+        "AGENTONE_CODE_OUTPUT_MAX_BYTES": str(int(max_output_bytes or config.CODE_OUTPUT_MAX_BYTES)),
+    }
     return _start_with_server(
-        session_id, SERVER, image or config.CODE_TOOL_IMAGE,
+        session_id, SERVER, image or config.CODE_TOOL_IMAGE, env_extra=env,
         memory_limit=memory_limit, memory_request=memory_request,
         cpu_limit=cpu_limit, cpu_request=cpu_request,
         namespace=namespace, fence=fence)

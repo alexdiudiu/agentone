@@ -168,12 +168,12 @@ def _normalize_condition(cond):
     return dict(cond)
 
 
-def normalize_rules(rules):
+def normalize_rules(rules, max_rules=200, max_list_items=50):
     """Accept a list of rules or {"rules": [...]}; reject unknown shapes."""
     if isinstance(rules, dict):
         rules = rules.get("rules", [])
-    if not isinstance(rules, list) or len(rules) > 200:
-        raise PolicyError("rules must be a list of at most 200 entries")
+    if not isinstance(rules, list) or len(rules) > int(max_rules):
+        raise PolicyError("rules must be a list of at most %d entries" % int(max_rules))
     out = []
     for index, rule in enumerate(rules):
         if not isinstance(rule, dict):
@@ -192,7 +192,7 @@ def normalize_rules(rules):
                 continue
             if not isinstance(value, list):
                 raise PolicyError("rule %d %s must be a list" % (index, key))
-            normalized[key] = [str(item) for item in value][:50]
+            normalized[key] = [str(item) for item in value][:int(max_list_items)]
         when = rule.get("when")
         if when is not None:
             if not isinstance(when, dict) or len(when) > 50:
@@ -297,9 +297,10 @@ def evaluate_rules(rules, *, action, resource, subject, context=None):
     return None
 
 
-def _normalize_layer_rules(layer, rules):
+def _normalize_layer_rules(layer, rules, max_rules=200, max_list_items=50):
     layer = _layer(layer)
-    normalized = normalize_rules(rules)
+    normalized = normalize_rules(rules, max_rules=max_rules,
+                                 max_list_items=max_list_items)
     if layer == "app":
         for rule in normalized["rules"]:
             if rule["effect"] == "require_approval":
@@ -318,6 +319,17 @@ def context_sha(context):
 class PolicyStore:
     def __init__(self, ledger):
         self.ledger = ledger
+
+    def _rule_limits(self):
+        from . import limits
+        values = limits.resolve(self.ledger, keys=[
+            'policy_rules_max', 'policy_list_items_max'])
+        return (values.get('policy_rules_max', 200),
+                values.get('policy_list_items_max', 50))
+
+    def _normalize(self, layer, rules):
+        max_rules, max_items = self._rule_limits()
+        return _normalize_layer_rules(layer, rules, max_rules, max_items)
 
     def init(self):
         with self.ledger._tx(privileged=True) as con:
@@ -372,7 +384,7 @@ class PolicyStore:
     def create_version(self, tenant_id, rules, note, created_by,
                        layer=DEFAULT_LAYER):
         layer = _layer(layer)
-        normalized = _normalize_layer_rules(layer, rules)
+        normalized = self._normalize(layer, rules)
         with self.ledger._tx(privileged=True) as con:
             con.run("SELECT pg_advisory_xact_lock(hashtext(:k))",
                     k="policy:" + str(tenant_id) + ":" + layer)
@@ -450,7 +462,7 @@ class PolicyStore:
         name = str(name or "").strip()
         if not name or len(name.encode("utf-8")) > 120:
             raise PolicyError("policy set name required (<=120 bytes)")
-        normalized = _normalize_layer_rules(layer, rules)
+        normalized = self._normalize(layer, rules)
         set_id = "pset-" + uuid.uuid4().hex[:20]
         version_id = "psv-" + uuid.uuid4().hex[:20]
         with self.ledger._tx(privileged=True) as con:
@@ -484,7 +496,7 @@ class PolicyStore:
             if not rows:
                 raise PolicyError("policy set not found")
             layer = rows[0][0]
-            normalized = _normalize_layer_rules(layer, rules)
+            normalized = self._normalize(layer, rules)
             current = con.run(
                 """SELECT max(revision) FROM policy_set_versions
                     WHERE policy_set_id=:s AND tenant_id=:t""",

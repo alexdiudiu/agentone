@@ -216,15 +216,17 @@ def api(method, path, body=None, timeout=60):
     return payload
 
 
-def run_code(code, invocation=None, files=None, outputs=None):
+def run_code(code, invocation=None, files=None, outputs=None,
+             max_code_bytes=65536, max_output_bytes=65536, max_files=32,
+             max_file_bytes=8 * 1024 * 1024):
     """Use a resident Tool Session when available, else one-shot job."""
-    if not isinstance(code, str) or not code or len(code.encode()) > 20000:
-        raise ValueError('code required and bounded')
+    if not isinstance(code, str) or not code or len(code.encode()) > max_code_bytes:
+        raise ValueError('code required and <=%d bytes' % max_code_bytes)
     extra = {}
     if files or outputs:
         extra['files'] = {
-            'session_inputs': [str(x) for x in (files or [])][:16],
-            'outputs': [str(x) for x in (outputs or [])][:32],
+            'session_inputs': [str(x) for x in (files or [])][:max_files],
+            'outputs': [str(x) for x in (outputs or [])][:max_files],
             'persist_outputs': bool(outputs),
         }
     status, direct = _authenticated_request(
@@ -247,7 +249,7 @@ def run_code(code, invocation=None, files=None, outputs=None):
             result = state.get('result') or {}
             return {'state': state.get('state'),
                     'exit_code': result.get('exit_code'),
-                    'stdout': str(result.get('stdout') or '')[:8000]}
+                    'stdout': str(result.get('stdout') or '')[:max_output_bytes]}
         time.sleep(1)
     raise RuntimeError('code tool timed out')
 
@@ -413,36 +415,63 @@ def summarize_csv(workspace=None):
     return {'file': name, 'rows': len(rows), 'numeric': numeric}
 
 
-def read_file(name, workspace=None):
+def read_file(name, workspace=None, max_chars=65536, offset=0):
     name = safe(name)
     path = (workspace or DATA) / name
     if not path.is_file():
         raise ValueError('file not found')
-    return path.read_text(encoding='utf-8')[:4000]
+    text = path.read_text(encoding='utf-8')
+    total = len(text)
+    offset = max(0, int(offset or 0))
+    limit = max(1, int(max_chars or 65536))
+    content = text[offset:offset + limit]
+    return {'name': name, 'content': content, 'offset': offset,
+            'total_chars': total, 'truncated': offset + len(content) < total}
 
 
-def write_file(name, content, workspace=None):
+def write_file(name, content, workspace=None, max_bytes=1024 * 1024):
     name = safe(name)
     if name in _inputs:
         raise ValueError('cannot overwrite an input file')
-    if not isinstance(content, str) or len(content.encode()) > 8000:
-        raise ValueError('file too large')
+    size = len(content.encode()) if isinstance(content, str) else 0
+    limit = max(1, int(max_bytes or 1024 * 1024))
+    if not isinstance(content, str) or size > limit:
+        raise ValueError('file too large: %d > %d bytes; shorten the content or split it into smaller files'
+                         % (size, limit))
     ((workspace or DATA) / name).write_text(content, encoding='utf-8')
     if workspace is None or workspace == DATA:
         _checkpoint_files.add(name)
-    return {'saved': name, 'bytes': len(content.encode())}
+    return {'saved': name, 'bytes': size}
 
 
 def standard_loop(context):
     caps = context.get('capabilities') or {}
     loop_cfg = caps.get('loop') or {}
     mode = loop_cfg.get('mode') or 'standard'
+    limit_cfg = context.get('limits') or {}
+
+    def _limit(name, default):
+        try:
+            value = int(limit_cfg.get(name, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(1, value)
+
+    write_file_limit = _limit('guest_write_file_max_bytes', 1024 * 1024)
+    read_file_limit = _limit('guest_read_file_max_chars', 65536)
+    code_limit = _limit('code_tool_max_bytes', 65536)
+    code_output_limit = _limit('code_output_max_bytes', 65536)
+    code_files_limit = _limit('code_tool_max_files', 32)
+    code_file_bytes_limit = _limit('code_tool_max_file_bytes', 8 * 1024 * 1024)
+    delegate_task_limit = _limit('delegate_tasks_per_call_max', 4)
     tools = [
         {'name': 'summarize_csv', 'description': 'Compute exact row count and numeric column sums for the current CSV.',
          'input_schema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
         {'name': 'read_file', 'description': 'Read a text file in the workspace.',
-         'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'}},
-                          'required': ['name'], 'additionalProperties': False}},
+         'input_schema': {'type': 'object', 'properties': {
+             'name': {'type': 'string'},
+             'offset': {'type': 'integer', 'minimum': 0}},
+             'required': ['name'], 'additionalProperties': False}},
         {'name': 'write_file', 'description': 'Write a text report into the workspace.',
          'input_schema': {'type': 'object', 'properties': {'name': {'type': 'string'},
                           'content': {'type': 'string'}}, 'required': ['name', 'content'],
@@ -569,6 +598,10 @@ def standard_loop(context):
                     'shorten the content or split it into smaller calls and retry')
         return 'model tool arguments invalid; retry with a complete JSON object'
 
+    def tool_error_content(exc):
+        message = str(exc).strip() or type(exc).__name__
+        return ('tool failed: ' + message)[:500]
+
     def execute_tool(name, arguments, invocation=None, workspace=None,
                      allowed=None):
         nonlocal stats
@@ -589,17 +622,25 @@ def standard_loop(context):
                 stats = value
             return value
         if name == 'read_file':
-            return {'name': arguments['name'],
-                    'content': read_file(arguments['name'], base)}
+            offset = arguments.get('offset', 0)
+            if type(offset) is not int or offset < 0:
+                raise ValueError('offset must be a non-negative integer')
+            return read_file(arguments['name'], base,
+                             max_chars=read_file_limit, offset=offset)
         if name == 'write_file':
-            return write_file(arguments['name'], arguments['content'], base)
+            return write_file(arguments['name'], arguments['content'], base,
+                              max_bytes=write_file_limit)
         if name == 'knowledge_search':
             return api('POST', '/api/runtime/knowledge/search',
                        {'query': str(arguments.get('query') or ''), 'invocation': invocation})
         if name == 'code_run':
             return run_code(str(arguments.get('code') or ''), invocation,
                             files=arguments.get('files'),
-                            outputs=arguments.get('outputs'))
+                            outputs=arguments.get('outputs'),
+                            max_code_bytes=code_limit,
+                            max_output_bytes=code_output_limit,
+                            max_files=code_files_limit,
+                            max_file_bytes=code_file_bytes_limit)
         if name == 'browser_open':
             return run_browser(str(arguments.get('url') or ''),
                                str(arguments.get('action') or 'inspect'),
@@ -626,10 +667,10 @@ def standard_loop(context):
                 raise ValueError('unknown subagent')
             raw_tasks = arguments.get('tasks')
             if raw_tasks is not None:
-                if (not isinstance(raw_tasks, list) or not 1 <= len(raw_tasks) <= 4
+                if (not isinstance(raw_tasks, list) or not 1 <= len(raw_tasks) <= delegate_task_limit
                         or any(not isinstance(item, str) or not item.strip()
                                for item in raw_tasks)):
-                    raise ValueError('tasks must be 1-4 non-empty strings')
+                    raise ValueError('tasks must be 1-%d non-empty strings' % delegate_task_limit)
                 reserve_delegations(len(raw_tasks))
                 with ThreadPoolExecutor(max_workers=len(raw_tasks)) as pool:
                     outputs = list(pool.map(
@@ -704,7 +745,7 @@ def standard_loop(context):
                                      'error': str(exc)[:120]})
                     results.append({'type': 'tool_result',
                                     'tool_use_id': use['id'],
-                                    'content': 'tool failed',
+                                    'content': tool_error_content(exc),
                                     'is_error': True})
             messages.append({'role': 'user', 'content': results})
         reply = model_call(messages, [], sub_system)
@@ -782,7 +823,7 @@ def standard_loop(context):
                           'agent': {'type': 'string',
                                     'enum': [item['name'] for item in subagents]},
                           'task': {'type': 'string'},
-                          'tasks': {'type': 'array', 'maxItems': 4,
+                          'tasks': {'type': 'array', 'maxItems': delegate_task_limit,
                                     'items': {'type': 'string'}}},
                           'required': ['agent'],
                           'additionalProperties': False}})
@@ -827,8 +868,8 @@ def standard_loop(context):
                                              allowed=active_tool_names)
                         failed = False
                         status = 'OK'
-                    except Exception:
-                        value = {'error': 'tool failed'}
+                    except Exception as exc:
+                        value = {'error': tool_error_content(exc)}
                         failed = True
                         status = 'FAILED'
                     return (use, value, failed, status,
@@ -873,10 +914,11 @@ def standard_loop(context):
                         results.append({'type': 'tool_result', 'tool_use_id': use['id'],
                                         'content': json.dumps(value, ensure_ascii=False),
                                         'is_error': failed})
-                    except Exception:
+                    except Exception as exc:
                         status = 'FAILED'
+                        value = {'error': tool_error_content(exc)}
                         results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                        'content': 'tool failed', 'is_error': True})
+                                        'content': tool_error_content(exc), 'is_error': True})
                 event = tool_event(name, value, status)
                 events.append(event)
                 step_events.append({**event, 'duration_ms': int((time.monotonic() - started) * 1000)})
@@ -914,7 +956,7 @@ def standard_loop(context):
     report = DATA / 'report.md'
     existing = report.read_text(encoding='utf-8', errors='replace') if report.exists() else ''
     if answer not in existing:
-        write_file('report.md', answer + '\n')
+        write_file('report.md', answer + '\n', max_bytes=write_file_limit)
     return {'assistant_message': answer,
             'result': {'stats': stats, 'tool_events': events,
                        'loop_mode': mode,

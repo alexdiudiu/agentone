@@ -29,6 +29,7 @@ PRODUCT_TABLES = (
     "session_file_versions", "workspace_artifacts", "workspace_staging", "workspace_storage_audits",
     "model_connections", "audit_events", "usage_events", "tool_approvals",
     "end_user_access_tokens", "memory_instances", "owner_quotas",
+    "tenant_limits",
     "notification_channels", "service_scaling_policies",
 )
 

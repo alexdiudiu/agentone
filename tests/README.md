@@ -69,6 +69,7 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
   `tests/test_policy_pg.py` 增加 owner 过滤、MCP 工具级/服务级并存绑定与 owner 作用域决策；
   `tests/console_v8_ui_accept.cjs` 增加 MCP 工具级绑定 UI/请求体校验；真实预览验收
   覆盖构建者成员自助创建策略集并绑定个人工作空间。
+- v73.13 + v73.14 限制解禁与配额中心：新增 `tests/test_limits.py`（平台默认 < 平台覆盖 < 租户覆盖优先级、视图/范围/回退）；`tests/test_loop_runtime.py` 增加 Guest 文件上限可配、`read_file` offset/truncated 与工具错误透传；`tests/test_batch_a_validation.py` 更新 BYO 新默认上限；`tests/console_v8_ui_accept.cjs` 增加租户运行限制保存断言。预览 API/UI/Pod 内验收与证据见 `output/v73.14/`。
 - v73.12 模型输出上限修复：`tests/test_model_provider.py` 增加模型输出上限配置断言与截断标记；`tests/test_model_gateway.py` 流式截断标记；`tests/test_loop_runtime.py` 参数化覆盖普通无效与截断参数两类 Guest 重试提示；预览/生产 Pod 内验收与证据见 `output/v73.12/`。
 - v73.11 模型工具参数容错：`tests/test_model_provider.py` 增加参数修复形态、截断字符串不伪造、畸形参数标记与空对象工具用例；`tests/test_model_gateway.py` 增加流式截断参数标记；`tests/test_loop_runtime.py` 增加 Guest 无效工具重试且不执行用例；`tests/test_v59_governance_pg.py` 增加 `model tool arguments invalid` 归入 `MODEL` 断言；预览/生产 Pod 内验收与证据见 `output/v73.11/`。
 - v73.10 预览修复：知识库按 Base 绑定与文档版本快照（`knowledge_base_ids`）、

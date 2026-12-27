@@ -69,6 +69,51 @@ def test_invalid_tool_arguments_are_returned_for_model_retry(
     assert event["error"] == "model tool arguments invalid"
 
 
+def test_guest_file_limits_are_configurable_and_read_reports_truncation(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    (tmp_path / "big.txt").write_text("0123456789" * 20, encoding="utf-8")
+    result = module.read_file("big.txt", tmp_path, max_chars=25, offset=5)
+    assert result == {"name": "big.txt", "content": "5678901234567890123456789",
+                      "offset": 5, "total_chars": 200, "truncated": True}
+    module.write_file("large.txt", "巡检报告" * 3000, tmp_path)
+    assert (tmp_path / "large.txt").stat().st_size > 8000
+    try:
+        module.write_file("too-big.txt", "x" * 9001, tmp_path, max_bytes=8000)
+    except ValueError as exc:
+        assert "9001 > 8000" in str(exc)
+    else:
+        raise AssertionError("configured max_bytes must reject oversize writes")
+
+
+def test_guest_tool_error_detail_reaches_model_and_respects_limits(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_model(messages, tools, system):
+        calls.append(messages)
+        if len(calls) == 1:
+            return {"content": [{
+                "type": "tool_use", "id": "u-1", "name": "write_file",
+                "input": {"name": "too-big.txt", "content": "x" * 9001}}]}
+        result = messages[-1]["content"][0]
+        assert result["is_error"] is True
+        assert "tool failed: file too large: 9001 > 8000 bytes" in result["content"]
+        return {"content": [{"type": "text", "text": "recovered"}]}
+
+    monkeypatch.setattr(module, "api", lambda *args, **kwargs: {})
+    monkeypatch.setattr(module, "model_call", fake_model)
+    output = module.standard_loop({
+        "input": "write too much",
+        "limits": {"guest_write_file_max_bytes": 8000},
+        "capabilities": {"loop": {"mode": "standard"}}})
+    assert output["assistant_message"] == "recovered"
+    assert not (tmp_path / "too-big.txt").exists()
+    event = output["result"]["tool_events"][0]
+    assert event["name"] == "write_file"
+    assert event["status"] == "FAILED"
+    assert "file too large" in event["error"]
+
+
 def test_completion_waits_past_an_intermediate_recovery_credential(monkeypatch, tmp_path):
     module = load_bootstrap(monkeypatch, tmp_path)
     token_file = tmp_path / "recovery-token"

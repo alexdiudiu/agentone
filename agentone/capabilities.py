@@ -27,9 +27,9 @@ TOOL_MODES = ('inline', 'remote', 'managed')
 KEY_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$')
 MAX_MEMORY_KEYS = 32
 MAX_MEMORY_VALUE = 32768
-MAX_SKILL_BINDINGS = 3
-MAX_KNOWLEDGE_BINDINGS = 100
-MAX_KNOWLEDGE_BASES = 10
+MAX_SKILL_BINDINGS = 100
+MAX_KNOWLEDGE_BINDINGS = 500
+MAX_KNOWLEDGE_BASES = 50
 _KEEP_EMBEDDING = object()
 MAX_KNOWLEDGE_DOCS_PER_BASE = 200
 MAX_KNOWLEDGE_BASE_BYTES = 200 * 1024 * 1024
@@ -534,6 +534,11 @@ def _sha(text):
 class CapabilityStore:
     def __init__(self, ledger):
         self.ledger = ledger
+
+    def _limit(self, key):
+        from . import limits
+        return limits.resolve(self.ledger, keys=[key]).get(
+            key, limits.LIMIT_SPECS[key].default)
 
     def init(self):
         with self.ledger._tx(privileged=True) as con:
@@ -1079,8 +1084,9 @@ class CapabilityStore:
         schema = input_schema if isinstance(input_schema, dict) else {}
         resources = resource_profile if isinstance(resource_profile, dict) else {}
         network = network_policy if isinstance(network_policy, dict) else {}
-        if len(json.dumps(schema).encode()) > 20000:
-            raise CapabilityError('tool input schema too large')
+        schema_limit = self._limit('tool_input_schema_max_bytes')
+        if len(json.dumps(schema).encode()) > schema_limit:
+            raise CapabilityError('tool input schema too large (<=%d bytes)' % schema_limit)
         with self.ledger._tx() as con:
             from .lifecycle import lock_owner
             lock_owner(con, owner)
@@ -1106,7 +1112,7 @@ class CapabilityStore:
             seq = con.run(
                 "SELECT COALESCE(MAX(seq),0)+1 FROM tool_versions WHERE tool_id=:t",
                 t=tool_id)[0][0]
-            if int(seq) > 50:
+            if int(seq) > self._limit('tool_versions_per_tool_max'):
                 raise CapabilityError('tool version quota exceeded')
             vid = _id()
             payload = {'tool_id': tool_id, 'seq': seq, 'execution_mode': mode,
@@ -1324,7 +1330,7 @@ class CapabilityStore:
             raise CapabilityError('skill name required (<=120 bytes)')
         if not isinstance(content, str) or not content.strip():
             raise CapabilityError('skill content required')
-        if len(content.encode()) > 30000:
+        if len(content.encode()) > self._limit('skill_content_max_bytes'):
             raise CapabilityError('skill content too large')
         with self.ledger._tx() as con:
             sid, vid = _id(), _id()
@@ -1346,7 +1352,7 @@ class CapabilityStore:
     def update_skill(self, owner, skill_id, content, expected_revision):
         if not isinstance(content, str) or not content.strip():
             raise CapabilityError('skill content required')
-        if len(content.encode()) > 30000:
+        if len(content.encode()) > self._limit('skill_content_max_bytes'):
             raise CapabilityError('skill content too large')
         with self.ledger._tx() as con:
             from .lifecycle import lock_owner
@@ -1379,7 +1385,7 @@ class CapabilityStore:
                 return {'id': last[0][0], 'seq': None, 'deduplicated': True}
             seq = con.run("""SELECT COALESCE(MAX(seq),0)+1 FROM skill_versions
                              WHERE skill_id=:s""", s=skill_id)[0][0]
-            if int(seq) > 32:
+            if int(seq) > self._limit('skill_versions_per_skill_max'):
                 raise CapabilityError('skill version quota exceeded')
             vid = _id()
             con.run("""INSERT INTO skill_versions(tenant_id,id,skill_id,seq,content,
@@ -1530,7 +1536,7 @@ class CapabilityStore:
             raise CapabilityError('document title required (<=160 bytes)')
         if not isinstance(content, str) or not content.strip():
             raise CapabilityError('document content required')
-        if len(content.encode()) > 200000:
+        if len(content.encode()) > self._limit('knowledge_document_content_max_bytes'):
             raise CapabilityError('document content too large')
         if end_user_id and not application_id:
             raise CapabilityError('private knowledge requires an application')
@@ -1564,12 +1570,12 @@ class CapabilityStore:
     SKILL_MAX_BYTES = 5 * 1024 * 1024
 
     @classmethod
-    def _skill_files(cls, files):
+    def _skill_files(cls, files, max_files=SKILL_MAX_FILES, max_bytes=SKILL_MAX_BYTES):
         out = []
         seen = set()
         total = 0
-        if len(files or []) > cls.SKILL_MAX_FILES:
-            raise CapabilityError('skill package exceeds %d files' % cls.SKILL_MAX_FILES)
+        if len(files or []) > max_files:
+            raise CapabilityError('skill package exceeds %d files' % max_files)
         for item in files or []:
             path = str((item or {}).get('path') or '').strip()
             parts = path.split('/')
@@ -1585,8 +1591,8 @@ class CapabilityStore:
             except Exception:
                 raise CapabilityError('invalid skill file content')
             total += len(raw)
-            if total > cls.SKILL_MAX_BYTES:
-                raise CapabilityError('skill package exceeds 5 MiB')
+            if total > max_bytes:
+                raise CapabilityError('skill package exceeds %d bytes' % max_bytes)
             out.append({'path': path,
                         'sha256': hashlib.sha256(raw).hexdigest(),
                         'bytes': len(raw)})
@@ -1599,13 +1605,13 @@ class CapabilityStore:
                              sort_keys=True, separators=(',', ':'))
         return hashlib.sha256(payload.encode()).hexdigest()
 
-    @staticmethod
-    def _skill_parameters(parameters):
+    def _skill_parameters(self, parameters):
         parameters = parameters if parameters is not None else {}
         if not isinstance(parameters, dict):
             raise CapabilityError('skill parameters must be a JSON object')
-        if len(json.dumps(parameters).encode()) > 20000:
-            raise CapabilityError('skill parameters schema too large')
+        parameter_limit = self._limit('skill_parameters_max_bytes')
+        if len(json.dumps(parameters).encode()) > parameter_limit:
+            raise CapabilityError('skill parameters schema too large (<=%d bytes)' % parameter_limit)
         return parameters
 
     def create_skill_package(self, owner, name, description, instructions,
@@ -1620,10 +1626,10 @@ class CapabilityStore:
         instructions = str(instructions or '')
         if not instructions.strip():
             raise CapabilityError('skill instructions required')
-        if len(instructions.encode()) > 30000:
+        if len(instructions.encode()) > self._limit('skill_content_max_bytes'):
             raise CapabilityError('skill content too large')
         parameters = self._skill_parameters(parameters)
-        manifest = self._skill_files(files)
+        manifest = self._skill_files(files, self._limit('skill_package_max_files'), self._limit('skill_package_max_bytes'))
         checksum = self._skill_checksum(instructions, parameters, manifest)
         size = sum(item['bytes'] for item in manifest)
         with self.ledger._tx() as con:
@@ -1656,10 +1662,10 @@ class CapabilityStore:
         instructions = str(instructions or '')
         if not instructions.strip():
             raise CapabilityError('skill instructions required')
-        if len(instructions.encode()) > 30000:
+        if len(instructions.encode()) > self._limit('skill_content_max_bytes'):
             raise CapabilityError('skill content too large')
         parameters = self._skill_parameters(parameters)
-        manifest = self._skill_files(files)
+        manifest = self._skill_files(files, self._limit('skill_package_max_files'), self._limit('skill_package_max_bytes'))
         checksum = self._skill_checksum(instructions, parameters, manifest)
         size = sum(item['bytes'] for item in manifest)
         with self.ledger._tx() as con:
@@ -1674,7 +1680,7 @@ class CapabilityStore:
             seq = con.run(
                 """SELECT COALESCE(MAX(seq),0)+1 FROM skill_versions
                     WHERE skill_id=:s""", s=skill_id)[0][0]
-            if int(seq) > 32:
+            if int(seq) > self._limit('skill_versions_per_skill_max'):
                 raise CapabilityError('skill version quota exceeded')
             description = (str(description) if description is not None
                            else rows[0][1] or '')[:500]
@@ -1980,7 +1986,10 @@ class CapabilityStore:
     def create_document_upload(self, owner, base_id, name, mime, raw, object_key,
                                embedding_connection_id=_KEEP_EMBEDDING):
         from . import knowledge_parse
-        parsed = knowledge_parse.parse_upload(name, mime, raw)
+        parsed = knowledge_parse.parse_upload(
+            name, mime, raw,
+            max_bytes=self._limit('knowledge_upload_max_bytes'),
+            max_text_chars=self._limit('knowledge_parse_max_chars'))
         title = str(name or '').strip()[:160]
         with self.ledger._tx() as con:
             from .lifecycle import lock_owner
@@ -1993,9 +2002,9 @@ class CapabilityStore:
             stats = con.run(
                 """SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM knowledge_documents
                     WHERE base_id=:b AND state!='DELETED'""", b=base_id)[0]
-            if int(stats[0]) >= MAX_KNOWLEDGE_DOCS_PER_BASE:
+            if int(stats[0]) >= self._limit('knowledge_docs_per_base'):
                 raise CapabilityError('knowledge base document quota exceeded')
-            if int(stats[1]) + len(raw) > MAX_KNOWLEDGE_BASE_BYTES:
+            if int(stats[1]) + len(raw) > self._limit('knowledge_base_max_bytes'):
                 raise CapabilityError('knowledge base size quota exceeded')
             did, vid = _id(), _id()
             con.run(
@@ -2026,7 +2035,10 @@ class CapabilityStore:
     def update_document_upload(self, owner, document_id, name, mime, raw,
                                object_key, expected_revision=None):
         from . import knowledge_parse
-        parsed = knowledge_parse.parse_upload(name, mime, raw)
+        parsed = knowledge_parse.parse_upload(
+            name, mime, raw,
+            max_bytes=self._limit('knowledge_upload_max_bytes'),
+            max_text_chars=self._limit('knowledge_parse_max_chars'))
         with self.ledger._tx() as con:
             from .lifecycle import lock_owner
             lock_owner(con, owner)
@@ -2050,12 +2062,12 @@ class CapabilityStore:
             current = con.run(
                 """SELECT bytes FROM knowledge_documents WHERE id=:d""",
                 d=document_id)[0][0] or 0
-            if int(stats) + len(raw) > MAX_KNOWLEDGE_BASE_BYTES:
+            if int(stats) + len(raw) > self._limit('knowledge_base_max_bytes'):
                 raise CapabilityError('knowledge base size quota exceeded')
             seq = con.run(
                 """SELECT COALESCE(MAX(seq),0)+1 FROM knowledge_versions
                     WHERE document_id=:d""", d=document_id)[0][0]
-            if int(seq) > 32:
+            if int(seq) > self._limit('knowledge_versions_per_document_max'):
                 raise CapabilityError('knowledge version quota exceeded')
             vid = _id()
             con.run(
@@ -2239,7 +2251,7 @@ class CapabilityStore:
                         embedding_connection_id=_KEEP_EMBEDDING):
         if not isinstance(content, str) or not content.strip():
             raise CapabilityError('document content required')
-        if len(content.encode()) > 200000:
+        if len(content.encode()) > self._limit('knowledge_document_content_max_bytes'):
             raise CapabilityError('document content too large')
         with self.ledger._tx() as con:
             from .lifecycle import lock_owner
@@ -2260,7 +2272,7 @@ class CapabilityStore:
                         WHERE document_id=:d ORDER BY seq DESC LIMIT 1""", d=document_id)
                 embedding_connection_id = previous[0][0] if previous else None
             self._check_knowledge_embedding(con, owner, embedding_connection_id)
-            if int(seq) > 32:
+            if int(seq) > self._limit('knowledge_versions_per_document_max'):
                 raise CapabilityError('knowledge version quota exceeded')
             settings = con.run("""SELECT b.chunk_size,b.chunk_overlap
                                       FROM knowledge_documents d
@@ -2489,8 +2501,9 @@ class CapabilityStore:
     def memory_put(self, scope_ctx, scope, key, value, expected_revision=None,
                    provenance=None):
         scope = self._memory_scope(scope_ctx, scope)
-        if not isinstance(value, str) or len(value.encode()) > MAX_MEMORY_VALUE:
-            raise CapabilityError('memory value too large')
+        value_limit = self._limit('memory_value_max_bytes')
+        if not isinstance(value, str) or len(value.encode()) > value_limit:
+            raise CapabilityError('memory value too large (<=%d bytes)' % value_limit)
         digest = _sha(key + '\x00' + value)
         with self.ledger._tx() as con:
             memory_index.lock_memory_write(con)
@@ -2502,7 +2515,7 @@ class CapabilityStore:
                                      AND scope=:sc AND state='ACTIVE'""",
                                 o=scope_ctx['owner_id'],
                                 g=scope_ctx['agent_id'], m=scope_ctx.get('memory_instance_id'), sc=scope)[0][0]
-                if int(count) >= MAX_MEMORY_KEYS:
+                if int(count) >= self._limit('memory_keys_max'):
                     raise CapabilityError('memory key quota exceeded')
                 item_id = _id()
                 con.run("""INSERT INTO memory_items(tenant_id,id,owner_id,application_id,
@@ -3109,12 +3122,13 @@ class CapabilityStore:
         except mcp_external.MCPExternalError as exc:
             raise CapabilityError(str(exc)) from None
         headers = headers or {}
-        if not isinstance(headers, dict) or len(headers) > 20:
-            raise CapabilityError('MCP auth headers must be an object (<=20)')
+        header_limit = self._limit('mcp_headers_max')
+        if not isinstance(headers, dict) or len(headers) > header_limit:
+            raise CapabilityError('MCP auth headers must be an object (<=%d)' % header_limit)
         for key, value in headers.items():
             if not isinstance(key, str) or not isinstance(value, str):
                 raise CapabilityError('MCP auth headers must be strings')
-        timeout = max(3, min(60, int(timeout_seconds or config.MCP_TIMEOUT_SECONDS)))
+        timeout = max(3, min(60, int(timeout_seconds or self._limit('mcp_timeout_seconds'))))
         ciphertext = (model_gateway._encrypt(json.dumps(
             headers, sort_keys=True)) if headers else None)
         with self.ledger._tx() as con:
@@ -3154,8 +3168,9 @@ class CapabilityStore:
                     raise CapabilityError(str(exc)) from None
                 updates.append("url=:u")
             if headers is not None:
-                if not isinstance(headers, dict) or len(headers) > 20:
-                    raise CapabilityError('MCP auth headers must be an object (<=20)')
+                header_limit = self._limit('mcp_headers_max')
+                if not isinstance(headers, dict) or len(headers) > header_limit:
+                    raise CapabilityError('MCP auth headers must be an object (<=%d)' % header_limit)
                 for key, value in headers.items():
                     if not isinstance(key, str) or not isinstance(value, str):
                         raise CapabilityError('MCP auth headers must be strings')
@@ -3323,7 +3338,7 @@ class CapabilityStore:
                     """SELECT (SELECT count(*) FROM mcp_calls WHERE turn_id=:t)
                             + (SELECT count(*) FROM external_mcp_calls
                                 WHERE turn_id=:t)""", t=turn_id)[0][0]
-                if int(count) >= MAX_MCP_CALLS_PER_TURN:
+                if int(count) >= self._limit('mcp_calls_per_turn_max'):
                     raise CapabilityError('MCP call quota exceeded')
             inserted = con.run(
                 """INSERT INTO external_mcp_calls(
@@ -3370,7 +3385,7 @@ class CapabilityStore:
             count = con.run("""SELECT count(*) FROM mcp_calls
                                WHERE turn_id=:t""",
                             t=scope_ctx.get('turn_id'))[0][0]
-            if int(count) >= MAX_MCP_CALLS_PER_TURN:
+            if int(count) >= self._limit('mcp_calls_per_turn_max'):
                 raise CapabilityError('MCP call quota exceeded')
             con.run("""INSERT INTO mcp_calls(tenant_id,id,owner_id,application_id,end_user_id,
                        agent_id,session_id,turn_id,execution_id,service_id,tool,
@@ -3417,8 +3432,9 @@ class CapabilityStore:
             if not rows:
                 raise CapabilityError('知识库不存在或已下线')
             out.append(base_id)
-        if len(out) > MAX_KNOWLEDGE_BASES:
-            raise CapabilityError('知识库绑定最多 %d 个' % MAX_KNOWLEDGE_BASES)
+        base_limit = self._limit('knowledge_bases_max')
+        if len(out) > base_limit:
+            raise CapabilityError('知识库绑定最多 %d 个' % base_limit)
         return out
 
     def expand_knowledge_bases(self, owner, base_ids):
@@ -3438,8 +3454,9 @@ class CapabilityStore:
                 for (vid,) in rows:
                     if vid not in versions:
                         versions.append(vid)
-        if len(versions) > MAX_KNOWLEDGE_BINDINGS:
-            raise CapabilityError('知识库文档版本超过上限（最多 %d 个）' % MAX_KNOWLEDGE_BINDINGS)
+        binding_limit = self._limit('knowledge_bindings_max')
+        if len(versions) > binding_limit:
+            raise CapabilityError('知识库文档版本超过上限（最多 %d 个）' % binding_limit)
         return versions
 
     def normalize(self, owner, raw):
@@ -3463,8 +3480,9 @@ class CapabilityStore:
                 raise CapabilityError('skill version not found or revoked')
             if version['id'] not in skills:
                 skills.append(version['id'])
-        if len(skills) > MAX_SKILL_BINDINGS:
-            raise CapabilityError('too many skill bindings')
+        skill_limit = self._limit('skill_bindings_max')
+        if len(skills) > skill_limit:
+            raise CapabilityError('技能版本绑定超过上限（最多 %d 个）' % skill_limit)
         knowledge = []
         for vid in raw.get('knowledge_version_ids') or []:
             version = self.knowledge_version(owner, str(vid))
@@ -3472,8 +3490,9 @@ class CapabilityStore:
                 raise CapabilityError('knowledge version not found or deleted')
             if version['id'] not in knowledge:
                 knowledge.append(version['id'])
-        if len(knowledge) > MAX_KNOWLEDGE_BINDINGS:
-            raise CapabilityError('知识库文档版本超过上限（最多 %d 个）' % MAX_KNOWLEDGE_BINDINGS)
+        binding_limit = self._limit('knowledge_bindings_max')
+        if len(knowledge) > binding_limit:
+            raise CapabilityError('知识库文档版本超过上限（最多 %d 个）' % binding_limit)
         mcp_raw = raw.get('mcp') or {}
         mcp = {}
         if mcp_raw:
@@ -3491,8 +3510,9 @@ class CapabilityStore:
         external_raw = raw.get('mcp_external') or []
         external = []
         if external_raw:
-            if not isinstance(external_raw, list) or len(external_raw) > 3:
-                raise CapabilityError('at most 3 external MCP servers can be bound')
+            mcp_limit = self._limit('mcp_servers_max')
+            if not isinstance(external_raw, list) or len(external_raw) > mcp_limit:
+                raise CapabilityError('外部 MCP 服务绑定最多 %d 个' % mcp_limit)
             seen = set()
             for item in external_raw:
                 if not isinstance(item, dict):
@@ -3517,8 +3537,9 @@ class CapabilityStore:
                         tools.append(tool)
                 if not tools:
                     raise CapabilityError('select at least one external MCP tool')
-                if len(tools) > 20:
-                    raise CapabilityError('too many external MCP tools')
+                tool_limit = self._limit('mcp_tools_per_server_max')
+                if len(tools) > tool_limit:
+                    raise CapabilityError('单个外部 MCP 服务最多选择 %d 个工具' % tool_limit)
                 binding = {'server_id': server_id, 'name': rows[0][0], 'tools': tools}
                 if item.get('catalog_sha256') or item.get('tool_version_ids'):
                     binding.update(catalog_sha256=item.get('catalog_sha256'),tool_version_ids=item.get('tool_version_ids'))
@@ -3574,8 +3595,9 @@ class CapabilityStore:
             if (bool(tools_raw.get(kind)) and kind not in bound_kinds
                     and version_id not in tool_versions):
                 tool_versions.append(version_id)
-        if len(tool_versions) > 20:
-            raise CapabilityError('too many tool bindings')
+        tool_binding_limit = self._limit('tool_bindings_max')
+        if len(tool_versions) > tool_binding_limit:
+            raise CapabilityError('工具版本绑定超过上限（最多 %d 个）' % tool_binding_limit)
         approval_raw = raw.get('approval') or {}
         if not isinstance(approval_raw, dict):
             raise CapabilityError('approval binding must be an object')

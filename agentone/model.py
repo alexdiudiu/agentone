@@ -182,11 +182,12 @@ def _parse_tool_arguments(raw):
     raise ModelError('model tool arguments invalid')
 
 
-def _parse_anthropic(data, name):
+def _parse_anthropic(data, name, text_max_chars=None):
     content = data.get('content')
     if not isinstance(content, list):
         raise ModelError('model response invalid')
     blocks = []
+    text_limit = int(text_max_chars or config.MODEL_TEXT_MAX_CHARS)
     for block in content:
         if not isinstance(block, dict):
             raise ModelError('model response invalid')
@@ -203,7 +204,7 @@ def _parse_anthropic(data, name):
         else:
             if not isinstance(block.get('text'), str):
                 raise ModelError('model text response invalid')
-            blocks.append({'type': 'text', 'text': block['text'][:32000]})
+            blocks.append({'type': 'text', 'text': block['text'][:text_limit]})
     usage = data.get('usage') or {}
     return {
         'content': blocks,
@@ -214,16 +215,17 @@ def _parse_anthropic(data, name):
     }
 
 
-def _parse_openai(data, name):
+def _parse_openai(data, name, text_max_chars=None):
     choices = data.get('choices') or []
     if not choices or not isinstance(choices[0], dict):
         raise ModelError('model response invalid')
     message = choices[0].get('message') or {}
     blocks = []
     finish_reason = choices[0].get('finish_reason') or ''
+    text_limit = int(text_max_chars or config.MODEL_TEXT_MAX_CHARS)
     text = message.get('content')
     if isinstance(text, str) and text:
-        blocks.append({'type': 'text', 'text': text[:32000]})
+        blocks.append({'type': 'text', 'text': text[:text_limit]})
     for raw_call in message.get('tool_calls') or []:
         call = raw_call if isinstance(raw_call, dict) else {}
         function = call.get('function') or {}
@@ -292,7 +294,15 @@ def _openai_messages(messages, system):
 
 
 def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
-           connection=None, json_output=False, stream=False, on_text=None):
+           connection=None, json_output=False, stream=False, on_text=None,
+           limits=None):
+    opts = limits or {}
+    request_limit = int(opts.get('model_request_max_bytes') or config.MODEL_REQUEST_MAX_BYTES)
+    text_limit = int(opts.get('model_text_max_chars') or config.MODEL_TEXT_MAX_CHARS)
+    result_limit = int(opts.get('model_result_max_bytes') or config.MODEL_RESULT_MAX_BYTES)
+    max_bytes = int(opts.get('model_stream_max_bytes') or config.MODEL_STREAM_MAX_BYTES)
+    max_line = int(opts.get('model_stream_max_line_bytes') or config.MODEL_STREAM_MAX_LINE_BYTES)
+    response_limit = max(400000, result_limit * 4)
     base, name, key, provider = _connection(connection)
     if provider == 'openai':
         try:
@@ -312,13 +322,13 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
         if stream:
             body['stream'] = True
             body['stream_options'] = {'include_usage': True}
-        raw = _bounded(body, 160000)
+        raw = _bounded(body, request_limit)
         headers = {'Content-Type': 'application/json'}
         if key:
             headers['Authorization'] = 'Bearer ' + key
         req = urllib.request.Request(base + '/v1/chat/completions',
                                      data=raw, method='POST', headers=headers)
-        parser = _parse_openai
+        parser = lambda data, model_name: _parse_openai(data, model_name, text_limit)
     else:
         body = {'model': name, 'max_tokens': int(max_tokens),
                 'messages': messages}
@@ -328,16 +338,17 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
             body['tools'] = tools
         if stream:
             body['stream'] = True
-        raw = _bounded(body, 160000)
+        raw = _bounded(body, request_limit)
         req = urllib.request.Request(
             base + '/v1/messages', data=raw, method='POST',
             headers={'Content-Type': 'application/json', 'x-api-key': key,
                      'anthropic-version': '2023-06-01'})
-        parser = _parse_anthropic
+        parser = lambda data, model_name: _parse_anthropic(data, model_name, text_limit)
     try:
         with _opener(registered=connection is not None).open(req, timeout=timeout) as response:
-            data = (_read_stream(response, provider, name, on_text, timeout)
-                    if stream else json.loads(response.read(400000)))
+            data = (_read_stream(response, provider, name, on_text, timeout,
+                                 max_bytes=max_bytes, max_line=max_line)
+                    if stream else json.loads(response.read(response_limit)))
     except urllib.error.HTTPError as exc:
         raise ModelError('model HTTP %s' % exc.code) from None
     except (urllib.error.URLError, TimeoutError):
@@ -345,15 +356,16 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
     except (ValueError, UnicodeError, KeyError, TypeError, AttributeError):
         raise ModelError('model response invalid') from None
     result = parser(data, name)
-    _bounded(result, config.MODEL_RESULT_MAX_BYTES)
+    _bounded(result, result_limit)
     return result
 
 
-def _read_stream(response, provider, name, on_text, timeout):
+def _read_stream(response, provider, name, on_text, timeout,
+                 max_bytes=None, max_line=None):
     """Accumulate a bounded provider SSE response into the existing shape."""
     deadline = time.monotonic() + timeout
-    max_bytes = config.MODEL_STREAM_MAX_BYTES
-    max_line = config.MODEL_STREAM_MAX_LINE_BYTES
+    max_bytes = int(max_bytes or config.MODEL_STREAM_MAX_BYTES)
+    max_line = int(max_line or config.MODEL_STREAM_MAX_LINE_BYTES)
     total = 0
     text = ""
     tools = {}

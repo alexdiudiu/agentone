@@ -14,7 +14,7 @@ from .lease import LeaseLost, check
 
 log = logging.getLogger("agentone.knowledge_index")
 
-MAX_CHUNKS = 50
+MAX_CHUNKS = 500
 CHUNK_CHARS = 800
 CHUNK_OVERLAP = 100
 
@@ -61,13 +61,13 @@ def _collection(connection_id):
             if connection_id else config.KNOWLEDGE_COLLECTION)
 
 
-def _embedding_space(ledger, owner, connection_id):
+def _embedding_space(ledger, owner, connection_id, timeout=None):
     if connection_id is None:
         return ai.embed, "bge-m3", config.MEMORY_EMBED_DIM
     connection = model_gateway.get(ledger, owner, connection_id, with_secret=True)
     if not connection or connection["model_kind"] != "embedding":
         raise model_gateway.ModelGatewayError("knowledge embedding connection unavailable")
-    return (lambda texts: model_gateway.embed(connection, texts),
+    return (lambda texts: model_gateway.embed(connection, texts, timeout=timeout),
             connection["model"], connection["embedding_dimensions"])
 
 
@@ -193,7 +193,12 @@ def ingest(ledger, owner, version_id, guard=None):
     connection_id = version["embedding_connection_id"]
     collection = _collection(connection_id)
     try:
-        embed, embedding_model, dimensions = _embedding_space(ledger, owner, connection_id)
+        from . import limits
+        lv = limits.resolve(ledger, keys=[
+            'knowledge_chunk_max', 'model_embed_timeout_seconds',
+            'knowledge_embed_batch_size'])
+        embed, embedding_model, dimensions = _embedding_space(
+            ledger, owner, connection_id, timeout=lv['model_embed_timeout_seconds'])
         size = int(version.get("chunk_size") or CHUNK_CHARS)
         overlap = version.get("chunk_overlap")
         overlap = CHUNK_OVERLAP if overlap is None else int(overlap)
@@ -201,12 +206,13 @@ def ingest(ledger, owner, version_id, guard=None):
         overlap = max(0, min(500, overlap, size // 2))
         all_chunks = chunk_text(version["content"], size=size,
                                 overlap=overlap, limit=1000000)
-        chunks = all_chunks[:MAX_CHUNKS]
+        chunk_limit = int(lv['knowledge_chunk_max'])
+        chunks = all_chunks[:chunk_limit]
         if not chunks:
             raise ValueError("document has no indexable text")
-        omitted = max(0, len(all_chunks) - MAX_CHUNKS)
+        omitted = max(0, len(all_chunks) - chunk_limit)
         vectors = []
-        batch_size = config.KNOWLEDGE_EMBED_BATCH_SIZE
+        batch_size = int(lv['knowledge_embed_batch_size'])
         _progress(ledger, version_id, "index", 0, len(chunks))
         processed = 0
         for start in range(0, len(chunks), batch_size):

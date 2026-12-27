@@ -140,7 +140,7 @@ def normalize(text):
     return text.strip()
 
 
-def parse_upload(name, mime, raw):
+def parse_upload(name, mime, raw, max_bytes=None, max_text_chars=None):
     """Return {text, parser, source_type}; raises ParseError on bad input."""
     name = str(name or "").strip()
     if not name:
@@ -148,8 +148,9 @@ def parse_upload(name, mime, raw):
     raw = raw or b""
     if not raw:
         raise ParseError("文件内容为空")
-    if len(raw) > MAX_BYTES:
-        raise ParseError("文件超过 10 MiB 限制")
+    byte_limit = int(max_bytes or MAX_BYTES)
+    if len(raw) > byte_limit:
+        raise ParseError("文件超过 %d 字节限制" % byte_limit)
     kind = EXTENSIONS.get(os.path.splitext(name)[1].lower())
     if not kind:
         kind = MIME_TYPES.get(str(mime or "").split(";")[0].strip().lower())
@@ -166,6 +167,7 @@ def parse_upload(name, mime, raw):
     text = normalize(text)
     if not text:
         raise ParseError("未从文档中提取到文本（扫描版 PDF 暂不支持）")
-    if len(text) > MAX_TEXT_CHARS:
-        raise ParseError("提取文本超过 200 万字符，请拆分后上传")
+    text_limit = int(max_text_chars or MAX_TEXT_CHARS)
+    if len(text) > text_limit:
+        raise ParseError("提取文本超过 %d 字符，请拆分后上传" % text_limit)
     return {"text": text, "parser": kind, "source_type": kind}

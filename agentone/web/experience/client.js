@@ -183,7 +183,7 @@ async function watchEvents(sessionAccess) {
         if (!Number.isSafeInteger(event.id) || event.id <= eventCursor) continue;
         if (event.stage === 'model_text_delta' && typeof event.text === 'string') {
           partialReplies.set(event.turn_id,
-            ((partialReplies.get(event.turn_id) || '') + event.text).slice(0, 32000));
+            ((partialReplies.get(event.turn_id) || '') + event.text).slice(0, 128000));
         }
         eventCursor = event.id;
         changed = true;

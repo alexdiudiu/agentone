@@ -231,8 +231,9 @@ class ContainerRuntime:
                         operator="Exists", effect="NoSchedule"),
                 ],
                 active_deadline_seconds=(
-                    (config.BROWSER_TOOL_TIMEOUT_SECONDS + 60
-                     if is_browser_tool else config.CODE_TOOL_TIMEOUT_SECONDS + 60)
+                    (int(spec.get("tool_timeout_seconds") or
+                         (config.BROWSER_TOOL_TIMEOUT_SECONDS if is_browser_tool
+                          else config.CODE_TOOL_TIMEOUT_SECONDS)) + 60)
                     if is_sandbox_tool
                     else int(spec.get("max_seconds") or config.TASK_TIMEOUT_SECONDS) + 60),
                 volumes=volumes,

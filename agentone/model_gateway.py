@@ -451,7 +451,7 @@ def resolve(ledger, owner, connection_id):
     return connection if connection and connection["model_kind"] == "chat" else None
 
 
-def embed(connection, texts):
+def embed(connection, texts, timeout=None):
     ollama = connection["provider"] == "ollama"
     uri = "/api/embed" if ollama else "/v1/embeddings"
     payload = {"model": connection["model"], "input": list(texts)}
@@ -460,7 +460,7 @@ def embed(connection, texts):
         headers["Authorization"] = "Bearer " + connection["api_key"]
     request = urllib.request.Request(connection["base_url"] + uri,
         data=json.dumps(payload).encode(), headers=headers)
-    timeout = config.MODEL_EMBED_TIMEOUT_SECONDS
+    timeout = int(timeout or config.MODEL_EMBED_TIMEOUT_SECONDS)
     try:
         with model._opener(registered=True).open(
             request, timeout=timeout

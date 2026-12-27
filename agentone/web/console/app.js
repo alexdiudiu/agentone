@@ -3500,12 +3500,16 @@ function usageKindLabel(kind) {
     session: '新建会话', file: '文件操作', workspace_bytes: 'Workspace 存储'
   }[kind] || kind);
 }
+function limitRowsHtml(items, field, editable, showPlatform) {
+  if (!items || !items.length) return empty('暂无限制项。');
+  return `<table class="table"><thead><tr><th>分组</th><th>限制项</th><th>当前上限</th>${showPlatform ? '<th>平台默认</th>' : ''}<th>范围</th>${editable ? '<th>设置</th>' : ''}</tr></thead><tbody>${items.map(i => `<tr><td><span class="tag">${esc(i.group || '其他')}</span></td><td><b>${esc(i.label || i.key)}</b><div class="tiny muted mono">${esc(i.key)}</div><div class="tiny muted">${esc(i.description || '')}</div></td><td>${esc(String(i.limit))}${i.unit ? ` <span class="small muted">${esc(i.unit)}</span>` : ''}${i.override ? ' <span class="tag">自定义</span>' : ''}</td>${showPlatform ? `<td>${esc(String(i.platform_limit ?? i.default))}</td>` : ''}<td class="small muted">${i.default} · ${i.min}-${i.max}</td>${editable ? `<td><input class="input" type="number" min="${i.min}" max="${i.max}" value="${i.limit}" data-${field}="${esc(i.key)}" style="max-width:130px"></td>` : ''}</tr>`).join('')}</tbody></table>`;
+}
 async function renderUsage() {
   setCrumb('用量与审计');
-  const [u, modelUsage, quotas, notes, ops, serviceUsage] = await Promise.all([
+  const [u, modelUsage, quotas, notes, ops, serviceUsage, limitView] = await Promise.all([
     get('/api/usage'), get('/api/usage/models'), get('/api/quotas'),
     get('/api/notifications'), get('/api/ops/overview'),
-    get('/api/usage/services'),
+    get('/api/usage/services'), get('/api/limits').catch(() => ({items: []})),
   ]);
   const totals = u.totals || {};
   const serviceRows = serviceUsage.items || [];
@@ -3538,6 +3542,7 @@ async function renderUsage() {
        <div class="card"><h2>运行观测</h2><dl class="kv"><dt>活动轮次</dt><dd>${ops.active_turns ?? 0}</dd><dt>队列</dt><dd class="mono">${esc(Object.entries(jobs).map(([k,v])=>`${k}:${v}`).join(' · ') || '-')}</dd><dt>释放待处理</dt><dd>${ops.release_pending ?? 0}</dd><dt>运行实例条目</dt><dd>${ops.runtime_entries ?? 0}</dd><dt>容器池</dt><dd class="mono">${esc(pool)}</dd>${(ops.pool_by_profile || []).length ? `<dt>池按 profile</dt><dd class="mono">${esc(ops.pool_by_profile.map(x => `${x.profile.slice(0,8)}:${x.state}=${x.count}`).join(' · '))}</dd>` : ''}${poolTargetRows ? `<dt>池目标(队列驱动·公平)</dt>` + '' : ''}${poolTargetRows}</dl>
          <h2 style="margin-top:18px">最近失败任务</h2>${failed.length ? `<table class="table"><thead><tr><th>类型</th><th>尝试</th><th>错误</th><th>时间</th></tr></thead><tbody>${failed.map(j => `<tr><td>${esc(j.kind)}<div class="tiny muted mono">${esc(String(j.id).slice(0,8))}</div></td><td>${j.attempts}</td><td class="small muted">${esc((j.error||'').slice(0,80))}</td><td>${new Date(j.updated_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : '<div class="small muted">无失败任务。</div>'}</div>
      </div>
+     <div class="card"><h2>当前生效限制 <span class="small muted">只读；租户管理员可在「租户与成员」修改</span></h2>${limitRowsHtml(limitView.items, 'limit', false, false)}</div>
      <div class="card"><h2>通知</h2><div class="formgrid">
         <div class="field"><label>Webhook URL</label><input class="input" id="note-url" placeholder="https://example.com/hooks/agentone"></div>
         <div class="field"><label>事件</label><div class="row"><label class="chip"><input type="checkbox" class="note-event" value="approval" checked> 审批</label><label class="chip"><input type="checkbox" class="note-event" value="turn_failed"> 轮次失败</label></div></div>
@@ -3590,11 +3595,12 @@ async function renderTenant(param) {
     selected = (allTenants.find(t => t.id === me.tenant_id) || allTenants[0] || {}).id
       || me.tenant_id;
   }
-  let members = {items: []}, quota = {};
+  let members = {items: []}, quota = {}, tenantLimits = {items: [], error: null};
   if (selected) {
-    [members, quota] = await Promise.all([
+    [members, quota, tenantLimits] = await Promise.all([
       get('/api/tenants/' + selected + '/members').catch(e => ({error: e.message})),
-      get('/api/tenants/' + selected + '/quota').catch(e => ({error: e.message}))
+      get('/api/tenants/' + selected + '/quota').catch(e => ({error: e.message})),
+      get('/api/tenants/' + selected + '/limits').catch(e => ({items: [], error: e.message}))
     ]);
   }
   const t = allTenants.find(x => x.id === selected)
@@ -3621,8 +3627,13 @@ async function renderTenant(param) {
         ${members.error ? `<div class="notice warn">${esc(members.error)}</div>` : rows.length ? `<table class="table"><thead><tr><th>用户</th><th>角色</th><th>加入时间</th><th>操作</th></tr></thead><tbody>${rows.map(m => `<tr><td><b>${esc(m.username)}</b>${m.user_id === me.id ? ' <span class="tag">我</span>' : ''}<div class="tiny muted mono">${esc(String(m.user_id).slice(0, 8))}</div></td><td>${roleLabel(m.role || 'user')}</td><td>${new Date(m.created_at).toLocaleString()}</td><td><div class="actions">${m.role === 'admin' ? `<button class="btn small" data-member-role="${esc(m.user_id)}" data-role="user">设为成员</button>` : `<button class="btn small" data-member-role="${esc(m.user_id)}" data-role="admin">设为管理员</button>`}<button class="btn small" data-member-password="${esc(m.user_id)}" data-username="${esc(m.username)}">重置密码</button><button class="btn small danger" data-member-remove="${esc(m.user_id)}" data-username="${esc(m.username)}">移除</button></div></td></tr>`).join('')}</tbody></table>` : empty('暂无成员。点击“新建用户”创建租户账号。')}
       </div>
       <div class="card"><h2>资源配额</h2><div class="small muted" style="margin-bottom:10px">控制该租户可创建的版本数、活动会话数与累计用量上限；留空表示不设该项上限。</div>
-        ${quota.error ? `<div class="notice warn">${esc(quota.error)}</div>` : `<table class="table no-tools"><thead><tr><th>配额项</th><th>上限</th></tr></thead><tbody>${[['version_limit','版本上限'],['session_limit','活动会话上限'],['usage_limit','累计用量上限']].map(([k,label]) => `<tr><td>${label}</td><td><input class="input" type="number" min="0" style="max-width:150px" data-tenant-quota="${k}" value="${quota[k] == null ? '' : quota[k]}" placeholder="不限制"></td></tr>`).join('')}</tbody></table><div class="form-actions"><button class="btn primary" id="tenant-quota-save">保存配额</button><span class="small muted">保存后新请求立即按新上限校验。</span></div>`}
+        ${quota.error ? `<div class="notice warn">${esc(quota.error)}</div>` : `<table class="table no-tools"><thead><tr><th>配额项</th><th>上限</th></tr></thead><tbody>${[['version_limit','版本上限'],['session_limit','活动会话上限'],['usage_limit','累计用量上限'],['inflight_limit','在途并发上限']].map(([k,label]) => `<tr><td>${label}</td><td><input class="input" type="number" min="0" style="max-width:150px" data-tenant-quota="${k}" value="${quota[k] == null ? '' : quota[k]}" placeholder="不限制"></td></tr>`).join('')}</tbody></table><div class="form-actions"><button class="btn primary" id="tenant-quota-save">保存配额</button><span class="small muted">保存后新请求立即按新上限校验。</span></div>`}
       </div>
+    </div>
+    <div class="card" style="margin-top:16px"><h2>运行限制 <span class="small muted">租户覆盖平台默认值；留空恢复平台值</span></h2>
+      <div class="small muted" style="margin-bottom:10px">这些限制控制输入/模型、文件/工具、知识库、Memory、MCP、技能与策略规模；保存后新请求立即生效。</div>
+      ${tenantLimits.error ? `<div class="notice warn">${esc(tenantLimits.error)}</div>` : limitRowsHtml(tenantLimits.items, 'tenant-limit', true, true)}
+      ${tenantLimits.error ? '' : `<div class="row" style="margin-top:10px"><button class="btn primary" id="tenant-limits-save">保存运行限制</button><span class="small muted">输入平台值表示清除租户覆盖。</span></div>`}
     </div>`;
   if ($('#tenant-create')) $('#tenant-create').onclick = () => {
     modal('创建租户', `<p class="form-intro">创建独立的租户空间，并为其生成第一名租户管理员账号；该管理员可直接使用用户名和密码登录控制台。</p>
@@ -3725,6 +3736,12 @@ async function renderTenant(param) {
       body[input.dataset.tenantQuota] = input.value === '' ? null : Number(input.value);
     });
     try { await post(`/api/tenants/${selected}/quota`, body); toast('租户配额已保存'); nav('tenant', selected); }
+    catch (e) { toast(e.message); }
+  };
+  if ($('#tenant-limits-save')) $('#tenant-limits-save').onclick = async () => {
+    const updates = {};
+    $$('[data-tenant-limit]').forEach(input => { updates[input.dataset.tenantLimit] = input.value === '' ? null : Number(input.value); });
+    try { await post(`/api/tenants/${selected}/limits`, {updates}); toast('租户运行限制已保存'); nav('tenant', selected); }
     catch (e) { toast(e.message); }
   };
 }
@@ -4484,13 +4501,15 @@ async function renderAdmin() {
       '<div class="notice warn">当前账号不是平台管理员。租户成员与配额请使用「租户与成员」。</div>';
     return;
   }
-  const [users, audit, originsResp] = await Promise.all([
+  const [users, audit, originsResp, platformLimits] = await Promise.all([
     get('/api/admin/users'), get('/api/admin/audit'),
     get('/api/admin/model-origins').catch(() => ({items: []})),
+    get('/api/admin/limits').catch(() => ({items: []})),
   ]);
   const userRows = users.items || [];
   const auditRows = audit.items || [];
   const originRows = originsResp.items || [];
+  const platformLimitRows = platformLimits.items || [];
   view.innerHTML = pageHead('平台管理', '管理平台管理员账号、模型来源与平台级审计；租户、成员与配额在「租户与成员」中维护。',
     '<button class="btn primary" id="new-user">新建平台管理员</button>') +
     `<div class="card"><div class="row between"><h2>平台账号</h2><span class="badge gray">${userRows.length} 个账号</span></div>
@@ -4499,6 +4518,11 @@ async function renderAdmin() {
      <div class="card" style="margin-top:16px"><div class="row between"><h2>模型来源</h2><div class="actions"><span class="badge gray">${originRows.length} 个来源</span><button class="btn primary small" id="new-origin">新增模型来源</button></div></div>
        <div class="small muted" style="margin-bottom:10px">平台统一批准模型连接的 Base URL 来源；租户在「模型网关」只能从已批准来源中选择，无需修改部署环境变量。内置来源不可停用或删除。</div>
        ${originRows.length ? `<table class="table"><thead><tr><th>来源名称</th><th>Origin</th><th>状态</th><th>使用方</th><th>操作</th></tr></thead><tbody>${originRows.map(o => `<tr><td><b>${esc(o.name)}</b>${o.builtin ? ' <span class="badge gray">内置</span>' : ''}</td><td class="mono small">${esc(o.origin)}</td><td>${statusBadge(o.state)}</td><td>${o.connections ? `${o.connections} 个模型连接` : '<span class="small muted">未被引用</span>'}</td><td>${o.builtin ? '<span class="small muted">内置受保护</span>' : `<div class="actions">${o.state === 'ACTIVE' ? `<button class="btn small" data-origin-state="${esc(o.id)}" data-target="DISABLED" ${o.connections ? 'disabled title="仍被模型连接引用，需先删除连接"' : ''}>停用</button>` : `<button class="btn small" data-origin-state="${esc(o.id)}" data-target="ACTIVE">启用</button>`}<button class="btn small danger" data-origin-delete="${esc(o.id)}" ${o.connections ? 'disabled title="仍被模型连接引用，需先删除连接"' : ''}>删除</button></div>`}</td></tr>`).join('')}</tbody></table>` : empty('暂无模型来源。')}</div>
+     <div class="card" style="margin-top:16px"><h2>平台运行限制默认值</h2>
+       <div class="small muted" style="margin-bottom:10px">设置所有租户继承的平台默认值；保存后立即生效，租户管理员可在「租户与成员」中覆盖。</div>
+       ${limitRowsHtml(platformLimitRows, 'platform-limit', true, false)}
+       ${platformLimitRows.length ? '<div class="row" style="margin-top:10px"><button class="btn primary" id="platform-limits-save">保存平台限制</button></div>' : ''}
+     </div>
      <div class="card" style="margin-top:16px"><div class="row between"><h2>平台审计</h2><span class="badge gray">最近 ${Math.min(auditRows.length, 20)} 条</span></div>
        ${auditRows.length ? `<table class="table"><thead><tr><th>操作</th><th>对象</th><th>时间</th></tr></thead><tbody>${auditRows.slice(0, 20).map(a => `<tr><td>${esc(auditActionLabel(a.action))}</td><td class="mono small">${esc(a.resource || '-')}</td><td>${new Date(a.created_at).toLocaleString()}</td></tr>`).join('')}</tbody></table>` : empty('暂无审计记录。')}</div>`;
   $('#new-user').onclick = () => {
@@ -4555,6 +4579,12 @@ async function renderAdmin() {
       nav('admin');
     } catch (e) { b.disabled = false; toast(e.message); }
   });
+  if ($('#platform-limits-save')) $('#platform-limits-save').onclick = async () => {
+    const updates = {};
+    $$('[data-platform-limit]').forEach(input => { updates[input.dataset.platformLimit] = input.value === '' ? null : Number(input.value); });
+    try { await post('/api/admin/limits', {updates}); toast('平台限制已保存'); nav('admin'); }
+    catch (e) { toast(e.message); }
+  };
   $$('[data-admin-password]').forEach(b => b.onclick = () => {
     modal(`重置密码 · ${b.dataset.username}`, `<p class="form-intro">为平台账号 <b>${esc(b.dataset.username)}</b> 设置新的登录密码；重置后现有登录会话将失效。</p>
       <div class="formgrid"><div class="field"><label for="ap-password">新密码</label><input class="input" id="ap-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></div><div class="field"><label for="ap-password2">确认新密码</label><input class="input" id="ap-password2" type="password" autocomplete="new-password" placeholder="再次输入新密码"></div></div>`,

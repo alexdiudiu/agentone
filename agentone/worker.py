@@ -479,16 +479,21 @@ class Worker:
                 command = self._agent_turn_command()
                 create_spec["command"] = command
             if payload.get("kind") == "browser_tool":
+                from . import limits
+                lv = limits.resolve(self.ledger, keys=[
+                    'browser_tool_timeout_seconds', 'browser_max_download_bytes',
+                    'browser_max_text_bytes'])
+                create_spec["tool_timeout_seconds"] = lv['browser_tool_timeout_seconds']
                 create_spec["browser_env"] = {
                     "BROWSER_URL": str(payload.get("url") or ""),
                     "BROWSER_ACTION": str(payload.get("action") or "inspect"),
                     "BROWSER_ALLOW": ",".join(config.BROWSER_ALLOW),
                     "BROWSER_NO_PROXY": ",".join(config.BROWSER_NO_PROXY),
                     "BROWSER_PROXY": config.EGRESS_PROXY,
-                    "BROWSER_TIMEOUT": str(config.BROWSER_TOOL_TIMEOUT_SECONDS),
+                    "BROWSER_TIMEOUT": str(lv['browser_tool_timeout_seconds']),
                     "BROWSER_DOWNLOAD_DIR": "/tmp/downloads",
-                    "BROWSER_MAX_DOWNLOAD_BYTES": str(config.BROWSER_MAX_DOWNLOAD_BYTES),
-                    "BROWSER_MAX_TEXT_BYTES": str(config.BROWSER_MAX_TEXT_BYTES),
+                    "BROWSER_MAX_DOWNLOAD_BYTES": str(lv['browser_max_download_bytes']),
+                    "BROWSER_MAX_TEXT_BYTES": str(lv['browser_max_text_bytes']),
                     "BROWSER_VIEWPORT": config.BROWSER_VIEWPORT,
                     "HOME": "/tmp",
                     "XDG_CONFIG_HOME": "/tmp",
@@ -496,6 +501,11 @@ class Worker:
                 }
                 create_spec["command"] = (
                     "python3 -I -B /opt/browser/browser_runner.py")
+            if payload.get("tool_kind") == "code":
+                from . import limits
+                create_spec["tool_timeout_seconds"] = limits.resolve(
+                    self.ledger, keys=['code_tool_timeout_seconds']
+                )['code_tool_timeout_seconds']
             if kind == "vm" and create_spec.get("vpc_id"):
                 create_spec.update(self._vm_vpc_identity(
                     job["tenant"], create_spec["vpc_id"],
@@ -566,9 +576,12 @@ class Worker:
                             return
 
                 threading.Thread(target=contextvars.copy_context().run, args=(watch_cancel,), daemon=True).start()
-            timeout = (config.BROWSER_TOOL_TIMEOUT_SECONDS
+            from . import limits
+            tool_limits = limits.resolve(self.ledger, keys=[
+                'browser_tool_timeout_seconds', 'code_tool_timeout_seconds'])
+            timeout = (tool_limits['browser_tool_timeout_seconds']
                        if payload.get("tool_kind") == "browser"
-                       else config.CODE_TOOL_TIMEOUT_SECONDS
+                       else tool_limits['code_tool_timeout_seconds']
                        if payload.get("tool_kind") == "code"
                        else config.TASK_TIMEOUT_SECONDS)
             try:
