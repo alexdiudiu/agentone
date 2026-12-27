@@ -63,24 +63,122 @@ def _opener(registered=False):
     return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), *handlers)
 
 
+def _coerce_tool_arguments(value):
+    if isinstance(value, dict):
+        return value
+    # Some OpenAI-compatible models serialize no-argument tools as null/[].
+    if value is None or value == []:
+        return {}
+    if isinstance(value, str):
+        nested = value.strip()
+        if nested.startswith(("{", "[")):
+            try:
+                decoded = json.loads(nested)
+            except ValueError:
+                return None
+            if isinstance(decoded, dict):
+                return decoded
+            if decoded is None or decoded == []:
+                return {}
+    return None
+
+
+def _strip_trailing_commas(text):
+    """Remove commas directly before closing containers, outside strings."""
+    out = []
+    quoted = escaped = False
+    for index, char in enumerate(text):
+        if quoted:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char == ",":
+            nxt = index + 1
+            while nxt < len(text) and text[nxt] in " \t\r\n":
+                nxt += 1
+            if nxt < len(text) and text[nxt] in "}]":
+                continue
+        out.append(char)
+    return "".join(out)
+
+
+def _close_tool_arguments(text):
+    """Close containers missing at the end of a truncated argument object.
+
+    Deliberately refuses to close an unterminated string: inventing the tail
+    would execute a tool with fabricated or partial arguments.
+    """
+    stack = []
+    quoted = escaped = False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if not stack or stack.pop() != char:
+                return None
+    if quoted or not stack:
+        return None
+    body = text.rstrip()
+    while body.endswith(","):
+        body = body[:-1].rstrip()
+    if body.endswith(":"):
+        return None
+    return body + "".join(reversed(stack))
+
+
 def _parse_tool_arguments(raw):
-    """Parse streamed JSON arguments; local models can truncate the tail."""
+    """Parse streamed JSON arguments, repairing common model truncation quirks."""
+    if isinstance(raw, dict):
+        return raw
     text = str(raw or "").strip()
+    if not text:
+        return {}
     if text.startswith("```"):
         text = text.strip("`")
         if text.lower().startswith("json"):
             text = text[4:]
         text = text.strip()
-    candidates = [text]
-    for count in (1, 2, 3):
-        candidates.append(text + "}" * count)
-    for candidate in candidates:
+    variants = [text]
+    embedded = text.find("{")
+    if embedded > 0:
+        variants.append(text[embedded:])
+    for candidate in variants:
+        cleaned = _strip_trailing_commas(candidate)
+        repaired = _close_tool_arguments(cleaned)
+        for item in (candidate, cleaned, repaired):
+            if not item:
+                continue
+            try:
+                value = json.loads(item)
+            except ValueError:
+                continue
+            coerced = _coerce_tool_arguments(value)
+            if coerced is not None:
+                return coerced
         try:
-            value = json.loads(candidate)
+            value, _ = json.JSONDecoder().raw_decode(candidate)
         except ValueError:
             continue
-        if isinstance(value, dict):
-            return value
+        coerced = _coerce_tool_arguments(value)
+        if coerced is not None:
+            return coerced
     raise ModelError('model tool arguments invalid')
 
 
@@ -125,13 +223,22 @@ def _parse_openai(data, name):
     text = message.get('content')
     if isinstance(text, str) and text:
         blocks.append({'type': 'text', 'text': text[:32000]})
-    for call in message.get('tool_calls') or []:
-        function = (call or {}).get('function') or {}
-        arguments = _parse_tool_arguments(
-            function.get('arguments') or '{}')
-        blocks.append({'type': 'tool_use', 'id': str(call.get('id') or ''),
-                       'name': str(function.get('name') or ''),
-                       'input': arguments})
+    for raw_call in message.get('tool_calls') or []:
+        call = raw_call if isinstance(raw_call, dict) else {}
+        function = call.get('function') or {}
+        if not isinstance(function, dict):
+            function = {}
+        block = {'type': 'tool_use', 'id': str(call.get('id') or ''),
+                 'name': str(function.get('name') or '')}
+        try:
+            block['input'] = _parse_tool_arguments(
+                function.get('arguments') or '{}')
+        except ModelError:
+            # Let the runtime return a recoverable tool error instead of
+            # aborting the whole turn on one malformed model call.
+            block['input'] = {}
+            block['invalid_arguments'] = True
+        blocks.append(block)
     if not blocks:
         blocks.append({'type': 'text', 'text': ''})
     usage = data.get('usage') or {}

@@ -678,6 +678,15 @@ def standard_loop(context):
                 invocation.update({'subagent': target['name'], 'task': index,
                                    'child_step': child_step,
                                    'child_ordinal': ordinal})
+                if use.get('invalid_arguments'):
+                    failures.append({'tool': use.get('name'),
+                                     'error': 'model tool arguments invalid'})
+                    results.append({'type': 'tool_result',
+                                    'tool_use_id': use.get('id'),
+                                    'content': 'model tool arguments invalid; '
+                                               'retry with a complete JSON object',
+                                    'is_error': True})
+                    continue
                 try:
                     value = execute_tool(use.get('name'),
                                          use.get('input') or {},
@@ -703,7 +712,9 @@ def standard_loop(context):
 
     def tool_event(name, value, status, duration_ms=None):
         event = {'name': name, 'status': status}
-        if name == 'delegate' and isinstance(value, dict):
+        if isinstance(value, dict) and isinstance(value.get('error'), str):
+            event['error'] = value['error'][:200]
+        if name == 'delegate' and isinstance(value, dict) and not value.get('error'):
             items = value.get('results')
             if not isinstance(items, list):
                 items = [{'result': value.get('result'),
@@ -802,6 +813,9 @@ def standard_loop(context):
 
                 def invoke(use, ordinal):
                     started = time.monotonic()
+                    if use.get('invalid_arguments'):
+                        return (use, {'error': 'model tool arguments invalid'},
+                                True, 'FAILED', 0)
                     try:
                         value = execute_tool(use.get('name'), use.get('input') or {},
                                              {'step': round_number, 'ordinal': ordinal},
@@ -820,8 +834,11 @@ def standard_loop(context):
                         lambda pair: invoke(pair[1], pair[0]),
                         enumerate(uses, start=1)))
                 for use, value, failed, status, duration in outputs:
+                    content = ('model tool arguments invalid; retry with a complete JSON object'
+                               if use.get('invalid_arguments')
+                               else json.dumps(value, ensure_ascii=False))
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': json.dumps(value, ensure_ascii=False),
+                                    'content': content,
                                     'is_error': failed})
                     event = tool_event(use.get('name'), value, status)
                     events.append(event)
@@ -835,19 +852,27 @@ def standard_loop(context):
                 name = use.get('name')
                 started = time.monotonic()
                 value = None
-                try:
-                    value = execute_tool(name, use.get('input') or {}, invocation,
-                                         allowed=active_tool_names)
-                    failed = name in ('code_run', 'browser_open') and \
-                        value.get('state') != 'SUCCEEDED'
-                    status = 'FAILED' if failed else 'OK'
-                    results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': json.dumps(value, ensure_ascii=False),
-                                    'is_error': failed})
-                except Exception:
+                if use.get('invalid_arguments'):
+                    value = {'error': 'model tool arguments invalid'}
                     status = 'FAILED'
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': 'tool failed', 'is_error': True})
+                                    'content': 'model tool arguments invalid; '
+                                               'retry with a complete JSON object',
+                                    'is_error': True})
+                else:
+                    try:
+                        value = execute_tool(name, use.get('input') or {}, invocation,
+                                             allowed=active_tool_names)
+                        failed = name in ('code_run', 'browser_open') and \
+                            value.get('state') != 'SUCCEEDED'
+                        status = 'FAILED' if failed else 'OK'
+                        results.append({'type': 'tool_result', 'tool_use_id': use['id'],
+                                        'content': json.dumps(value, ensure_ascii=False),
+                                        'is_error': failed})
+                    except Exception:
+                        status = 'FAILED'
+                        results.append({'type': 'tool_result', 'tool_use_id': use['id'],
+                                        'content': 'tool failed', 'is_error': True})
                 event = tool_event(name, value, status)
                 events.append(event)
                 step_events.append({**event, 'duration_ms': int((time.monotonic() - started) * 1000)})

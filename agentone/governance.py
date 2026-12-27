@@ -18,7 +18,7 @@ def failure_explanation(state, error='', tools=None):
     categories = [
         ('POLICY', ('forbidden', 'unauthorized', 'not authorized', 'denied', 'quota', 'revoked', 'allowlist', 'budget', 'permission', 'loop approval', 'tool approval', '审批', '授权')),
         ('INPUT', ('invalid input', 'invalid json', 'input required', 'invalid request', '输入')),
-        ('MODEL', ('model connection', 'model provider', 'model call', 'anthropic', 'openai', '模型')),
+        ('MODEL', ('model ', 'anthropic', 'openai', '模型')),
         ('TOOL', ('tool runtime', 'mcp', 'tool invocation', 'browser', '工具')),
         ('SUPPLY', ('imagepull', 'unschedulable', 'pod readiness', 'capacity', 'runtime start', 'provision', '供给')),
         ('AGENT', ('traceback', 'syntaxerror', 'agent error', 'agent failed', 'exit code', 'agent turn failed')),

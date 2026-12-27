@@ -29,6 +29,38 @@ def load_bootstrap(monkeypatch, tmp_path):
     return module
 
 
+def test_invalid_tool_arguments_are_returned_for_model_retry(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    executed = []
+    calls = []
+
+    def fake_model(messages, tools, system):
+        calls.append(messages)
+        if len(calls) == 1:
+            return {"content": [{
+                "type": "tool_use", "id": "u-1", "name": "knowledge_search",
+                "input": {}, "invalid_arguments": True}]}
+        result = messages[-1]["content"][0]
+        assert result["tool_use_id"] == "u-1"
+        assert result["is_error"] is True
+        assert "model tool arguments invalid" in result["content"]
+        return {"content": [{"type": "text", "text": "recovered"}]}
+
+    monkeypatch.setattr(module, "api",
+                        lambda *args, **kwargs: executed.append(args) or {})
+    monkeypatch.setattr(module, "model_call", fake_model)
+    output = module.standard_loop({
+        "input": "recover from malformed arguments",
+        "capabilities": {"knowledge_version_ids": ["v1"],
+                         "loop": {"mode": "standard"}}})
+    assert output["assistant_message"] == "recovered"
+    assert executed == []
+    event = output["result"]["tool_events"][0]
+    assert event["name"] == "knowledge_search"
+    assert event["status"] == "FAILED"
+    assert event["error"] == "model tool arguments invalid"
+
+
 def test_completion_waits_past_an_intermediate_recovery_credential(monkeypatch, tmp_path):
     module = load_bootstrap(monkeypatch, tmp_path)
     token_file = tmp_path / "recovery-token"

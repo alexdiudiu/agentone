@@ -307,3 +307,16 @@ class ProviderStreamingTests(unittest.TestCase):
         for events in ([], [{"error": {"message": "private provider details"}}]):
             with self.subTest(events=events), self.assertRaises(model.ModelError):
                 self._invoke("openai", events)
+
+    def test_openai_truncated_tool_arguments_are_marked_recoverable(self):
+        result, chunks = self._invoke("openai", [
+            {"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "id": "call-1", "function": {
+                    "name": "knowledge_search", "arguments": '{"query": "cut'}}]}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
+            "[DONE]",
+        ])
+        self.assertEqual(chunks, [])
+        self.assertEqual(result["content"], [{
+            "type": "tool_use", "id": "call-1", "name": "knowledge_search",
+            "input": {}, "invalid_arguments": True}])
