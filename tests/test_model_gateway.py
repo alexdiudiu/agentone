@@ -319,4 +319,4 @@ class ProviderStreamingTests(unittest.TestCase):
         self.assertEqual(chunks, [])
         self.assertEqual(result["content"], [{
             "type": "tool_use", "id": "call-1", "name": "knowledge_search",
-            "input": {}, "invalid_arguments": True}])
+            "input": {}, "invalid_arguments": True, "truncated": True}])

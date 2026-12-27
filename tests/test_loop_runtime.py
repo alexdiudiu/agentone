@@ -29,7 +29,12 @@ def load_bootstrap(monkeypatch, tmp_path):
     return module
 
 
-def test_invalid_tool_arguments_are_returned_for_model_retry(monkeypatch, tmp_path):
+@pytest.mark.parametrize("truncated, expected", [
+    (False, "complete JSON object"),
+    (True, "truncated while writing tool arguments"),
+])
+def test_invalid_tool_arguments_are_returned_for_model_retry(
+        monkeypatch, tmp_path, truncated, expected):
     module = load_bootstrap(monkeypatch, tmp_path)
     executed = []
     calls = []
@@ -37,13 +42,16 @@ def test_invalid_tool_arguments_are_returned_for_model_retry(monkeypatch, tmp_pa
     def fake_model(messages, tools, system):
         calls.append(messages)
         if len(calls) == 1:
-            return {"content": [{
+            block = {
                 "type": "tool_use", "id": "u-1", "name": "knowledge_search",
-                "input": {}, "invalid_arguments": True}]}
+                "input": {}, "invalid_arguments": True}
+            if truncated:
+                block["truncated"] = True
+            return {"content": [block]}
         result = messages[-1]["content"][0]
         assert result["tool_use_id"] == "u-1"
         assert result["is_error"] is True
-        assert "model tool arguments invalid" in result["content"]
+        assert expected in result["content"]
         return {"content": [{"type": "text", "text": "recovered"}]}
 
     monkeypatch.setattr(module, "api",

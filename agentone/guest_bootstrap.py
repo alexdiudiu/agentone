@@ -563,6 +563,12 @@ def standard_loop(context):
                 shutil.copy2(entry, path / entry.name)
         return path
 
+    def invalid_arguments_content(use):
+        if use.get('truncated'):
+            return ('model output was truncated while writing tool arguments; '
+                    'shorten the content or split it into smaller calls and retry')
+        return 'model tool arguments invalid; retry with a complete JSON object'
+
     def execute_tool(name, arguments, invocation=None, workspace=None,
                      allowed=None):
         nonlocal stats
@@ -683,8 +689,7 @@ def standard_loop(context):
                                      'error': 'model tool arguments invalid'})
                     results.append({'type': 'tool_result',
                                     'tool_use_id': use.get('id'),
-                                    'content': 'model tool arguments invalid; '
-                                               'retry with a complete JSON object',
+                                    'content': invalid_arguments_content(use),
                                     'is_error': True})
                     continue
                 try:
@@ -834,7 +839,7 @@ def standard_loop(context):
                         lambda pair: invoke(pair[1], pair[0]),
                         enumerate(uses, start=1)))
                 for use, value, failed, status, duration in outputs:
-                    content = ('model tool arguments invalid; retry with a complete JSON object'
+                    content = (invalid_arguments_content(use)
                                if use.get('invalid_arguments')
                                else json.dumps(value, ensure_ascii=False))
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
@@ -856,8 +861,7 @@ def standard_loop(context):
                     value = {'error': 'model tool arguments invalid'}
                     status = 'FAILED'
                     results.append({'type': 'tool_result', 'tool_use_id': use['id'],
-                                    'content': 'model tool arguments invalid; '
-                                               'retry with a complete JSON object',
+                                    'content': invalid_arguments_content(use),
                                     'is_error': True})
                 else:
                     try:

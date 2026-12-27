@@ -4777,7 +4777,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ModelError("model connection unavailable")
                 return model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
-                    body.get("tools") or [], max_tokens=2048, connection=connection,
+                    body.get("tools") or [], max_tokens=config.MODEL_MAX_TOKENS, connection=connection,
                     stream=streaming,
                     on_text=record_delta if streaming else None)
 

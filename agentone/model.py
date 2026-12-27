@@ -220,6 +220,7 @@ def _parse_openai(data, name):
         raise ModelError('model response invalid')
     message = choices[0].get('message') or {}
     blocks = []
+    finish_reason = choices[0].get('finish_reason') or ''
     text = message.get('content')
     if isinstance(text, str) and text:
         blocks.append({'type': 'text', 'text': text[:32000]})
@@ -238,13 +239,15 @@ def _parse_openai(data, name):
             # aborting the whole turn on one malformed model call.
             block['input'] = {}
             block['invalid_arguments'] = True
+            if finish_reason == 'length':
+                block['truncated'] = True
         blocks.append(block)
     if not blocks:
         blocks.append({'type': 'text', 'text': ''})
     usage = data.get('usage') or {}
     return {
         'content': blocks,
-        'stop_reason': choices[0].get('finish_reason') or '',
+        'stop_reason': finish_reason,
         'usage': {'input_tokens': int(usage.get('prompt_tokens') or 0),
                   'output_tokens': int(usage.get('completion_tokens') or 0)},
         'model': name,

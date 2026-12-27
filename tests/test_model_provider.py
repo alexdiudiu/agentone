@@ -67,7 +67,7 @@ def test_malformed_tool_arguments_mark_the_call_for_runtime_recovery():
     self = result["content"][0]
     assert self == {"type": "tool_use", "id": "call-1",
                     "name": "knowledge_search", "input": {},
-                    "invalid_arguments": True}
+                    "invalid_arguments": True, "truncated": True}
 
 
 def test_empty_object_tool_arguments_remain_normal_calls():
@@ -80,3 +80,8 @@ def test_empty_object_tool_arguments_remain_normal_calls():
     assert result["content"][0] == {
         "type": "tool_use", "id": "call-1",
         "name": "get_cluster_summary", "input": {}}
+
+
+def test_runtime_model_output_cap_is_raised_above_legacy_2048():
+    from agentone import config
+    assert config.MODEL_MAX_TOKENS >= 8192
