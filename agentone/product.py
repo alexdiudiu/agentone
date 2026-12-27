@@ -510,6 +510,8 @@ ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS embedding_dimensions INTE
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS last_tested_at TIMESTAMPTZ;
 ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS last_test_error TEXT;
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS context_window INTEGER;
+ALTER TABLE model_connections ADD COLUMN IF NOT EXISTS max_output_tokens INTEGER;
 CREATE TABLE IF NOT EXISTS memory_instances (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES platform_users(id),
@@ -725,6 +727,16 @@ class ProductStore:
             con.run("""CREATE UNIQUE INDEX IF NOT EXISTS usage_events_tenant_event_key
                            ON usage_events(tenant_id,event_key)
                          WHERE event_key IS NOT NULL""")
+            # Local vLLM qwen2.5-7b has an 8192-token context window. Seed the
+            # connection metadata once when it is still missing so generic
+            # context budgeting does not need provider-specific guesses.
+            con.run("""UPDATE model_connections
+                          SET context_window=COALESCE(context_window,8192),
+                              max_output_tokens=COALESCE(max_output_tokens,2048)
+                        WHERE model_kind='chat'
+                          AND lower(base_url)=lower(:u)
+                          AND (context_window IS NULL OR max_output_tokens IS NULL)""",
+                    u=config.MODEL_LOCAL_ORIGIN)
             tenancy.enable_rls(con)
             tenancy.ensure_app_role(con)
             tenancy.bootstrap_tenant(con)

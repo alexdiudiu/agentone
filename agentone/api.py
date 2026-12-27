@@ -2847,14 +2847,47 @@ class Handler(BaseHTTPRequestHandler):
             except ProductError as exc:
                 return self._send(409, {"error": str(exc)})
             self.product.record_execution_event(job, "guest_first_contact")
-            history = []
+            tenant_id = principal.get("tenant_id") or config.TENANT_ID
+            context_limits = self._limit_values(tenant_id, keys=[
+                "guest_write_file_max_bytes", "guest_read_file_max_chars",
+                "code_output_max_bytes", "code_tool_max_bytes",
+                "code_tool_max_files", "code_tool_max_file_bytes",
+                "code_tool_timeout_seconds", "browser_max_text_bytes",
+                "browser_max_download_bytes", "browser_tool_timeout_seconds",
+                "delegate_tasks_per_call_max", "model_max_tokens",
+                "context_compaction_percent", "context_tool_result_max_bytes",
+                "context_history_max_turns", "context_history_max_bytes"])
+            successful = [h for h in self.product.list_turns(
+                turn["owner_id"], session["id"])
+                if h["state"] == "SUCCEEDED" and h["seq"] < turn["seq"]]
             checkpoint = None
-            for h in self.product.list_turns(turn["owner_id"], session["id"]):
-                if h["state"] == "SUCCEEDED" and h["seq"] < turn["seq"]:
-                    history.append({"role": "user", "content": {"text": h["input"]}})
-                    history.append({"role": "assistant", "content": h["assistant_message"]})
-                    if h.get("checkpoint") is not None:
-                        checkpoint = h["checkpoint"]
+            for h in successful:
+                if h.get("checkpoint") is not None:
+                    checkpoint = h["checkpoint"]
+            max_turns = max(1, int(context_limits.get("context_history_max_turns", 30)))
+            max_bytes = max(1024, int(context_limits.get("context_history_max_bytes", 262144)))
+            pairs = []
+            used = 0
+            for h in reversed(successful[-max_turns:]):
+                pair = [{"role": "user", "content": {"text": h["input"]}},
+                        {"role": "assistant", "content": h["assistant_message"]}]
+                size = len(json.dumps(pair, ensure_ascii=False).encode("utf-8"))
+                if pairs and used + size > max_bytes:
+                    break
+                pairs.append(pair)
+                used += size
+            history = [message for pair in reversed(pairs) for message in pair]
+            model_context = {}
+            connection_id = session.get("model_connection_id")
+            if connection_id:
+                connection = model_gateway.get(
+                    self.ledger, session["owner_id"], connection_id)
+                if connection:
+                    model_context = {
+                        "id": connection.get("id"), "name": connection.get("name"),
+                        "model": connection.get("model"),
+                        "context_window": connection.get("context_window"),
+                        "max_output_tokens": connection.get("max_output_tokens")}
             files = []
             file_bytes = 0
             context_limit = self._limit("workspace_context_max_bytes",
@@ -2910,19 +2943,9 @@ class Handler(BaseHTTPRequestHandler):
                        "files": files,
                        "execution": job, "version_id": version["id"],
                        "capabilities": runtime_capabilities,
-                       "limits": self._limit_values(
-                           principal.get("tenant_id") or config.TENANT_ID,
-                           keys=["guest_write_file_max_bytes",
-                                 "guest_read_file_max_chars",
-                                 "code_output_max_bytes",
-                                 "code_tool_max_bytes",
-                                 "code_tool_max_files",
-                                 "code_tool_max_file_bytes",
-                                 "code_tool_timeout_seconds",
-                                 "browser_max_text_bytes",
-                                 "browser_max_download_bytes",
-                                 "browser_tool_timeout_seconds",
-                                 "delegate_tasks_per_call_max"]),
+                       "limits": context_limits,
+                       "model_context": model_context,
+                       "history_omitted": max(0, len(successful) - len(pairs)),
                        "application_id": session.get("application_id"),
                        "end_user_id": session.get("end_user_id"),
                        "workspace": {"path": "/tmp/agentone-workspace",
@@ -4873,10 +4896,13 @@ class Handler(BaseHTTPRequestHandler):
                         self.ledger, session["owner_id"], connection_id)
                     if connection is None:
                         raise ModelError("model connection unavailable")
+                max_tokens = model_client.token_budget(
+                    body.get("messages") or [], body.get("system") or "",
+                    body.get("tools") or [], connection=connection,
+                    requested=run_limits.get("model_max_tokens", config.MODEL_MAX_TOKENS))
                 return model_client.invoke(
                     body.get("messages") or [], body.get("system") or "",
-                    body.get("tools") or [],
-                    max_tokens=run_limits.get("model_max_tokens", config.MODEL_MAX_TOKENS),
+                    body.get("tools") or [], max_tokens=max_tokens,
                     connection=connection, stream=streaming,
                     on_text=record_delta if streaming else None,
                     limits=run_limits)
@@ -7323,7 +7349,9 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("provider"), body.get("base_url"),
                     body.get("model"), body.get("api_key"),
                     model_kind=body.get("model_kind", "chat"),
-                    embedding_dimensions=body.get("embedding_dimensions"))
+                    embedding_dimensions=body.get("embedding_dimensions"),
+                    context_window=body.get("context_window"),
+                    max_output_tokens=body.get("max_output_tokens"))
                 self.product.audit(user["id"], user["username"],
                                    "model_connection.create",
                                    "model:" + result["id"],

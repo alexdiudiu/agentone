@@ -1,5 +1,6 @@
 """Runtime contract: supervisor fan-out uses isolated workspaces in parallel."""
 
+import copy
 import importlib.util
 import os
 import pathlib
@@ -112,6 +113,123 @@ def test_guest_tool_error_detail_reaches_model_and_respects_limits(monkeypatch, 
     assert event["name"] == "write_file"
     assert event["status"] == "FAILED"
     assert "file too large" in event["error"]
+
+
+def test_generic_standard_loop_does_not_force_report_artifact(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    captured = {}
+
+    def fake_model(messages, tools, system):
+        captured["system"] = system
+        captured["tools"] = [tool["name"] for tool in tools]
+        return {"content": [{"type": "text", "text": "直接回复，不写文件。"}]}
+
+    monkeypatch.setattr(module, "model_call", fake_model)
+    output = module.standard_loop({
+        "input": "只回答一句话即可",
+        "capabilities": {"loop": {"mode": "standard"}}})
+    assert output["assistant_message"] == "直接回复，不写文件。"
+    assert not (tmp_path / "report.md").exists()
+    assert output["workspace_commit"]["files"] == []
+    assert "report.md" not in captured["system"]
+    assert "CSV analysis assistant" not in captured["system"]
+    # CSV input still enables summarize_csv for legacy CSV agents, without forcing report.md.
+    assert captured["tools"] == ["summarize_csv", "read_file", "write_file"]
+
+
+def test_loop_workspace_mode_controls_file_tools_but_not_explicit_chat(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    seen = []
+
+    def fake_model(messages, tools, system):
+        seen.append([tool["name"] for tool in tools])
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    monkeypatch.setattr(module, "model_call", fake_model)
+    module.standard_loop({
+        "input": "hi", "capabilities": {"loop": {"mode": "standard",
+                                                 "workspace_mode": "off"}}})
+    module.standard_loop({
+        "input": "hi", "capabilities": {"loop": {"mode": "standard",
+                                                 "workspace_mode": "read"}}})
+    assert seen == [[], ["summarize_csv", "read_file"]]
+
+
+def test_explicit_write_file_still_creates_artifact(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_model(messages, tools, system):
+        calls.append(messages)
+        if len(calls) == 1:
+            return {"content": [{
+                "type": "tool_use", "id": "w1", "name": "write_file",
+                "input": {"name": "report.md", "content": "# 用户明确要求的报告"}}]}
+        return {"content": [{"type": "text", "text": "报告已写入 report.md"}]}
+
+    monkeypatch.setattr(module, "model_call", fake_model)
+    output = module.standard_loop({
+        "input": "请生成 report.md",
+        "capabilities": {"loop": {"mode": "standard"}}})
+    assert output["assistant_message"] == "报告已写入 report.md"
+    assert (tmp_path / "report.md").read_text(encoding="utf-8") == "# 用户明确要求的报告"
+    assert output["workspace_commit"]["files"] == ["report.md"]
+    step_event = [e for e in output["result"]["tool_events"]
+                  if e["name"] == "write_file"][0]
+    assert step_event["status"] == "OK"
+
+
+def test_context_budget_compacts_history_and_keeps_current_request(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    history = []
+    for i in range(20):
+        history += [
+            {"role": "user", "content": {"text": "history question %d" % i}},
+            {"role": "assistant", "content": "history answer %d " % i + "x" * 500}]
+    captured = []
+
+    def fake_model(messages, tools, system):
+        captured.append((copy.deepcopy(messages), system))
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    monkeypatch.setattr(module, "model_call", fake_model)
+    output = module.standard_loop({
+        "input": "当前请求必须保留",
+        "history": history,
+        "model_context": {"context_window": 4000, "max_output_tokens": 1000},
+        "limits": {"context_compaction_percent": 75},
+        "capabilities": {"loop": {"mode": "standard"}}})
+    assert output["assistant_message"] == "ok"
+    messages, system = captured[0]
+    assert messages[-1] == {"role": "user", "content": "当前请求必须保留"}
+    assert len(messages) <= 3
+    assert "Context compacted" in system
+    assert output["result"]["context_compactions"]
+    assert output["result"]["context_compactions"][0]["before_tokens"] > output["result"]["context_compactions"][0]["after_tokens"]
+
+
+def test_large_tool_result_is_truncated_before_context(monkeypatch, tmp_path):
+    module = load_bootstrap(monkeypatch, tmp_path)
+    (tmp_path / "large.txt").write_text("y" * 50000, encoding="utf-8")
+    captured = []
+
+    def fake_model(messages, tools, system):
+        captured.append(copy.deepcopy(messages))
+        if len(captured) == 1:
+            return {"content": [{"type": "tool_use", "id": "r1", "name": "read_file",
+                                 "input": {"name": "large.txt"}}]}
+        content = messages[-1]["content"][0]["content"]
+        assert "tool result truncated to 2000 bytes" in content
+        assert len(content.encode("utf-8")) < 2300
+        return {"content": [{"type": "text", "text": "done"}]}
+
+    monkeypatch.setattr(module, "model_call", fake_model)
+    output = module.standard_loop({
+        "input": "read large",
+        "limits": {"context_tool_result_max_bytes": 2000},
+        "capabilities": {"loop": {"mode": "standard"}}})
+    assert output["assistant_message"] == "done"
+    assert len(captured) == 2
 
 
 def test_completion_waits_past_an_intermediate_recovery_credential(monkeypatch, tmp_path):

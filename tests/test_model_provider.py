@@ -85,3 +85,78 @@ def test_empty_object_tool_arguments_remain_normal_calls():
 def test_runtime_model_output_cap_is_raised_above_legacy_2048():
     from agentone import config
     assert config.MODEL_MAX_TOKENS >= 8192
+
+
+def test_token_budget_reserves_context_and_output():
+    connection = {"context_window": 8192, "max_output_tokens": 2048}
+    assert model.token_budget(
+        [{"role": "user", "content": "hi"}],
+        connection=connection, requested=8192) == 2048
+    assert model.token_budget(
+        [{"role": "user", "content": "hi"}],
+        connection={"context_window": 8192}, requested=8192) == 2048
+    try:
+        model.token_budget([{"role": "user", "content": "中" * 8100}],
+                           connection=connection, requested=8192)
+    except model.ModelError as exc:
+        assert "context window" in str(exc)
+    else:
+        raise AssertionError("exhausted context window must fail locally")
+    assert model.estimate_tokens("中文") == 2
+    assert model.estimate_tokens("abcd") == 1
+
+
+def test_http_400_context_error_is_detailed_and_retried_with_smaller_completion():
+    import io
+    import json
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout=None):
+            calls.append(json.loads(request.data))
+            if len(calls) == 1:
+                detail = {"error": {"message": (
+                    "This model's maximum context length is 8192 tokens. "
+                    "However, you requested 9663 tokens (1471 in the messages, "
+                    "8192 in the completion). Please reduce the length of the "
+                    "messages or completion.")}}
+                raise model.urllib.error.HTTPError(
+                    request.full_url, 400, "Bad Request", {},
+                    io.BytesIO(json.dumps(detail).encode()))
+            return io.BytesIO(json.dumps({
+                "choices": [{"finish_reason": "stop",
+                             "message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 1471, "completion_tokens": 1}}).encode())
+
+    connection = {"provider": "openai", "base_url": "https://m.example",
+                  "model": "qwen2.5-7b", "api_key": "k"}
+    with mock.patch.object(model, "_opener", return_value=Opener()):
+        result = model.invoke([{"role": "user", "content": "hi"}],
+                              connection=connection, max_tokens=8192)
+    assert result["content"][0]["text"] == "ok"
+    assert calls[0]["max_tokens"] == 8192
+    assert calls[1]["max_tokens"] == 8192 - 1471 - 64
+
+
+def test_non_context_http_400_keeps_provider_error_detail():
+    import io
+    import json
+
+    class Boom:
+        def open(self, request, timeout=None):
+            raise model.urllib.error.HTTPError(
+                request.full_url, 400, "Bad Request", {},
+                io.BytesIO(json.dumps({"error": {
+                    "message": "tool schema is invalid"}}).encode()))
+
+    with mock.patch.object(model, "_opener", return_value=Boom()):
+        try:
+            model.invoke([{"role": "user", "content": "hi"}],
+                         connection={"provider": "openai",
+                                     "base_url": "https://m.example",
+                                     "model": "m", "api_key": "k"})
+        except model.ModelError as exc:
+            assert "model HTTP 400" in str(exc)
+            assert "tool schema is invalid" in str(exc)
+        else:
+            raise AssertionError("HTTP 400 must raise ModelError")

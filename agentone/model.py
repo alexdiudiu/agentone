@@ -9,6 +9,7 @@ Two connection shapes are supported:
 """
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -293,6 +294,87 @@ def _openai_messages(messages, system):
     return result
 
 
+def estimate_tokens(value):
+    """Conservative token estimate used for context budgeting.
+
+    Chinese/CJK characters are roughly one token each; ASCII text is roughly
+    four characters per token.  This intentionally overestimates slightly.
+    """
+    if isinstance(value, str):
+        text = value
+    else:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    non_ascii = sum(1 for char in text if ord(char) > 127)
+    ascii_chars = len(text) - non_ascii
+    return non_ascii + (ascii_chars + 3) // 4
+
+
+def token_budget(messages, system='', tools=None, connection=None, requested=2048):
+    """Return a safe max_tokens value for a connection's context window."""
+    max_tokens = int(requested)
+    if connection:
+        if connection.get("max_output_tokens"):
+            max_tokens = min(max_tokens, int(connection["max_output_tokens"]))
+        context_window = connection.get("context_window")
+        if context_window:
+            prompt_tokens = estimate_tokens({
+                "messages": messages or [],
+                "system": system or "",
+                "tools": tools or []})
+            available = int(context_window) - prompt_tokens - 64
+            if available < 128:
+                raise ModelError(
+                    "model context window exhausted (%d prompt tokens, window %d)"
+                    % (prompt_tokens, int(context_window)))
+            max_tokens = min(max_tokens, available)
+            if not connection.get("max_output_tokens"):
+                max_tokens = min(max_tokens, max(256, int(context_window) // 4))
+    return max_tokens
+
+
+def _http_error_detail(exc):
+    try:
+        raw = exc.read(8192)
+    except Exception:
+        raw = b""
+    if isinstance(raw, (bytes, bytearray)):
+        text = raw.decode("utf-8", "replace")
+    else:
+        text = str(raw or "")
+    try:
+        payload = json.loads(text)
+        if isinstance(payload, dict):
+            error = payload.get("error")
+            if isinstance(error, dict):
+                text = str(error.get("message") or error.get("code") or text)
+            elif isinstance(error, str):
+                text = error
+    except Exception:
+        pass
+    return " ".join(text.split())[:300]
+
+
+def _http_error_message(code, detail):
+    return ("model HTTP %s: %s" % (code, detail)) if detail else ("model HTTP %s" % code)
+
+
+def _context_retry_max_tokens(detail, estimated_prompt, requested):
+    match = re.search(r"maximum context length is\s+(\d+)\s+tokens", detail, re.I)
+    if not match:
+        return None
+    context = int(match.group(1))
+    prompts = [
+        re.search(r"(\d+)\s+in the messages", detail, re.I),
+        re.search(r"messages resulted in\s+(\d+)\s+tokens", detail, re.I),
+        re.search(r"prompt[^0-9]{0,20}(\d+)\s+tokens", detail, re.I),
+    ]
+    prompt_tokens = next((int(m.group(1)) for m in prompts if m), int(estimated_prompt))
+    allowed = context - prompt_tokens - 64
+    if allowed < 128 or allowed >= requested:
+        return None
+    return allowed
+
+
 def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
            connection=None, json_output=False, stream=False, on_text=None,
            limits=None):
@@ -322,12 +404,10 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
         if stream:
             body['stream'] = True
             body['stream_options'] = {'include_usage': True}
-        raw = _bounded(body, request_limit)
+        url = base + '/v1/chat/completions'
         headers = {'Content-Type': 'application/json'}
         if key:
             headers['Authorization'] = 'Bearer ' + key
-        req = urllib.request.Request(base + '/v1/chat/completions',
-                                     data=raw, method='POST', headers=headers)
         parser = lambda data, model_name: _parse_openai(data, model_name, text_limit)
     else:
         body = {'model': name, 'max_tokens': int(max_tokens),
@@ -338,19 +418,42 @@ def invoke(messages, system='', tools=None, max_tokens=2048, timeout=60,
             body['tools'] = tools
         if stream:
             body['stream'] = True
-        raw = _bounded(body, request_limit)
-        req = urllib.request.Request(
-            base + '/v1/messages', data=raw, method='POST',
-            headers={'Content-Type': 'application/json', 'x-api-key': key,
-                     'anthropic-version': '2023-06-01'})
+        url = base + '/v1/messages'
+        headers = {'Content-Type': 'application/json', 'x-api-key': key,
+                   'anthropic-version': '2023-06-01'}
         parser = lambda data, model_name: _parse_anthropic(data, model_name, text_limit)
-    try:
+
+    def send(max_tokens_value):
+        body['max_tokens'] = int(max_tokens_value)
+        raw = _bounded(body, request_limit)
+        req = urllib.request.Request(url, data=raw, method='POST', headers=headers)
         with _opener(registered=connection is not None).open(req, timeout=timeout) as response:
-            data = (_read_stream(response, provider, name, on_text, timeout,
+            return (_read_stream(response, provider, name, on_text, timeout,
                                  max_bytes=max_bytes, max_line=max_line)
                     if stream else json.loads(response.read(response_limit)))
+
+    estimated_prompt = estimate_tokens({'messages': messages, 'system': system,
+                                        'tools': tools or []})
+    try:
+        data = send(max_tokens)
     except urllib.error.HTTPError as exc:
-        raise ModelError('model HTTP %s' % exc.code) from None
+        detail = _http_error_detail(exc)
+        retry_tokens = None
+        if exc.code == 400:
+            retry_tokens = _context_retry_max_tokens(
+                detail, estimated_prompt, int(max_tokens))
+        if retry_tokens:
+            try:
+                data = send(retry_tokens)
+            except urllib.error.HTTPError as retry_exc:
+                raise ModelError(_http_error_message(
+                    retry_exc.code, _http_error_detail(retry_exc))) from None
+            except (urllib.error.URLError, TimeoutError):
+                raise ModelError('model network error') from None
+            except (ValueError, UnicodeError, KeyError, TypeError, AttributeError):
+                raise ModelError('model response invalid') from None
+        else:
+            raise ModelError(_http_error_message(exc.code, detail)) from None
     except (urllib.error.URLError, TimeoutError):
         raise ModelError('model network error') from None
     except (ValueError, UnicodeError, KeyError, TypeError, AttributeError):

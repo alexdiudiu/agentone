@@ -182,6 +182,30 @@ def _clean(value, limit=200):
     return value
 
 
+def _token_setting(value, name, *, minimum, maximum):
+    if value is None or value == "":
+        return None
+    if type(value) is not int and not (isinstance(value, str) and value.strip().isdigit()):
+        raise ModelGatewayError("%s must be an integer" % name)
+    value = int(value)
+    if not minimum <= value <= maximum:
+        raise ModelGatewayError("%s must be %d-%d" % (name, minimum, maximum))
+    return value
+
+
+def _validate_context_fields(kind, context_window, max_output_tokens):
+    if kind != "chat":
+        if context_window is not None or max_output_tokens is not None:
+            raise ModelGatewayError("context_window/max_output_tokens only apply to chat models")
+        return None, None
+    context_window = _token_setting(context_window, "context_window", minimum=512, maximum=10_000_000)
+    max_output_tokens = _token_setting(max_output_tokens, "max_output_tokens", minimum=1, maximum=1_000_000)
+    if context_window is not None and max_output_tokens is not None \
+            and max_output_tokens > context_window:
+        raise ModelGatewayError("max_output_tokens must not exceed context_window")
+    return context_window, max_output_tokens
+
+
 def _origin_row(r):
     return {"id": r[0], "origin": r[1], "name": r[2], "state": r[3],
             "builtin": bool(r[4]), "created_by": r[5], "created_at": r[6],
@@ -283,13 +307,16 @@ def delete_origin(ledger, origin_id):
 
 
 def create(ledger, owner, name, provider, base_url, model, api_key, *,
-           model_kind="chat", embedding_dimensions=None):
+           model_kind="chat", embedding_dimensions=None,
+           context_window=None, max_output_tokens=None):
     provider = str(provider or "anthropic")
     if model_kind == "embedding":
         if type(embedding_dimensions) is not int or not 1 <= embedding_dimensions <= 8192:
             raise ModelGatewayError("embedding_dimensions must be an integer from 1 to 8192")
     elif embedding_dimensions is not None:
         raise ModelGatewayError("embedding_dimensions only applies to embedding models")
+    context_window, max_output_tokens = _validate_context_fields(
+        model_kind, context_window, max_output_tokens)
     name = _clean(name, 120)
     model = _clean(model, 160)
     base_url = _validate_url(_clean(base_url, 500), ledger)
@@ -300,21 +327,25 @@ def create(ledger, owner, name, provider, base_url, model, api_key, *,
         con.run(
             """INSERT INTO model_connections(
                    tenant_id,id,owner_id,name,base_url,model,secret_ref,provider,
-                   secret_ciphertext,state,model_kind,embedding_dimensions)
-               VALUES(current_setting('app.tenant_id'),:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE',:k,:d)""",
+                   secret_ciphertext,state,model_kind,embedding_dimensions,
+                   context_window,max_output_tokens)
+               VALUES(current_setting('app.tenant_id'),:i,:o,:n,:b,:m,:r,:p,:c,'ACTIVE',:k,:d,:cw,:mo)""",
             i=cid, o=owner, n=name, b=base_url, m=model, p=provider,
-            c=ciphertext, r='fernet' if ciphertext else 'none', k=model_kind, d=embedding_dimensions)
+            c=ciphertext, r='fernet' if ciphertext else 'none', k=model_kind,
+            d=embedding_dimensions, cw=context_window, mo=max_output_tokens)
     return {'id': cid, 'name': name, 'provider': provider,
             'base_url': base_url, 'model': model, 'state': 'ACTIVE',
             'has_key': bool(ciphertext), 'model_kind': model_kind,
-            'embedding_dimensions': embedding_dimensions}
+            'embedding_dimensions': embedding_dimensions,
+            'context_window': context_window, 'max_output_tokens': max_output_tokens}
 
 
 def list_connections(ledger, owner):
     with ledger._tx() as con:
         rows = con.run(
             """SELECT id,name,provider,base_url,model,state,created_at,
-                      last_tested_at,last_test_error,secret_ciphertext,model_kind,embedding_dimensions
+                      last_tested_at,last_test_error,secret_ciphertext,model_kind,embedding_dimensions,
+                      context_window,max_output_tokens
                  FROM model_connections
                 WHERE owner_id=:o AND state!='DELETED'
              ORDER BY created_at DESC""", o=owner)
@@ -322,14 +353,16 @@ def list_connections(ledger, owner):
                  'base_url': r[3], 'model': r[4], 'state': r[5],
                  'created_at': r[6], 'last_tested_at': r[7],
                  'last_test_error': r[8], 'has_key': bool(r[9]), 'model_kind': r[10],
-                 'embedding_dimensions': r[11]} for r in rows]
+                 'embedding_dimensions': r[11], 'context_window': r[12],
+                 'max_output_tokens': r[13]} for r in rows]
 
 
 def get(ledger, owner, connection_id, with_secret=False):
     with ledger._tx() as con:
         rows = con.run(
             """SELECT id,name,provider,base_url,model,state,secret_ciphertext,
-                      created_at,last_tested_at,last_test_error,model_kind,embedding_dimensions
+                      created_at,last_tested_at,last_test_error,model_kind,embedding_dimensions,
+                      context_window,max_output_tokens
                  FROM model_connections
                 WHERE id=:i AND owner_id=:o AND state!='DELETED'""",
             i=connection_id, o=owner)
@@ -340,7 +373,8 @@ def get(ledger, owner, connection_id, with_secret=False):
                   'base_url': r[3], 'model': r[4], 'state': r[5],
                   'created_at': r[7], 'last_tested_at': r[8],
                   'last_test_error': r[9], 'has_key': bool(r[6]),
-                  'model_kind': r[10], 'embedding_dimensions': r[11]}
+                  'model_kind': r[10], 'embedding_dimensions': r[11],
+                  'context_window': r[12], 'max_output_tokens': r[13]}
         if with_secret:
             if r[5] not in ('ACTIVE', 'OFFLINE'):
                 return None
@@ -354,7 +388,8 @@ def get(ledger, owner, connection_id, with_secret=False):
 
 
 def update(ledger, owner, connection_id, **fields):
-    allowed = {'name', 'provider', 'base_url', 'model', 'api_key', 'state'}
+    allowed = {'name', 'provider', 'base_url', 'model', 'api_key', 'state',
+               'context_window', 'max_output_tokens'}
     unknown = set(fields) - allowed
     if unknown:
         raise ModelGatewayError("unknown fields: %s" % ','.join(sorted(unknown)))
@@ -377,6 +412,12 @@ def update(ledger, owner, connection_id, **fields):
         sets.extend(("secret_ciphertext=:c", "secret_ref=:r"))
         params['c'] = _encrypt(_clean(fields['api_key'], 4000)) if fields['api_key'] else None
         params['r'] = 'fernet' if params['c'] else 'none'
+    if 'context_window' in fields:
+        sets.append("context_window=:cw")
+        params['cw'] = fields['context_window']
+    if 'max_output_tokens' in fields:
+        sets.append("max_output_tokens=:mo")
+        params['mo'] = fields['max_output_tokens']
     if 'state' in fields:
         if fields['state'] not in ('ACTIVE', 'DISABLED'):
             raise ModelGatewayError("invalid state")
@@ -386,17 +427,23 @@ def update(ledger, owner, connection_id, **fields):
         raise ModelGatewayError("no changes")
     with ledger._tx() as con:
         definition = {'provider', 'base_url', 'model'} & fields.keys()
-        if fields.get('state') != 'DISABLED' or definition:
+        context_change = ('context_window' in fields or 'max_output_tokens' in fields)
+        if fields.get('state') != 'DISABLED' or definition or context_change:
             current = con.run(
-                """SELECT provider,base_url,secret_ciphertext,model_kind
+                """SELECT provider,base_url,secret_ciphertext,model_kind,
+                          context_window,max_output_tokens
                    FROM model_connections
                    WHERE id=:i AND owner_id=:o AND state!='DELETED' FOR UPDATE""",
                 i=connection_id, o=owner)
             if not current:
                 raise ModelGatewayError("connection not found")
-            provider, base_url, secret, kind = current[0]
+            provider, base_url, secret, kind, cur_ctx, cur_out = current[0]
             if kind == 'embedding' and definition:
                 raise ModelGatewayError('create a new connection to change an embedding model definition')
+            if context_change:
+                new_ctx = params.get('cw', cur_ctx)
+                new_out = params.get('mo', cur_out)
+                _validate_context_fields(kind, new_ctx, new_out)
             _validate_connection(kind, params.get('p', provider),
                            _validate_url(params.get('b', base_url), ledger),
                            bool(params.get('c', secret)))

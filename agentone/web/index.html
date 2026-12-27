@@ -40,7 +40,7 @@ th{color:var(--muted);font-weight:500}code,pre{background:#0b0e14;border-radius:
     <div class="row"><div><label>接入方式</label><select id="mode" onchange="modeChange()"><option value="configured">配置式 Standard Loop</option><option value="byo">单文件 Python BYO</option></select></div>
     <div><label>运行时</label><select id="dkind"><option value="container">Container</option><option value="cube">microVM</option><option value="vm">VM</option></select></div>
     <button onclick="loadSample()">载入 BYO 示例</button><button class="primary" onclick="saveDraft()">保存草稿</button><span id="draft-msg" class="muted"></span></div>
-    <div id="configured-box"><label>系统指令</label><textarea id="system">You are a CSV analysis assistant. Use summarize_csv to obtain exact facts before answering. Then give a concise Chinese analysis and call write_file to save report.md.</textarea></div>
+    <div id="configured-box"><label>系统指令</label><textarea id="system">You are a helpful assistant. Answer the user request clearly and use tools only when needed. Create files only when the user asks for a file or the task requires it.</textarea></div>
     <div id="byo-box" class="hidden"><label>Python 单文件（&lt;=30KB，需实现 execute(context, call)）</label><textarea id="source" style="min-height:180px"></textarea></div>
     <div class="card"><h3>能力绑定（版本快照）</h3>
       <label><input id="cap-mem-session" type="checkbox"> 会话 Memory</label>

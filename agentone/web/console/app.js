@@ -893,6 +893,11 @@ async function renderAgent(id) {
             </select></div>
             <div class="field"><label>生成后自检</label><label class="chip"><input type="checkbox" id="loop-selfcheck" ${loop.self_check?'checked':''}> 回答前再自检一次</label></div>
             <div class="field"><label for="loop-delegations">最大委派次数</label><input class="input" id="loop-delegations" type="number" min="1" max="8" value="${esc(loop.max_delegations ?? 4)}"></div>
+            <div class="field"><label for="loop-workspace">工作区工具</label><select class="select" id="loop-workspace">
+              <option value="read_write" ${(loop.workspace_mode||'read_write')==='read_write'?'selected':''}>读写文件（默认）</option>
+              <option value="read" ${loop.workspace_mode==='read'?'selected':''}>只读文件</option>
+              <option value="off" ${loop.workspace_mode==='off'?'selected':''}>关闭</option>
+            </select><div class="hint">控制 Loop 是否暴露 read_file / write_file；不会自动生成 report.md</div></div>
           </div>
           <div id="loop-subagents" class="hidden" style="margin-top:12px"><h3>子代理</h3><div class="small muted" style="margin-bottom:8px">每个子代理拥有独立消息上下文、步骤预算与隔离工作区；主代理可通过 delegate 的 tasks 一次并行扇出最多 4 个子任务。</div><div id="subagent-rows"></div><button class="btn small" id="add-subagent">添加子代理</button></div>
           <div id="loop-routes" class="hidden" style="margin-top:12px"><h3>路由角色</h3><div id="route-rows"></div><button class="btn small" id="add-route">添加角色</button></div>
@@ -1101,6 +1106,7 @@ async function renderAgent(id) {
         loop: {max_steps: Number($('#loop-steps').value), max_model_calls: Number($('#loop-model').value),
                max_tool_calls: Number($('#loop-tools').value),
                mode: $('#loop-mode').value, self_check: $('#loop-selfcheck').checked,
+               workspace_mode: $('#loop-workspace').value,
                max_delegations: Number($('#loop-delegations').value || 4),
                subagents: collectPersonas('subagents'),
                routes: collectPersonas('routes'),
@@ -3279,9 +3285,11 @@ async function renderModels() {
         <div class="field"><label for="mc-provider">协议</label><select class="select" id="mc-provider"><option value="anthropic">Anthropic 兼容</option><option value="openai">OpenAI 兼容</option><option value="ollama" disabled>Ollama</option></select></div>
         <div class="field"><label for="mc-origin">模型来源</label><select class="select" id="mc-origin" ${origins.length ? '' : 'disabled'}><option value="">${origins.length ? '请选择已批准的模型来源' : '暂无已批准模型来源'}</option>${originOptions}</select><div class="hint">来源由平台管理员统一批准；如需接入新的模型域名，请联系平台管理员在「管理控制台 → 模型来源」添加。</div></div>
         <div class="field"><label for="mc-model">模型名</label><input class="input" id="mc-model" placeholder="例如：qwen2.5-7b"></div>
+        <div class="field" id="mc-context-field"><label for="mc-context">上下文窗口 (Tokens)</label><input class="input" id="mc-context" type="number" min="512" max="10000000" placeholder="例如：qwen2.5-7b 为 8192；留空按模型连接元数据/默认"></div>
+        <div class="field" id="mc-maxout-field"><label for="mc-maxout">最大输出 Token</label><input class="input" id="mc-maxout" type="number" min="1" max="1000000" placeholder="例如：2048；留空自动预留"></div>
         <div class="field"><label for="mc-key">API Key</label><input class="input" id="mc-key" type="password" autocomplete="off" placeholder="内网 vLLM 可留空；外部来源通常必填"></div>
         <div class="field"><label>&nbsp;</label><button class="btn primary" id="mc-create" ${origins.length ? '' : 'disabled'}>创建连接</button></div>
-      </div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>来源</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}</td><td class="mono small">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button>${componentActions('models', m)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>`;
+      </div>${(models.items||[]).length ? `<table class="table" style="margin-top:12px"><thead><tr><th>名称</th><th>协议/模型</th><th>来源</th><th>状态</th><th>操作</th></tr></thead><tbody>${(models.items||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.provider)} / ${esc(m.model)}${m.model_kind === 'embedding' ? ' · Embedding (' + esc(m.embedding_dimensions) + ')' : ''}${m.context_window ? `<div class="tiny muted">上下文 ${esc(m.context_window)} · 最大输出 ${esc(m.max_output_tokens || '自动')}</div>` : ''}</td><td class="mono small">${esc(m.base_url)}</td><td>${statusBadge(m.state)}${m.last_test_error?`<div class="small muted">${esc(m.last_test_error)}</div>`:''}</td><td><div class="actions"><button class="btn small" data-mc-test="${esc(m.id)}">测试</button><button class="btn small" data-mc-config="${esc(m.id)}">上下文参数</button><button class="btn small" data-mc-key="${esc(m.id)}">更新 Key</button>${componentActions('models', m)}</div></td></tr>`).join('')}</tbody></table>` : '<div class="small muted" style="margin-top:10px">暂无模型连接。</div>'}</div>`;
   bindComponentActions(async () => { await renderModels(); attachTableTools(); enhanceResourceForms(); });
   const syncEmbeddingFields = () => {
     const embedding = $('#mc-kind').value === 'embedding';
@@ -3290,6 +3298,8 @@ async function renderModels() {
     provider.querySelector('[value="anthropic"]').disabled = embedding;
     if (provider.selectedOptions[0]?.disabled) provider.value = embedding ? 'ollama' : 'openai';
     $('#mc-dimensions-field').classList.toggle('hidden', !embedding);
+    $('#mc-context-field').classList.toggle('hidden', embedding);
+    $('#mc-maxout-field').classList.toggle('hidden', embedding);
   };
   $('#mc-kind').onchange = syncEmbeddingFields;
   $('#mc-origin').onchange = () => {
@@ -3315,7 +3325,9 @@ async function renderModels() {
         name: $('#mc-name').value, provider: $('#mc-provider').value,
         base_url: baseUrl, model: $('#mc-model').value,
         api_key: $('#mc-key').value, model_kind: $('#mc-kind').value,
-        embedding_dimensions: $('#mc-kind').value === 'embedding' ? Number($('#mc-dimensions').value) : null
+        embedding_dimensions: $('#mc-kind').value === 'embedding' ? Number($('#mc-dimensions').value) : null,
+        context_window: $('#mc-kind').value === 'chat' && $('#mc-context').value ? Number($('#mc-context').value) : null,
+        max_output_tokens: $('#mc-kind').value === 'chat' && $('#mc-maxout').value ? Number($('#mc-maxout').value) : null
       });
       $('#mc-key').value = '';
       closeModal();
@@ -3331,6 +3343,26 @@ async function renderModels() {
       toast(`连接正常 ${result.latency_ms}ms`);
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
+  });
+  $$('[data-mc-config]').forEach(button => button.onclick = () => {
+    const current = (models.items || []).find(m => m.id === button.dataset.mcConfig) || {};
+    modal('模型上下文参数',
+      `<p class="form-intro">设置该模型连接的上下文窗口与最大输出 Token；平台会按 window - prompt 预留输出空间并自动压缩上下文。</p>
+       <div class="formgrid"><div class="field"><label for="mc-edit-context">上下文窗口 (Tokens)</label><input class="input" id="mc-edit-context" type="number" min="512" max="10000000" value="${current.context_window ?? ''}" placeholder="例如 8192"></div>
+       <div class="field"><label for="mc-edit-maxout">最大输出 Token</label><input class="input" id="mc-edit-maxout" type="number" min="1" max="1000000" value="${current.max_output_tokens ?? ''}" placeholder="例如 2048"></div></div>
+       <div class="small muted">留空表示不覆盖默认值；保存后立即对新请求生效。</div>`,
+      '<button class="btn primary" id="mc-config-save">保存</button>');
+    $('#mc-config-save').onclick = async () => {
+      const val = id => $(id).value === '' ? null : Number($(id).value);
+      const save = $('#mc-config-save'); save.disabled = true;
+      try {
+        await api(`/api/model-connections/${button.dataset.mcConfig}`, {
+          method: 'PUT', body: JSON.stringify({context_window: val('#mc-edit-context'), max_output_tokens: val('#mc-edit-maxout')})
+        });
+        closeModal(); toast('模型上下文参数已更新');
+        await renderModels(); attachTableTools(); enhanceResourceForms();
+      } catch (e) { save.disabled = false; toast(e.message); }
+    };
   });
   $$('[data-mc-key]').forEach(button => button.onclick = () => {
     modal('更新模型凭据',

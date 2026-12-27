@@ -84,6 +84,28 @@ class ConnectionEncryptionTests(unittest.TestCase):
         self.assertEqual(result["base_url"], config.MODEL_LOCAL_ORIGIN)
         self.assertIsNone(ledger.calls[-1][1]["c"])
 
+    def test_chat_context_window_fields_are_stored_and_validated(self):
+        ledger = FakeLedger()
+        result = model_gateway.create(
+            ledger, "u1", "local", "openai", config.MODEL_LOCAL_ORIGIN,
+            "qwen2.5-7b", None, context_window=8192, max_output_tokens=2048)
+        self.assertEqual(result["context_window"], 8192)
+        self.assertEqual(result["max_output_tokens"], 2048)
+        sql, params = ledger.calls[-1]
+        self.assertIn("context_window", sql)
+        self.assertEqual(params["cw"], 8192)
+        self.assertEqual(params["mo"], 2048)
+        for kwargs in (
+            {"context_window": 10000, "max_output_tokens": 20000},
+            {"context_window": 100},
+            {"model_kind": "embedding", "context_window": 8192},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(model_gateway.ModelGatewayError):
+                    model_gateway.create(
+                        ledger, "u1", "bad", "openai", config.MODEL_LOCAL_ORIGIN,
+                        "qwen2.5-7b", None, **kwargs)
+
     def test_approved_external_connection_requires_key(self):
         with self.assertRaisesRegex(model_gateway.ModelGatewayError, "api_key required"):
             model_gateway.create(FakeLedger(), "u1", "m", "openai",

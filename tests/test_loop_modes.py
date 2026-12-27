@@ -39,3 +39,11 @@ def test_supervisor_requires_subagents_and_step_bounds():
     with pytest.raises(CapabilityError):
         normalize_loop({"mode": "supervisor", "subagents": [
             {"name": "r", "system_prompt": "x", "max_steps": 9}]})
+
+
+def test_workspace_mode_defaults_and_validates():
+    assert normalize_loop({})["workspace_mode"] == "read_write"
+    assert normalize_loop({"workspace_mode": "off"})["workspace_mode"] == "off"
+    assert normalize_loop({"workspace_mode": "read"})["workspace_mode"] == "read"
+    with pytest.raises(CapabilityError):
+        normalize_loop({"workspace_mode": "write_all"})

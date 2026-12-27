@@ -83,6 +83,19 @@ LIMIT_SPECS = {
         'knowledge_embed_batch_size', '知识库向量化批大小', config.KNOWLEDGE_EMBED_BATCH_SIZE, 1, 64,
         'chunks', '输入与模型', '知识库索引进度更新与 Embedding 每次请求的块数'),
 
+    'context_compaction_percent': _spec(
+        'context_compaction_percent', '上下文压缩触发阈值', 75, 30, 95,
+        '%', '输入与模型', '上下文估算达到可用窗口该比例时压缩历史与旧工具结果'),
+    'context_tool_result_max_bytes': _spec(
+        'context_tool_result_max_bytes', '单条工具结果回传上限', 32768, 1024, 1024 * 1024,
+        'bytes', '输入与模型', '单条工具结果写入模型上下文的字节上限；超出截断并保留标记'),
+    'context_history_max_turns': _spec(
+        'context_history_max_turns', '历史带入最大轮次', 30, 1, 500,
+        'turns', '输入与模型', '新 Turn 从数据库带入的历史成功轮次数量上限'),
+    'context_history_max_bytes': _spec(
+        'context_history_max_bytes', '历史带入字节上限', 262144, 16384, 4 * 1024 * 1024,
+        'bytes', '输入与模型', '新 Turn 从数据库带入历史消息的总字节上限'),
+
     # Guest standard loop and tool runtimes
     'guest_write_file_max_bytes': _spec(
         'guest_write_file_max_bytes', 'write_file 单次写入', config.GUEST_WRITE_FILE_MAX_BYTES, 8000, 16 * 1024 * 1024,

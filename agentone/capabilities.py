@@ -102,6 +102,10 @@ def normalize_loop(raw):
     if mode not in LOOP_MODES:
         raise CapabilityError('loop.mode must be standard|plan_execute|supervisor|router')
     limits['mode'] = mode
+    workspace_mode = str(raw.get('workspace_mode') or 'read_write')
+    if workspace_mode not in ('off', 'read', 'read_write'):
+        raise CapabilityError('loop.workspace_mode must be off|read|read_write')
+    limits['workspace_mode'] = workspace_mode
     limits['self_check'] = bool(raw.get('self_check'))
     limits['subagents'] = _loop_personas(raw, 'subagents', 3)
     limits['routes'] = _loop_personas(raw, 'routes', 5)
