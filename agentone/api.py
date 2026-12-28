@@ -345,6 +345,9 @@ class Handler(BaseHTTPRequestHandler):
     capabilities = None
     policies = None
     server_version = "agentone/1"
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):
         log.info("%s %s", self.address_string(), fmt % args)

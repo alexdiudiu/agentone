@@ -25,10 +25,10 @@ case "$mode" in
       tests/test_principal.py tests/test_tenancy.py tests/test_tenant_members.py
       tests/test_v65_tenant_console.py tests/test_tenant_session.py
       tests/test_policy.py tests/test_policy_gate.py
-      tests/test_loop_modes.py tests/test_loop_runtime.py tests/test_mcp_external.py
+      tests/test_loop_modes.py tests/test_loop_runtime.py tests/test_mcp_external.py tests/test_ops_mcp_schema.py
       tests/test_runtime_rekey_contract.py tests/test_pool_autoscaler.py
       tests/test_cube_pool_autoscaler.py tests/test_tenant_scheduler.py
-      tests/test_usage_reconciliation.py
+      tests/test_usage_reconciliation.py tests/test_api_keepalive.py
       tests/test_approval_failure.py tests/test_turn_notifications.py
       tests/test_knowledge_parse.py tests/test_model_provider.py tests/test_limits.py
       tests/test_agent_templates_openapi.py tests/test_review_security.py

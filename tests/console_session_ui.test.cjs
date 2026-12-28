@@ -1,0 +1,22 @@
+// UI contracts: session composer, collapsible turns, and non-red input focus.
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
+const root = path.join(__dirname, '..');
+const app = fs.readFileSync(path.join(root, 'agentone/web/console/app.js'), 'utf8');
+const css = fs.readFileSync(path.join(root, 'agentone/web/console/styles.css'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'agentone/web/console/index.html'), 'utf8');
+assert.match(app, /<textarea class="textarea turn-input" id="turn-input" rows="3"/);
+assert.match(app, /const turnOpenState = new Map\(\);/);
+assert.match(app, /data-turn-toggle="\$\{esc\(t\.id\)\}"/);
+assert.match(app, /class="turn-body\$\{open \? '' : ' hidden'\}"/);
+assert.match(app, /turnOpenState\.set\(btn\.dataset\.turnToggle, opened\)/);
+assert.match(app, /\(e\.ctrlKey \|\| e\.metaKey\) && e\.key === 'Enter'/);
+assert.match(app, /res = await fetch\(path, \{\.\.\.opts, headers, signal: ctrl\.signal\}\);\s*raw = await res\.text\(\);/);
+assert.match(app, /let routeSeq = 0;/);
+assert.match(app, /if \(seq !== routeSeq\) return;/);
+assert.match(css, /--focus:#5b7fa6;--focus-ring:rgba\(91,127,166,\.16\)/);
+assert.match(css, /\.input:focus,\.select:focus,\.textarea:focus\{border-color:var\(--focus\);box-shadow:0 0 0 3px var\(--focus-ring\)\}/);
+assert.doesNotMatch(css, /\.input:focus,\.select:focus,\.textarea:focus\{border-color:var\(--brand\)/);
+assert.match(css, /\.turn-composer \.turn-input\{flex:1;min-height:84px;max-height:360px;resize:vertical/);
+assert.match(html, /styles\.css\?v=20261228-v7319/);
+assert.match(html, /app\.js\?v=20261228-v7319/);
+console.log('PASS: session composer is a resizable textarea, long turns collapse/expand, input focus uses calm blue ring');

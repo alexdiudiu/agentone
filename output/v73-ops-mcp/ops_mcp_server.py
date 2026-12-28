@@ -313,15 +313,16 @@ def get_pod_logs(args):
     tail = max(10, min(300, int((args or {}).get("tail") or 80)))
     if not deployment and not pod:
         raise ValueError("provide deployment or pod")
-    if not pod:
-        dep = kget("/apis/apps/v1/namespaces/%s/deployments/%s" % (ns, deployment))
+
+    def resolve_deployment(dep_name):
+        dep = kget("/apis/apps/v1/namespaces/%s/deployments/%s" % (ns, dep_name))
         selector = ((dep.get("spec") or {}).get("selector") or {}).get("matchLabels") or {}
         if not selector:
             raise ValueError("deployment has no matchLabels selector")
         label_selector = ",".join("%s=%s" % (k, v) for k, v in sorted(selector.items()))
         pods = kget("/api/v1/namespaces/%s/pods" % ns, {"labelSelector": label_selector}).get("items") or []
         if not pods:
-            raise ValueError("no pods found for deployment %s" % deployment)
+            raise ValueError("no pods found for deployment %s" % dep_name)
         def rank(p):
             st = p.get("status") or {}
             ready = any(c.get("type") == "Ready" and c.get("status") == "True"
@@ -329,18 +330,28 @@ def get_pod_logs(args):
             ts = (p.get("metadata") or {}).get("creationTimestamp") or ""
             return (1 if ready else 0, ts)
         pods.sort(key=rank, reverse=True)
-        chosen = pods[0]
-        pod = (chosen.get("metadata") or {}).get("name")
-        if not container:
-            cs = (chosen.get("spec") or {}).get("containers") or []
-            if cs:
-                container = cs[0].get("name") or ""
+        return pods[0]
+
+    if pod:
+        try:
+            chosen = kget("/api/v1/namespaces/%s/pods/%s" % (ns, pod))
+        except RuntimeError as exc:
+            # Small models sometimes put a Deployment name into pod. Resolve
+            # that value as a Deployment as a safe read-only fallback.
+            fallback = deployment or pod
+            try:
+                chosen = resolve_deployment(fallback)
+            except (RuntimeError, ValueError):
+                raise exc from None
+            deployment = fallback
+            pod = (chosen.get("metadata") or {}).get("name") or ""
     else:
-        pobj = kget("/api/v1/namespaces/%s/pods/%s" % (ns, pod))
-        if not container:
-            cs = (pobj.get("spec") or {}).get("containers") or []
-            if cs:
-                container = cs[0].get("name") or ""
+        chosen = resolve_deployment(deployment)
+        pod = (chosen.get("metadata") or {}).get("name") or ""
+    if not container:
+        cs = (chosen.get("spec") or {}).get("containers") or []
+        if cs:
+            container = cs[0].get("name") or ""
     params = {"tailLines": tail, "timestamps": "true"}
     if container:
         params["container"] = container
@@ -412,11 +423,11 @@ TOOLS = [
     },
     {
         "name": "get_pod_logs",
-        "description": "Read-only tail of logs for one deployment/pod in an agentone-* namespace. Logs are truncated and sensitive-looking values redacted.",
+        "description": "Read-only tail of logs for one Deployment or Pod in an agentone-* namespace. For Deployment logs use the deployment parameter (for example deployment='agentone-api'); use pod only for an exact Pod name including its generated suffix. Logs are truncated and sensitive-looking values redacted.",
         "inputSchema": {"type": "object", "properties": {
             "namespace": {"type": "string", "description": "agentone-* namespace; default agentone-system"},
-            "deployment": {"type": "string", "description": "Deployment name (selects a Ready pod)"},
-            "pod": {"type": "string", "description": "Specific pod name (alternative to deployment)"},
+            "deployment": {"type": "string", "description": "Deployment name, for example agentone-api. Prefer this for Deployment logs; the server resolves a Ready Pod automatically. Do not pass a Deployment name as pod."},
+            "pod": {"type": "string", "description": "Exact Pod name including its generated suffix, for example agentone-api-7d9f9c8b-xxxxx. Use only when a specific Pod name is known; never pass a Deployment name here."},
             "container": {"type": "string", "description": "Optional container name"},
             "tail": {"type": "integer", "minimum": 10, "maximum": 300, "description": "Tail lines; default 80"},
         }},

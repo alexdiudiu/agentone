@@ -38,6 +38,13 @@ TOOLS = {
 }
 
 
+def tool_specs(names):
+    """Return the selected MCP contracts in runtime context format."""
+    return [{'name': name, 'description': TOOLS[name]['description'],
+             'input_schema': TOOLS[name]['inputSchema']}
+            for name in names if name in TOOLS]
+
+
 def _result(value):
     return {
         'content': [{'type': 'text',

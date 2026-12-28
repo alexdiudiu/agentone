@@ -11,6 +11,7 @@ const view = $('#view');
 let sessionPoll = null;
 let runtimeInstancePoll = null;
 let knowledgePoll = null;
+const turnOpenState = new Map();
 
 function toast(msg) {
   const root = $('#toast-root');
@@ -143,14 +144,16 @@ async function api(path, opts = {}, timeout = 15000) {
   if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
-  let res;
-  try { res = await fetch(path, {...opts, headers, signal: ctrl.signal}); }
+  let res, raw;
+  try {
+    res = await fetch(path, {...opts, headers, signal: ctrl.signal});
+    raw = await res.text();
+  }
   catch (e) {
     if (e.name === 'AbortError') throw new Error('请求超时（' + Math.round(timeout / 1000) + 's）：' + path);
     throw e;
   }
   finally { clearTimeout(timer); }
-  const raw = await res.text();
   let data = {};
   try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {raw}; }
   if (res.status === 401) { logout(); throw new Error('登录已失效，请重新登录'); }
@@ -172,13 +175,15 @@ async function authCall(token, path, opts = {}, timeout = 15000) {
   if (token) headers.Authorization = 'Bearer ' + token;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
-  let res;
-  try { res = await fetch(path, {...opts, headers, signal: ctrl.signal}); }
+  let res, raw;
+  try {
+    res = await fetch(path, {...opts, headers, signal: ctrl.signal});
+    raw = await res.text();
+  }
   catch (e) {
     if (e.name === 'AbortError') throw new Error('请求超时：' + path);
     throw e;
   } finally { clearTimeout(timer); }
-  const raw = await res.text();
   let data = {};
   try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {raw}; }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -354,10 +359,15 @@ function attachTableTools(root = view) {
 }
 
 let routeChain = Promise.resolve();
+let routeSeq = 0;
 function route(showLoading = true, soft = false) {
-  // Serialize navigation: an earlier render may still be awaiting API calls
-  // and would otherwise overwrite the page the user just navigated to.
-  routeChain = routeChain.then(() => routeNow(showLoading, soft)).catch(() => {});
+  // Serialize navigation, but skip a queued render that has already been
+  // superseded by a newer navigation.
+  const seq = ++routeSeq;
+  routeChain = routeChain.then(() => {
+    if (seq !== routeSeq) return;
+    return routeNow(showLoading, soft);
+  }).catch(() => {});
   return routeChain;
 }
 
@@ -374,7 +384,12 @@ async function routeNow(showLoading = true, soft = false) {
   // Hold on to the live nodes so a failed navigation can restore the page
   // with its event handlers, not just a copy of the markup.
   const beforeNodes = Array.from(view.childNodes);
-  if (showLoading) view.innerHTML = '<div class="loading">加载中…</div>';
+  let loadingTimer = null;
+  if (showLoading) {
+    loadingTimer = setTimeout(() => {
+      view.innerHTML = '<div class="loading">加载中…</div>';
+    }, 160);
+  }
   try {
     if (r === 'overview') await renderOverview();
     else if (r === 'agents' && param) await renderAgent(param);
@@ -435,6 +450,8 @@ async function routeNow(showLoading = true, soft = false) {
     }
     const retry = $('#retry-route'); if (retry) retry.onclick = () => { $('#route-error')?.remove(); route(); };
     const dismiss = $('#dismiss-error'); if (dismiss) dismiss.onclick = () => $('#route-error')?.remove();
+  } finally {
+    if (loadingTimer) clearTimeout(loadingTimer);
   }
 }
 
@@ -2248,6 +2265,16 @@ async function renderSession(id) {
     get('/api/usage/services').catch(() => ({items: []}))
   ]);
   const ts = turns.items || [];
+  const isLongTurn = turn => {
+    const input = String(turn.input || '');
+    const output = String(turn.error || turn.assistant_message || '');
+    return input.length > 240 || output.length > 500 || (input + '\n' + output).split('\n').length > 6;
+  };
+  const turnOpen = turn => turnOpenState.has(turn.id) ? turnOpenState.get(turn.id) : !isLongTurn(turn);
+  const turnPreview = turn => {
+    const text = String(turn.input || '').replace(/\s+/g, ' ').trim();
+    return text ? (text.length > 110 ? text.slice(0, 110) + '…' : text) : '（无输入）';
+  };
   const svcUsage = (serviceUsage.items || []).find(x => x.deployment_id === session.deployment_id) || {};
   const sessionVersion = (versions.items || []).find(v => v.id === session.version_id);
   const versionSeq = sessionVersion?.seq;
@@ -2268,8 +2295,27 @@ async function renderSession(id) {
     (!session.debug ? `<div class="notice" style="margin-bottom:12px">固定版本 v${esc(versionSeq || '—')} · 修订 ${esc(session.service_revision_id?.slice(0, 8) || '—')} · ${esc(runtimeLabel(session.runtime_config?.runtime_kind || sessionVersion?.runtime_kind || ''))}</div>` : '') +
     (session.debug ? `<div class="notice" style="margin-bottom:12px"><b>调试会话</b>由智能体调试临时创建，不占用智能体服务的会话存储；关闭后可随时从智能体重新发起。</div>` : '') +
     (!session.debug ? `<div class="stats"><div class="stat"><span>会话状态</span><b style="font-size:18px">${esc(session.state)}</b><small>${esc(runtimeLabel(session.runtime_config?.runtime_kind || sessionVersion?.runtime_kind || ''))}</small></div><div class="stat"><span>轮次</span><b>${ts.length}</b><small>成功 ${ts.filter(t => t.state === 'SUCCEEDED').length}</small></div><div class="stat"><span>Workspace 文件</span><b>${fs.length}</b><small>产物 ${(artifacts.items || []).length}</small></div><div class="stat"><span>服务用量</span><b>${svcUsage.turns ?? ts.length}</b><small>模型 ${svcUsage.model_calls ?? 0} 次 · ${svcUsage.input_tokens ?? 0}/${svcUsage.output_tokens ?? 0} tokens</small></div></div>` : '') +
-    `<div class="grid g2"><div class="card"><h2>轮次</h2>${approvals.error ? `<div class="notice warn" role="alert">审批读取失败：${esc(approvals.error)}</div>` : ''}${(approvals.items || []).length ? `<div class="card" style="border-color:var(--warn-line);background:var(--warn-soft);margin-bottom:12px"><h2 style="margin-bottom:10px">本会话待审批</h2>${(approvals.items || []).map(a => { const policy = approvalPolicy(a); return `<div class="approval-card" style="background:#fff"><div class="approval-head"><div><b>${esc(a.kind === 'loop' ? 'Loop 启动审批' : a.kind === 'tool' ? '工具调用审批' : a.kind || '审批')}</b><div class="small muted">策略层 ${esc(policy.layer)} · 版本 ${esc(policy.version)} · Job ${esc(String(a.parent_job_id || '').slice(0, 8))}</div></div><span class="badge warn">待审批</span></div><div class="reason"><b>触发原因：</b>${esc(String(policy.reason).slice(0, 300))}</div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}" type="button">批准</button><button class="btn small danger" data-reject="${esc(a.id)}" type="button">拒绝</button></div></div>`; }).join('')}<div class="small muted">批准后轮次继续执行；拒绝后轮次进入失败终态并记录策略原因。</div></div>` : ''}${ts.length ? ts.map(t => `<div class="listrow"><div><b>第 ${t.seq} 轮 · ${esc(t.input)}</b><span>${esc(t.error || t.assistant_message || '')}</span></div><div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${sessionVersion?.mode === 'configured' && ['RUNNING','RECOVERING'].includes(t.state) ? (t.pause_requested ? '<span class="small muted">等待安全点</span>' : `<button class="btn small" data-pause="${esc(t.id)}">暂停</button>`) : ''}${['QUEUED','RUNNING','RECOVERING','PAUSED'].includes(t.state) && !resumedTurns.has(t.id)?`<button class="btn small danger" data-cancel="${esc(t.id)}">取消</button>`:''}${['FAILED','PAUSED'].includes(t.state) && !resumedTurns.has(t.id) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div></div>`).join('') : empty('还没有轮次。')}
-      <div class="row" style="margin-top:12px"><input class="input" id="turn-input" placeholder="输入下一轮内容" style="flex:1"><button class="btn primary" id="send-turn">发送</button></div></div>
+    `<div class="grid g2"><div class="card"><h2>轮次</h2>${approvals.error ? `<div class="notice warn" role="alert">审批读取失败：${esc(approvals.error)}</div>` : ''}${(approvals.items || []).length ? `<div class="card" style="border-color:var(--warn-line);background:var(--warn-soft);margin-bottom:12px"><h2 style="margin-bottom:10px">本会话待审批</h2>${(approvals.items || []).map(a => { const policy = approvalPolicy(a); return `<div class="approval-card" style="background:#fff"><div class="approval-head"><div><b>${esc(a.kind === 'loop' ? 'Loop 启动审批' : a.kind === 'tool' ? '工具调用审批' : a.kind || '审批')}</b><div class="small muted">策略层 ${esc(policy.layer)} · 版本 ${esc(policy.version)} · Job ${esc(String(a.parent_job_id || '').slice(0, 8))}</div></div><span class="badge warn">待审批</span></div><div class="reason"><b>触发原因：</b>${esc(String(policy.reason).slice(0, 300))}</div><div class="actions"><button class="btn small primary" data-approve="${esc(a.id)}" type="button">批准</button><button class="btn small danger" data-reject="${esc(a.id)}" type="button">拒绝</button></div></div>`; }).join('')}<div class="small muted">批准后轮次继续执行；拒绝后轮次进入失败终态并记录策略原因。</div></div>` : ''}${ts.length ? ts.map(t => {
+        const open = turnOpen(t);
+        const longTurn = isLongTurn(t);
+        const output = t.error || t.assistant_message || '';
+        return `<div class="turn-item${open ? ' open' : ''}">
+          <div class="turn-head">
+            <button type="button" class="turn-toggle" data-turn-toggle="${esc(t.id)}" aria-expanded="${open}" aria-controls="turn-body-${esc(t.id)}" title="${open ? '收起' : '展开'}">
+              <span class="turn-caret" aria-hidden="true">${open ? '▾' : '▸'}</span>
+              <span class="turn-title">第 ${t.seq} 轮</span>
+              <span class="turn-preview">${esc(turnPreview(t))}</span>
+              ${longTurn ? '<span class="tag gray">长内容</span>' : ''}
+            </button>
+            <div class="actions">${statusBadge(t.state)} <button class="btn small" data-evidence="${t.id}">证据</button>${sessionVersion?.mode === 'configured' && ['RUNNING','RECOVERING'].includes(t.state) ? (t.pause_requested ? '<span class="small muted">等待安全点</span>' : `<button class="btn small" data-pause="${esc(t.id)}">暂停</button>`) : ''}${['QUEUED','RUNNING','RECOVERING','PAUSED'].includes(t.state) && !resumedTurns.has(t.id)?`<button class="btn small danger" data-cancel="${esc(t.id)}">取消</button>`:''}${['FAILED','PAUSED'].includes(t.state) && !resumedTurns.has(t.id) && t.checkpoint_safe && !ts.some(x=>['QUEUED','RUNNING','RECOVERING'].includes(x.state))?`<button class="btn small" data-resume="${t.id}">从安全点续跑</button>`:''}</div>
+          </div>
+          <div class="turn-body${open ? '' : ' hidden'}" id="turn-body-${esc(t.id)}">
+            <div class="turn-block"><div class="turn-role">用户输入</div><pre class="turn-text">${esc(t.input || '')}</pre></div>
+            <div class="turn-block"><div class="turn-role">${t.error ? '错误' : '助手回复'}</div><pre class="turn-text${t.error ? ' turn-error' : ''}">${esc(output || '（暂无输出）')}</pre></div>
+          </div>
+        </div>`;
+      }).join('') : empty('还没有轮次。')}
+      <div class="turn-composer"><textarea class="textarea turn-input" id="turn-input" rows="3" placeholder="输入下一轮内容（支持多行，可拖动调整高度；Ctrl/⌘+Enter 发送）"></textarea><button class="btn primary" id="send-turn">发送</button></div></div>
       <div class="card"><h2>工作文件与产物</h2>
         ${artifacts.error ? `<div class="notice warn">执行产物读取失败：${esc(artifacts.error)}</div>` : ''}
         ${hasFileOrArtifact ? `<table class="table no-tools session-files-table"><thead><tr><th>文件</th><th>版本</th><th>来源</th><th>有效期至</th><th>执行</th><th>操作</th></tr></thead><tbody>${mergedFileRows}</tbody></table>` : empty('暂无文件或产物。')}
@@ -2310,18 +2356,43 @@ async function renderSession(id) {
       const cur = activeRoute();
       if (cur.route !== 'sessions' || cur.param !== id) return;
       const input = $('#turn-input')?.value || '';
+      const editing = document.activeElement?.id === 'turn-input';
+      const selectionStart = editing ? document.activeElement.selectionStart : null;
+      const selectionEnd = editing ? document.activeElement.selectionEnd : null;
       const scroll = window.scrollY;
       await route(false, true);
-      if ($('#turn-input') && input) $('#turn-input').value = input;
+      const field = $('#turn-input');
+      if (field && input) field.value = input;
+      if (editing && field) {
+        field.focus();
+        if (selectionStart != null) field.setSelectionRange(selectionStart, selectionEnd);
+      }
       window.scrollTo(0, scroll);
     }, 3000);
   }
-  $('#send-turn').onclick = async () => {
-    const text = $('#turn-input').value.trim();
+  const sendTurn = async () => {
+    const text = ($('#turn-input')?.value || '').trim();
     if (!text) return;
     try { await post(`/api/sessions/${id}/turns`, {input: text}); toast('已提交'); nav('sessions', id); }
     catch (e) { toast(e.message); }
   };
+  $('#send-turn').onclick = sendTurn;
+  $('#turn-input')?.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); sendTurn(); }
+  });
+  $$('[data-turn-toggle]').forEach(btn => btn.onclick = () => {
+    const item = btn.closest('.turn-item');
+    const body = item?.querySelector('.turn-body');
+    if (!body) return;
+    const opened = body.classList.contains('hidden');
+    body.classList.toggle('hidden', !opened);
+    item.classList.toggle('open', opened);
+    btn.setAttribute('aria-expanded', String(opened));
+    btn.title = opened ? '收起' : '展开';
+    const caret = btn.querySelector('.turn-caret');
+    if (caret) caret.textContent = opened ? '▾' : '▸';
+    turnOpenState.set(btn.dataset.turnToggle, opened);
+  });
   $$('[data-pause]').forEach(button => button.onclick = async () => {
     try {
       await post(`/api/turns/${button.dataset.pause}/pause`, {});

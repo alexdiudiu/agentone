@@ -69,6 +69,9 @@ PostgreSQL 组会修改或重建测试表，必须使用与业务库隔离的专
   `tests/test_policy_pg.py` 增加 owner 过滤、MCP 工具级/服务级并存绑定与 owner 作用域决策；
   `tests/console_v8_ui_accept.cjs` 增加 MCP 工具级绑定 UI/请求体校验；真实预览验收
   覆盖构建者成员自助创建策略集并绑定个人工作空间。
+- v73.19 会话加载优化：新增 `tests/test_api_keepalive.py`（HTTP/1.1 连接复用）；`tests/console_session_ui.test.cjs` 增加响应体超时读取与路由序号契约断言；预览/生产验证见 `output/v73.19/` 与 [v73.19 预览验收](../docs/cluster/v73.19-会话加载优化与连接复用-预览验收-20261228.md)。
+- v73.18 MCP Schema 与会话界面：新增 `tests/test_ops_mcp_schema.py`（`get_pod_logs` Schema 描述与 Deployment 名误传回退）与 `tests/console_session_ui.test.cjs`（多行 textarea、历史轮次折叠、蓝灰输入聚焦样式）；`tests/console_v8_ui_accept.cjs` 增加会话页面真实浏览器断言。预览/生产验证见 `output/v73.18/` 与 [v73.18 预览验收](../docs/cluster/v73.18-MCP-Schema与会话界面修复-预览验收-20261228.md)。
+- v73.17 MCP 工具原生投影：`tests/test_loop_runtime.py` 覆盖绑定契约、稳定函数名、原生/兼容调用、路由与子代理可见性、未绑定拒绝、step 事件和 Schema 预算。`tests/test_mcp_external.py` 覆盖选中外部工具与内置 Schema 规范化。本地组、真实 qwen 与 MCP 预览链路和 DeepSeek 待验状态见 [v73.17 预览验收](../docs/cluster/v73.17-MCP工具原生投影-预览验收-20261228.md)。
 - v73.16 上下文预算与压缩：`tests/test_model_provider.py` 增加 token budget、HTTP 400 正文与 context 重试；`tests/test_model_gateway.py` 增加连接上下文元数据校验；`tests/test_loop_runtime.py` 增加历史压缩与工具结果截断；预览真实 qwen 调用/压缩/UI 验收与生产验证见 `output/v73.16/`。
 - v73.15 Loop 通用化：`tests/test_loop_runtime.py` 增加无报告强制、默认通用提示词、`workspace_mode` 工具控制与显式 `write_file` 产物用例；`tests/test_loop_modes.py` 增加 `workspace_mode` 校验；预览 Pod 内验收见 `output/v73.15/`。
 - v73.13 + v73.14 限制解禁与配额中心：新增 `tests/test_limits.py`（平台默认 < 平台覆盖 < 租户覆盖优先级、视图/范围/回退）；`tests/test_loop_runtime.py` 增加 Guest 文件上限可配、`read_file` offset/truncated 与工具错误透传；`tests/test_batch_a_validation.py` 更新 BYO 新默认上限；`tests/console_v8_ui_accept.cjs` 增加租户运行限制保存断言。预览 API/UI/Pod 内验收与证据见 `output/v73.14/`。

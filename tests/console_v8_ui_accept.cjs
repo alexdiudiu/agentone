@@ -18,6 +18,12 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
     const session = { id: '11111111-1111-1111-1111-111111111111', deployment_id: service.id, agent_id: agent.id, version_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', title: 'Runtime 测试', state: 'ACTIVE', created_at: '2026-12-24T10:10:00Z' };
     let policyLayers = { loop: { active: null, versions: [], sets: [], bindings: [] }, tool: { active: null, versions: [], sets: [], bindings: [] }, app: { active: null, versions: [], sets: [], bindings: [] } };
     let lastPolicyBody = null, lastSetBody = null, lastSetMetaBody = null, lastBindBody = null, lastExplainBody = null, lastUserBody = null, lastTenantLimitsBody = null;
+    const longTurnInput = '这是一段很长的会话输入。'.repeat(30);
+    const longTurnOutput = Array.from({length: 20}, (_, i) => `第 ${i + 1} 行回复内容`).join('\n');
+    const sessionTurns = [
+      { id: 'turn-short', seq: 1, state: 'SUCCEEDED', input: '短问题', assistant_message: '短回复' },
+      { id: 'turn-long', seq: 2, state: 'SUCCEEDED', input: longTurnInput, assistant_message: longTurnOutput }
+    ];
     let membersList = [{ user_id: 'u1', username: 'tenant-admin', role: 'admin', created_at: '2026-12-24T10:00:00Z' }];
     await page.route('**/*', async route => {
       const req = route.request(); const p = new URL(req.url()).pathname; const m = req.method();
@@ -105,6 +111,7 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
           return json({ tenant_id: 't1', items: [{ key: 'input_max_bytes', label: '单轮输入上限', group: '输入与模型', unit: 'bytes', description: '测试限制', limit: body.updates.input_max_bytes, platform_limit: 65536, default: 65536, min: 1024, max: 1048576, override: true }] });
         }
         if (p === '/api/sessions/' + session.id + '/turns') return json({ id: 'turn-x', job_id: 'job-x' });
+        if (p === '/api/sessions/' + session.id) return json(session);
         if (p === '/api/deployments/' + service.id + '/sessions') return json({ id: session.id });
         if (p === '/api/deployments/' + service.id + '/runtime-binding') return json({ generation: 2 });
         return json({});
@@ -137,6 +144,11 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
       if (p === '/api/agents/' + agent.id + '/publications') return json({ items: [{ id: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', version_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', version_seq: 1, state: 'ONLINE' }] });
       if (p === '/api/agents/' + agent.id + '/deployments') return json({ items: [service] });
       if (p === '/api/sessions') return json({ items: [session] });
+      if (p === '/api/sessions/' + session.id) return json(session);
+      if (p === '/api/sessions/' + session.id + '/turns') return json({ items: sessionTurns });
+      if (p === '/api/sessions/' + session.id + '/files') return json({ items: [] });
+      if (p === '/api/sessions/' + session.id + '/workspace/artifacts') return json({ items: [] });
+      if (p === '/api/tool-sessions') return json({ items: [] });
       if (p === '/api/applications') return json({ items: [] });
       if (p === '/api/model-connections') return json({ items: [{ id: 'ffffffff-ffff-ffff-ffff-ffffffffffff', name: '本地 qwen', provider: 'openai', model: 'qwen2.5-7b', state: 'ACTIVE', model_kind: 'chat' }] });
       if (p === '/api/memory-instances') return json({ items: [] });
@@ -196,6 +208,37 @@ const out = path.join(root, 'output/playwright/console-v8-20261224');
     await page.waitForSelector('#submit-runtime-test');
     assert.match(await page.locator('#modal-root').innerText(), /在线测试/);
     await page.locator('[data-modal-dismiss]').click();
+
+    await page.goto('http://agentone.local/#/sessions/' + session.id);
+    await page.waitForSelector('.turn-item');
+    const turnUi = await page.evaluate(() => {
+      const input = document.querySelector('#turn-input');
+      const longBody = document.querySelector('#turn-body-turn-long');
+      const shortBody = document.querySelector('#turn-body-turn-short');
+      input.focus();
+      const styles = getComputedStyle(input);
+      return { tag: input.tagName, rows: input.rows, resize: styles.resize, border: styles.borderColor, shadow: styles.boxShadow,
+        shortHidden: shortBody.classList.contains('hidden'), longHidden: longBody.classList.contains('hidden'),
+        longTag: document.querySelector('[data-turn-toggle="turn-long"] .tag')?.textContent,
+        longPreview: document.querySelector('[data-turn-toggle="turn-long"] .turn-preview')?.textContent || '' };
+    });
+    assert.equal(turnUi.tag, 'TEXTAREA'); assert.equal(turnUi.rows, 3); assert.equal(turnUi.resize, 'vertical');
+    assert.equal(turnUi.border, 'rgb(91, 127, 166)'); assert.match(turnUi.shadow, /rgba\(91, 127, 166/);
+    assert.equal(turnUi.shortHidden, false); assert.equal(turnUi.longHidden, true);
+    assert.match(turnUi.longTag, /长内容/); assert(turnUi.longPreview.length <= 111);
+    await page.click('[data-turn-toggle="turn-long"]');
+    assert.equal(await page.locator('#turn-body-turn-long').evaluate(el => el.classList.contains('hidden')), false);
+    assert.equal(await page.locator('[data-turn-toggle="turn-long"]').getAttribute('aria-expanded'), 'true');
+    await page.click('[data-turn-toggle="turn-long"]');
+    assert.equal(await page.locator('#turn-body-turn-long').evaluate(el => el.classList.contains('hidden')), true);
+    await page.fill('#turn-input', '第一行\n第二行');
+    const [turnRequest] = await Promise.all([
+      page.waitForRequest(r => r.url().endsWith('/api/sessions/' + session.id + '/turns') && r.method() === 'POST'),
+      page.click('#send-turn'),
+    ]);
+    assert.equal(JSON.parse(turnRequest.postData()).input, '第一行\n第二行');
+    await shot(page, 'session-turns.png');
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('http://agentone.local/#/services');
     await page.waitForSelector('#runtime-rows');

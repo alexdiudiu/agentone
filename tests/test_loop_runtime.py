@@ -507,3 +507,138 @@ def test_cube_control_plane_delivery_is_bound_and_monotonic(monkeypatch):
     assert rt.publish_recovery_credential(
         "cube-ref", dict(job, pool_transfer="cube", fence_token=2), "token-2") is True
     assert FakeSandbox.last.files.writes == []
+
+
+def test_mcp_native_and_legacy_share_runtime_endpoint(monkeypatch, tmp_path):
+    import re
+
+    from agentone import mcp_server
+
+    guest = load_bootstrap(monkeypatch, tmp_path)
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}},
+              "required": ["n"]}
+    catalog = [{"name": "read.metric", "description": "Read a live metric.",
+                "input_schema": schema},
+               {"name": "read/metric"}, {"name": "长" * 100}]
+    server = {"id": "ops-id", "name": "ops-mcp", "tools": catalog}
+    caps = {"mcp_external": [server],
+            "mcp": {"tools": ["runtime_info"],
+                    "tool_specs": mcp_server.tool_specs(mcp_server.TOOLS)},
+            "loop": {"workspace_mode": "off"}}
+    direct_names, calls, steps = [], [], []
+    monkeypatch.setattr(guest, "api", lambda method, path, body: (
+        calls.append((method, path, body)) or {"result": {"metric": 42}}))
+    monkeypatch.setattr(guest, "report_step",
+                        lambda step, reply, events: steps.extend(events))
+
+    def fake_model(messages, tools, system):
+        native = [tool for tool in tools if tool["name"].startswith("mcp__")]
+        names = [tool["name"] for tool in native]
+        assert len(names) == len(set(names)) == 4
+        assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) for name in names)
+        direct_names.append(names)
+        by_description = {tool["description"]: tool for tool in native}
+        metric = by_description["Read a live metric."]
+        assert metric["input_schema"] == schema
+        spec = mcp_server.TOOLS["runtime_info"]
+        builtin = by_description[spec["description"]]
+        assert builtin["input_schema"] == spec["inputSchema"]
+        assert by_description[""]["input_schema"] == {"type": "object", "properties": {}}
+        assert "workspace_rules" not in str(tools)
+        assert "take precedence" in system
+        assert metric["description"] not in system
+        if messages[-1]["role"] == "user" and isinstance(messages[-1]["content"], str):
+            return {"content": [
+                {"type": "tool_use", "id": "direct", "name": metric["name"],
+                 "input": {"n": 7}},
+                {"type": "tool_use", "id": "builtin", "name": builtin["name"],
+                 "input": {"kind": "container"}},
+                {"type": "tool_use", "id": "legacy", "name": "mcp_call",
+                 "input": {"tool": "ops-mcp.read.metric", "arguments": {"n": 8}}},
+                {"type": "tool_use", "id": "denied", "name": "mcp_call",
+                 "input": {"tool": "workspace_rules"}},
+            ]}
+        results = messages[-1]["content"]
+        assert '"metric": 42' in results[0]["content"]
+        assert results[3]["is_error"]
+        return {"content": [{"type": "text", "text": "Metric is 42."}]}
+
+    monkeypatch.setattr(guest, "model_call", fake_model)
+    context = {"input": "Read live metric", "capabilities": caps,
+               "system_prompt": "Only use mcp_call. Never call direct tools."}
+    result = guest.standard_loop(context)
+    assert result["assistant_message"] == "Metric is 42."
+    assert calls == [
+        ("POST", "/api/runtime/mcp", {"tool": tool, "arguments": args,
+                                      "invocation": {"step": 1, "ordinal": ordinal}})
+        for ordinal, (tool, args) in enumerate(
+            [("ops-mcp.read.metric", {"n": 7}), ("runtime_info", {"kind": "container"}),
+             ("ops-mcp.read.metric", {"n": 8})], 1)]
+    assert [event["status"] for event in steps] == ["OK", "OK", "OK", "FAILED"]
+    assert steps[0]["name"] in direct_names[0]
+    server["tools"] = list(reversed(catalog))
+    guest.standard_loop(context)
+    assert all(names == direct_names[0] for names in direct_names)
+
+
+@pytest.mark.parametrize("mode, selectors, expected", [
+    ("router", ["mcp_call"], {"mcp_call", "Read", "Other"}),
+    ("router", ["ops.read"], {"Read"}),
+    ("supervisor", ["ops.read"], {"Read"}),
+    ("supervisor", ["read_file"], set()),
+])
+def test_mcp_role_tool_filters(monkeypatch, tmp_path, mode, selectors, expected):
+    guest = load_bootstrap(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(guest, "api", lambda method, path, body: (
+        calls.append((path, body)) or {}))
+
+    def fake_model(messages, tools, system):
+        if system == "你是任务路由器。":
+            return {"content": [{"type": "text", "text": "role"}]}
+        if isinstance(messages[-1]["content"], list):
+            if mode == "router" or "作为子代理" in system:
+                assert messages[-1]["content"][0]["is_error"]
+            return {"content": [{"type": "text", "text": "done"}]}
+        if any(tool["name"] == "delegate" for tool in tools):
+            return {"content": [{"type": "tool_use", "id": "d", "name": "delegate",
+                                 "input": {"agent": "role", "task": "Read"}}]}
+        assert {tool["description"] if tool["name"].startswith("mcp__") else tool["name"]
+                for tool in tools} == expected
+        return {"content": [{"type": "tool_use", "id": "unbound",
+                             "name": "mcp__unbound", "input": {}}]}
+
+    monkeypatch.setattr(guest, "model_call", fake_model)
+    personas = "routes" if mode == "router" else "subagents"
+    guest.standard_loop({"input": "Read", "capabilities": {
+        "mcp_external": [{"name": "ops", "id": "ops-id", "tools": [
+            {"name": "read", "description": "Read"},
+            {"name": "other", "description": "Other"},
+        ]}],
+        "loop": {"mode": mode, "workspace_mode": "off",
+                 personas: [{"name": "role", "tools": selectors}]},
+    }})
+    assert all(path != "/api/runtime/mcp" for path, _ in calls)
+
+
+def test_projected_schema_is_in_compaction_budget(monkeypatch, tmp_path):
+    guest = load_bootstrap(monkeypatch, tmp_path)
+    captured = []
+
+    def fake_model(messages, tools, system):
+        captured.append((tools, system))
+        return {"content": [{"type": "text", "text": "done"}]}
+
+    monkeypatch.setattr(guest, "model_call", fake_model)
+    context = {"input": "current", "history": [
+        {"role": "assistant", "content": "x" * 1000} for _ in range(8)],
+        "model_context": {"context_window": 8192, "max_output_tokens": 2048},
+        "capabilities": {"loop": {"workspace_mode": "off"}}}
+    assert not guest.standard_loop(context)["result"]["context_compactions"]
+    assert captured[-1][0] == []
+    assert "Platform tool rules" not in captured[-1][1]
+    context["capabilities"]["mcp_external"] = [{"id": "ops", "name": "ops",
+        "tools": [{"name": "metric", "input_schema": {"type": "object", "properties": {
+            "key": {"type": "string", "description": "y" * 12000}}}}]}]
+    result = guest.standard_loop(context)
+    assert result["result"]["context_compactions"][0]["before_tokens"] > 5000

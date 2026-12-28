@@ -616,10 +616,7 @@ class CapabilityStore:
     @staticmethod
     def _seed_builtin_mcp(con):
         from . import mcp_server
-        tools = [{'name': key, 'description': value.get('description') or '',
-                  'input_schema': value.get('inputSchema') or
-                  {'type': 'object', 'properties': {}}}
-                 for key, value in sorted(mcp_server.TOOLS.items())]
+        tools = mcp_server.tool_specs(sorted(mcp_server.TOOLS))
         digest = hashlib.sha256(json.dumps(
             tools, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         con.run("""INSERT INTO mcp_servers(
@@ -3659,6 +3656,10 @@ class CapabilityStore:
                                'checksum': version.get('checksum'),
                                'files': [f.get('path') for f in
                                          (version.get('manifest') or {}).get('files') or []]})
+        from . import mcp_server
+        mcp = dict(caps.get('mcp') or {})
+        if mcp:
+            mcp['tool_specs'] = mcp_server.tool_specs(mcp.get('tools') or [])
         external = []
         for binding in caps.get('mcp_external') or []:
             try:
@@ -3674,17 +3675,19 @@ class CapabilityStore:
                     mcp_projection.validate(con,owner,row,binding)
             except ValueError as exc:
                 raise CapabilityError(str(exc)) from None
+            if row.get('transport') != 'builtin' and not config.MCP_EXTERNAL_ENABLED:
+                continue
             selected = set(binding.get('tools') or [])
             tools = [tool for tool in row['tools'] or []
                      if tool.get('name') in selected]
-            external.append({'id': row['id'], 'name': row['name'],
+            external.append({'id': row['id'], 'name': binding.get('name') or row['name'],
                              'tools': tools})
         return {
             'memory': caps.get('memory') or {'session': False,
                                              'long_term': False},
             'skills': skills,
             'knowledge_version_ids': list(caps.get('knowledge_version_ids') or []),
-            'mcp': caps.get('mcp') or {},
+            'mcp': mcp,
             'mcp_external': external,
             'tool_versions': [
                 {'id': version['id'], 'name': version['tool_name'],
